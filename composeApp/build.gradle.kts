@@ -891,6 +891,96 @@ val buildWindowsQuickJs = tasks.register("buildWindowsQuickJs") {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// fork:voice-control - nuvio_whisper.dll: whisper.cpp + ggml (CPU) + the JNI bridge, one static DLL
+// (src/desktopMain/native/whisper-jni/CMakeLists.txt says why static). Same toolchain as the engine
+// (MSYS2 UCRT64 GCC + Visual Studio's CMake) and the same kind of sibling checkout:
+// ggml-org/whisper.cpp at the tag below beside NuvioDesktop, or -Pnuvio.whisper.sourceDir.
+// Best-effort like the engine: without it the Voice control page says the engine is missing, and
+// only createDistributable insists (unless -Pnuvio.engine.optional=true).
+// ---------------------------------------------------------------------------------------------
+val whisperSourceDir = providers.gradleProperty("nuvio.whisper.sourceDir").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?.let(::File)
+    ?: rootProject.projectDir.resolve("../whisper.cpp")
+val whisperExpectedTag = "v1.9.5"
+val whisperCMakeProject = layout.projectDirectory.dir("src/desktopMain/native/whisper-jni")
+val whisperBuildDir = layout.buildDirectory.dir("native/whisper/build")
+val whisperOutput = layout.buildDirectory.file("native/windows/nuvio_whisper.dll")
+
+fun missingWhisperInputs(cmake: File?): List<String> = listOfNotNull(
+    "whisper.cpp checkout ${whisperSourceDir.absolutePath} (git clone --depth 1 --branch $whisperExpectedTag https://github.com/ggml-org/whisper.cpp beside NuvioDesktop, or pass -Pnuvio.whisper.sourceDir)"
+        .takeUnless { whisperSourceDir.resolve("include/whisper.h").isFile },
+    "MSYS2 UCRT64 g++ under ${nuvioEngineMsys2Root.absolutePath} (pass -Pnuvio.windows.msys2.ucrt64)"
+        .takeUnless { nuvioEngineMsys2Root.resolve("bin/g++.exe").isFile },
+    "CMake (Visual Studio 'C++ CMake tools' component, or -Pnuvio.windows.cmake=C:/path/cmake.exe)"
+        .takeUnless { cmake?.isFile == true },
+    "jni.h under ${nuvioEngineJniIncludeDir.absolutePath}"
+        .takeUnless { nuvioEngineJniIncludeDir.resolve("jni.h").isFile },
+)
+
+val buildWindowsWhisper = tasks.register("buildWindowsWhisper") {
+    notCompatibleWithConfigurationCache("Builds the host-local whisper.cpp DLL with the MSYS2 toolchain.")
+    enabled = isWindowsHost
+    inputs.dir(whisperCMakeProject)
+    if (whisperSourceDir.resolve("src").isDirectory) {
+        inputs.dir(whisperSourceDir.resolve("src"))
+        inputs.dir(whisperSourceDir.resolve("include"))
+        inputs.dir(whisperSourceDir.resolve("ggml/src")).withPropertyName("ggmlSources")
+        inputs.file(whisperSourceDir.resolve("CMakeLists.txt"))
+    }
+    outputs.file(whisperOutput)
+    doLast {
+        val output = whisperOutput.get().asFile
+        val cmake = resolveNuvioEngineCMake()
+        val missing = missingWhisperInputs(cmake)
+        if (missing.isNotEmpty()) {
+            logger.warn("Skipping whisper.cpp build; voice control will be unavailable. Missing: " + missing.joinToString("; "))
+            output.delete()
+            return@doLast
+        }
+        checkNotNull(cmake)
+        val buildDir = whisperBuildDir.get().asFile.apply { mkdirs() }
+        val msysBin = nuvioEngineMsys2Root.resolve("bin")
+        fun run(vararg command: String) {
+            val process = ProcessBuilder(*command)
+                .directory(buildDir)
+                .redirectErrorStream(true)
+                .apply { environment()["PATH"] = "${msysBin.absolutePath};${System.getenv("PATH").orEmpty()}" }
+                .start()
+            val log = process.inputStream.bufferedReader().readText()
+            val code = process.waitFor()
+            if (code != 0) {
+                throw GradleException("whisper.cpp build step failed (exit $code): ${command.joinToString(" ")}\n${log.takeLast(6000)}")
+            }
+        }
+        val commonFlags = "-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -ffunction-sections -fdata-sections"
+        run(
+            cmake.absolutePath,
+            "-S", whisperCMakeProject.asFile.absolutePath,
+            "-B", buildDir.absolutePath,
+            "-G", "Ninja",
+            "-DCMAKE_C_COMPILER=${msysBin.resolve("gcc.exe").absolutePath.replace('\\', '/')}",
+            "-DCMAKE_CXX_COMPILER=${msysBin.resolve("g++.exe").absolutePath.replace('\\', '/')}",
+            "-DCMAKE_MAKE_PROGRAM=${msysBin.resolve("ninja.exe").absolutePath.replace('\\', '/')}",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_C_FLAGS=$commonFlags",
+            "-DCMAKE_CXX_FLAGS=$commonFlags",
+            // Fully static, as the engine: the JVM must not need MSYS2 on PATH to load it.
+            "-DCMAKE_SHARED_LINKER_FLAGS=-static -s -Wl,--dynamicbase,--nxcompat,--high-entropy-va,--gc-sections,--exclude-all-symbols",
+            "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+            "-DNUVIO_WHISPER_ROOT=${whisperSourceDir.absolutePath.replace('\\', '/')}",
+            "-DNUVIO_JNI_INCLUDE_DIR=${nuvioEngineJniIncludeDir.absolutePath.replace('\\', '/')}",
+        )
+        run(cmake.absolutePath, "--build", buildDir.absolutePath, "--parallel", "--target", "nuvio_whisper")
+        val built = buildDir.resolve("nuvio_whisper.dll")
+        check(built.isFile) { "whisper.cpp build finished but ${built.absolutePath} is missing" }
+        output.parentFile.mkdirs()
+        built.copyTo(output, overwrite = true)
+        logger.lifecycle("Whisper DLL: ${output.absolutePath} (${output.length() / 1024} KB)")
+    }
+}
+
 val windowsPlaybackStartupTestSource = layout.projectDirectory.file("src/desktopTest/native/windows/playback_startup_test.cpp")
 val windowsPlaybackStartupTestOutput = layout.buildDirectory.file("native/windows/player_startup_test.exe")
 val buildWindowsPlaybackStartupTests = tasks.register<Exec>("buildWindowsPlaybackStartupTests") {
@@ -934,7 +1024,7 @@ val prepareWindowsPlayerRuntime = tasks.register<Sync>("prepareWindowsPlayerRunt
             ?: throw GradleException("The Windows libmpv runtime does not contain avfilter.dll.")
         val avfilterText = avfilter.readBytes().toString(Charsets.ISO_8859_1).lowercase()
         val forbiddenImports = if (windowsAllowWhisperAvfilter) emptyList() else
-            listOf("libwhisper-1.dll", "ggml.dll").filter(avfilterText::contains)
+            listOf("libwhisper-1.dll", "ggml.dll", "ggml-0.dll", "ggml-base-0.dll").filter(avfilterText::contains)
         if (forbiddenImports.isNotEmpty()) {
             throw GradleException(
                 "${avfilter.name} still imports ${forbiddenImports.joinToString()}. " +
@@ -970,6 +1060,8 @@ val prepareWindowsPlayerRuntime = tasks.register<Sync>("prepareWindowsPlayerRunt
 // SPIRV-Tools copies. ~140MB removed from the shipped app.
 //
 // NOT excluded (reverted after real-world failures):
+// - libssl-3-x64.dll, libmpg123-0.dll: mpv 0.42 streams http(s) through libcurl (OpenSSL), and
+//   LAME 4.0 imports mpg123. Both were unreachable with mpv 0.41 / FFmpeg 8 and are not now.
 // - glslang.dll, SPIRV.dll, libSPIRV-Tools*.dll, libglslang-default-resource-limits.dll: static
 //   PE-import analysis showed libshaderc_shared.dll only imports Windows CRT DLLs, which read as
 //   "these are unused" — but that only rules out *static* linking, not a dynamically loaded
@@ -996,7 +1088,12 @@ val windowsAllowWhisperAvfilter =
 val windowsUnusedLibmpvRuntimeDllsAll = listOf(
     "OpenCL.dll", "edit.dll",
     "ggml.dll", "ggml-base.dll", "ggml-blas.dll", "ggml-opencl.dll", "ggml-rpc.dll",
-    "ggml-vulkan.dll", "libwhisper-1.dll",
+    "ggml-vulkan.dll", "libwhisper-1.dll", "ggml-0.dll", "ggml-base-0.dll",
+    // llama.cpp / mtmd / parakeet arrive with whisper.cpp (MSYS2, 2026-11); nothing in the player imports them.
+    "libllama-0.dll", "libllama-common-0.dll", "libllama-batched-bench-impl.dll",
+    "libllama-bench-impl.dll", "libllama-cli-impl.dll", "libllama-completion-impl.dll",
+    "libllama-fit-params-impl.dll", "libllama-perplexity-impl.dll", "libllama-quantize-impl.dll",
+    "libllama-server-impl.dll", "libmtmd-0.dll", "libparakeet-1.dll",
     "ggml-cpu-alderlake.dll", "ggml-cpu-cannonlake.dll", "ggml-cpu-cascadelake.dll",
     "ggml-cpu-cooperlake.dll", "ggml-cpu-haswell.dll", "ggml-cpu-icelake.dll",
     "ggml-cpu-ivybridge.dll", "ggml-cpu-piledriver.dll", "ggml-cpu-sandybridge.dll",
@@ -1004,9 +1101,11 @@ val windowsUnusedLibmpvRuntimeDllsAll = listOf(
     "ggml-cpu-x64.dll", "ggml-cpu-zen4.dll",
     "libFLAC++.dll", "libFLAC.dll", "libIex-3_4.dll", "libIlmThread-3_4.dll",
     "libImath-3_2.dll", "libOpenEXR-3_4.dll", "libOpenEXRCore-3_4.dll", "libOpenEXRUtil-3_4.dll",
+    "libIex-3_5.dll", "libIlmThread-3_5.dll", "libOpenEXR-3_5.dll", "libOpenEXRCore-3_5.dll",
+    "libOpenEXRUtil-3_5.dll",
     "libPyImath_Python3_14-3_2.dll", "libasprintf-0.dll", "libatomic-1.dll",
     "libcairo-script-interpreter-2.dll", "libcddb-2.dll",
-    "libcdio++-1.dll", "libcharset-1.dll", "libexif-12.dll", "libfftw3_omp-3.dll",
+    "libcdio++-1.dll", "libcdio++-2.dll","libcharset-1.dll", "libexif-12.dll", "libfftw3_omp-3.dll",
     "libfftw3_threads-3.dll", "libfftw3f-3.dll", "libfftw3f_omp-3.dll", "libfftw3f_threads-3.dll",
     "libfftw3l-3.dll", "libfftw3l_omp-3.dll", "libfftw3l_threads-3.dll", "libformw6.dll",
     "libgfortran-5.dll", "libgif-7.dll", "libgirepository-2.0-0.dll",
@@ -1014,13 +1113,13 @@ val windowsUnusedLibmpvRuntimeDllsAll = listOf(
     "libgnutlsxx-30.dll", "libgthread-2.0-0.dll", "libharfbuzz-gobject-0.dll",
     "libharfbuzz-raster-0.dll", "libharfbuzz-subset-0.dll", "libharfbuzz-vector-0.dll",
     "libhwy_contrib.dll", "libhwy_test.dll", "libisl-23.dll", "libiso9660++-1.dll",
-    "libiso9660-12.dll", "liblcms2_fast_float-2.dll", "liblzo2-2.dll", "libmenuw6.dll",
-    "libmpc-3.dll", "libmpdec++-4.dll", "libmpdec-4.dll", "libmpfr-6.dll", "libmpg123-0.dll",
+    "libiso9660-12.dll", "libiso9660-13.dll","liblcms2_fast_float-2.dll", "liblzo2-2.dll", "libmenuw6.dll",
+    "libmpc-3.dll", "libmpdec++-4.dll", "libmpdec-4.dll", "libmpfr-6.dll",
     "libmysofa.dll", "libncurses++w6.dll", "libncursesw6.dll",
-    "libopenblas.dll", "libopenjph-0.27.dll", "libopenjpip-7.dll", "libout123-0.dll",
+    "libopenblas.dll", "libopenjph-0.27.dll", "libopenjph-0.32.dll","libopenjpip-7.dll", "libout123-0.dll",
     "libpanelw6.dll", "libpcre2-16-0.dll", "libpcre2-32-0.dll", "libpcre2-posix-3.dll",
-    "libpkgconf-7.dll", "libpython3.dll", "libquadmath-0.dll", "libsndfile-1.dll",
-    "libsoxr-lsr.dll", "libspeexdsp-1.dll", "libsqlite3-0.dll", "libssl-3-x64.dll",
+    "libpkgconf-7.dll", "libpkgconf-8.dll","libpython3.dll", "libquadmath-0.dll", "libsndfile-1.dll",
+    "libsoxr-lsr.dll", "libspeexdsp-1.dll", "libsqlite3-0.dll",
     "libsyn123-0.dll", "libsystre-0.dll", "libtheora-1.dll", "libtiffxx-6.dll", "libtre-5.dll",
     "libturbojpeg.dll", "libudf-0.dll", "libvamp-hostsdk.dll", "libvamp-sdk.dll",
     "libvorbisfile-3.dll", "libwebpdecoder-3.dll", "libwebpdemux-2.dll", "tcl86.dll", "tk86.dll",
@@ -1129,6 +1228,8 @@ val externalDesktopResources = listOf(
     "torrserver/**",
     "backdrop-framing/**",
     "anime-list-mini.json",
+    // Third-party licence texts, so they ship beside the binaries they cover (<install>esources\licenses).
+    "licenses/**",
 )
 val desktopResourcesSourceDir = layout.projectDirectory.dir("src/desktopMain/resources").asFile
 
@@ -1194,6 +1295,7 @@ if (isWindowsHost) {
             buildWindowsPlayerBridge,
             buildWindowsNuvioEngine,
             buildWindowsQuickJs,
+            buildWindowsWhisper,
             prepareWindowsPlayerRuntime,
             generateWindowsPlayerRuntimeIndex,
             prepareWindowsPythonLib,
@@ -1220,6 +1322,7 @@ if (isWindowsHost) {
             // input here or a rebuilt DLL never reaches an otherwise up-to-date app image.
             inputs.files(nuvioEngineOutput).optional()
             inputs.files(quickJsOutput).optional()
+            inputs.files(whisperOutput).optional()
             inputs.files(
                 fileTree(desktopResourcesSourceDir) { include(externalDesktopResources) },
             )
@@ -1250,6 +1353,7 @@ if (isWindowsHost) {
                     from(windowsPlayerRuntimeOutput)
                     from(nuvioEngineOutput)
                     from(quickJsOutput)
+                    from(whisperOutput)
                     into(imageDir)
                 }
                 check(nuvioEngineOptional || nuvioEngineOutput.get().asFile.isFile) {
@@ -1258,6 +1362,10 @@ if (isWindowsHost) {
                 }
                 check(nuvioEngineOptional || quickJsOutput.get().asFile.isFile) {
                     "libquickjs.dll was not built (see buildWindowsQuickJs); a distributable must not fall back to quickjs-kt's unpatched copy."
+                }
+                check(nuvioEngineOptional || whisperOutput.get().asFile.isFile) {
+                    "nuvio_whisper.dll was not built; a distributable must not ship without voice control. " +
+                        "Missing inputs: ${missingWhisperInputs(resolveNuvioEngineCMake()).joinToString("; ").ifBlank { "(build failed, see buildWindowsWhisper output)" }}"
                 }
                 copy {
                     from(windowsPythonLibOutput)
@@ -1796,7 +1904,7 @@ kotlin {
             }
             dependencies {
                 if (innerTubeXEnabled) {
-                    implementation("com.github.MetrolistGroup.innertubex:innertubex:v0.7.0")
+                    implementation("com.github.MetrolistGroup.innertubex:innertubex:v0.11.2")
                     implementation("io.ktor:ktor-client-okhttp:${libs.versions.ktor.get()}")
                     implementation("io.ktor:ktor-client-content-negotiation:${libs.versions.ktor.get()}")
                     implementation("io.ktor:ktor-serialization-kotlinx-json:${libs.versions.ktor.get()}")
@@ -1804,7 +1912,8 @@ kotlin {
                 implementation(compose.desktop.currentOs)
                 implementation(libs.kotlinx.coroutines.swing)
                 implementation(libs.ktor.client.cio)
-                implementation("com.squareup.okhttp3:okhttp:4.12.0")
+                // 5.x: InnerTubeX's Ktor OkHttp engine resolves it there anyway, so state what ships.
+                implementation("com.squareup.okhttp3:okhttp:5.3.2")
                 // fork:music - reads MusicBrainz's .tar.xz data dumps for the offline copy (pure Java, public domain).
                 implementation("org.tukaani:xz:1.10")
                 implementation(libs.quickjs.kt)
@@ -1825,6 +1934,7 @@ kotlin {
             implementation(libs.compose.material3)
             implementation(compose.materialIconsExtended)
             implementation(libs.compose.ui)
+            implementation(libs.compose.ui.backhandler)
             implementation(libs.compose.components.resources)
             implementation(libs.compose.uiToolingPreview)
             implementation(libs.androidx.lifecycle.viewmodelCompose)
@@ -1851,7 +1961,8 @@ kotlin {
                 @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
                 implementation(compose.uiTest)
                 // Serves byte ranges to the AutoSync embedded-subtitle index loader tests.
-                implementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+                // Must match OkHttp's major version: 4.x needs okhttp3.internal.Util, gone in OkHttp 5.
+                implementation("com.squareup.okhttp3:mockwebserver:5.3.2")
             }
         }
     }
@@ -1880,6 +1991,17 @@ tasks.withType<Test>().configureEach {
             systemProperty("com.dokar.quickjs.library.path", dll.parentFile.absolutePath)
         }
     }
+    // fork:voice-control - WhisperTranscriberTest runs on the built DLL with a model passed as
+    // -Pnuvio.whisperTestModel=<path to a ggml .bin>; without both it skips.
+    val whisperDll = whisperOutput
+    inputs.files(whisperDll).optional()
+    doFirst {
+        whisperDll.get().asFile.takeIf(File::isFile)?.let { dll ->
+            systemProperty("nuvio.whisper.library", dll.absolutePath)
+        }
+    }
+    systemProperty("nuvio.whisperTestModel", providers.gradleProperty("nuvio.whisperTestModel").orNull ?: "")
+    systemProperty("nuvio.whisperTestAudio", whisperSourceDir.resolve("samples/jfk.wav").absolutePath)
     // Opt-in live-swarm probe for the P2P engine (NuvioEngineNetworkProbeTest); off by default.
     systemProperty("nuvio.p2pProbeHash", providers.gradleProperty("nuvio.p2pProbeHash").orNull ?: "")
     systemProperty("nuvio.p2pProbePreloadMb", providers.gradleProperty("nuvio.p2pProbePreloadMb").orNull ?: "")
@@ -2186,6 +2308,7 @@ fun isRunningFrom(exe: File): Boolean {
 val nativeImageGeneratedDir = layout.buildDirectory.dir("native-image/generated")
 val nativeJniSources = fileTree("src/desktopMain/native") {
     include("windows/**/*.cpp", "windows/**/*.c", "nuvio-engine/**/*.cpp", "nuvio-engine/**/*.c")
+    include("whisper-jni/**/*.cpp") // fork:voice-control - String(byte[], String) for the transcript
 }
 
 /** One `reflection` entry of a reachability-metadata.json. */
@@ -2577,17 +2700,19 @@ val createNativeDistributable = tasks.register("createNativeDistributable") {
 // -Pnuvio.native.skipSmoke=true: zip without the smoke gate. Local iteration only, never a release.
 val nativeSkipSmoke = providers.gradleProperty("nuvio.native.skipSmoke").orNull.toBoolean()
 
-// Plan step 5: launches the laid-out exe 15 times (plus once as the player smoke harness) against
+// Plan step 5: launches the laid-out exe 5 times (plus once as the player smoke harness) against
 // a throwaway data directory and fails on an early exit, a missing start-screen / self-test marker,
 // a DPI-virtualised window or a native failure in the log. The gate before every nightly upload;
-// no CI can build a 1:1 release (the SVP DLLs are not in the repo). Opens real windows for ~2 min.
+// no CI can build a 1:1 release (the SVP DLLs are not in the repo). Opens real windows for under a minute.
+// Was 15 runs while the native exe was new (the skiko FontMgr race failed 1 in 3-7); cut to 5 on
+// 2026-11-08 after months without a real failure.
 val nativeSmoke = tasks.register<Exec>("nativeSmoke") {
     group = "native image"
     description = "Launches the native build repeatedly with its self-test and fails on any native failure (plan step 5)."
     notCompatibleWithConfigurationCache("Launches the host-local native image.")
     enabled = isWindowsHost
     dependsOn(createNativeDistributable)
-    val runs = providers.gradleProperty("nuvio.native.smokeRuns").orNull ?: "15"
+    val runs = providers.gradleProperty("nuvio.native.smokeRuns").orNull ?: "5"
     commandLine(
         "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", project.file("scripts/native-smoke.ps1").absolutePath,
@@ -2760,4 +2885,80 @@ if (isLinuxHost) {
     tasks.matching { it.name == "prepareAppResources" }.configureEach {
         dependsOn(stageLinuxPlayerBridge)
     }
+}
+
+/*
+ * fork:innertubex-pin — the InnerTubeX jars (and its JS engine, quackjs) are checked against the SHA-256 recorded
+ * here before anything compiles against them. They come from JitPack, which builds them from a git tag; a tag
+ * moved or a rebuild with other contents would otherwise reach the next clean build unnoticed. A jar of that
+ * group that is not listed (a new version, a new transitive library) fails too, naming its hash: bump the
+ * version, read the diff upstream, then record the new hash here.
+ */
+val innerTubeXPinnedSha256 = mapOf(
+    "innertubex-desktop-v0.11.2.jar" to "ca8f82ba87ca71b1674f4b2517b6559dea94ddb549532199cb2a2a461eb6b3c8",
+    "quackjs-jvm-0.1.2.jar" to "2cbd422c8290e3eb497cbefaa5a7021f094e16e8b6d9d6de010a17e9b15603a4",
+)
+
+abstract class VerifyPinnedJarsTask : DefaultTask() {
+    @get:org.gradle.api.tasks.InputFiles
+    @get:org.gradle.api.tasks.PathSensitive(org.gradle.api.tasks.PathSensitivity.NAME_ONLY)
+    abstract val jars: org.gradle.api.file.ConfigurableFileCollection
+
+    @get:Input
+    abstract val pinned: org.gradle.api.provider.MapProperty<String, String>
+
+    @get:OutputFile
+    abstract val stamp: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val expected = pinned.get()
+        val problems = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        for (jar in jars.files.sortedBy { it.name }) {
+            seen += jar.name
+            val digest = MessageDigest.getInstance("SHA-256")
+            jar.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    digest.update(buffer, 0, read)
+                }
+            }
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            when (val want = expected[jar.name]) {
+                null -> problems += "${jar.name} is not pinned (sha256 $actual)"
+                actual -> Unit
+                else -> problems += "${jar.name} changed: expected sha256 $want, got $actual"
+            }
+        }
+        (expected.keys - seen).forEach { problems += "$it is pinned but was not resolved" }
+        if (problems.isNotEmpty()) {
+            throw GradleException(
+                "InnerTubeX dependency check failed (composeApp/build.gradle.kts, innerTubeXPinnedSha256):\n  " +
+                    problems.joinToString("\n  "),
+            )
+        }
+        stamp.get().asFile.writeText(expected.entries.joinToString("\n") { "${it.key} ${it.value}" })
+    }
+}
+
+if (innerTubeXEnabled) {
+    val metrolistJars = configurations.named("desktopRuntimeClasspath").flatMap { classpath ->
+        classpath.incoming.artifacts.resolvedArtifacts.map { artifacts ->
+            artifacts.filter { artifact ->
+                val id = artifact.id.componentIdentifier as? org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                id?.group?.startsWith("com.github.MetrolistGroup") == true
+            }.map { it.file }
+        }
+    }
+    val verifyInnerTubeXJars = tasks.register<VerifyPinnedJarsTask>("verifyInnerTubeXJars") {
+        group = "verification"
+        description = "Checks the InnerTubeX jars against their pinned SHA-256."
+        jars.from(metrolistJars)
+        pinned.set(innerTubeXPinnedSha256)
+        stamp.set(layout.buildDirectory.file("innertubex/pinned-jars.txt"))
+    }
+    tasks.matching { it.name == "compileKotlinDesktop" }.configureEach { dependsOn(verifyInnerTubeXJars) }
 }

@@ -168,6 +168,22 @@ class PlayerProgressFlushTest {
     }
 
     @Test
+    fun repeatedFlushAtTheEndSendsTheCompletionOnce() {
+        assertEquals(
+            FlushScrobbleStopKind.NONE,
+            flushScrobbleStopKind(effectivePercent = 100f, paused = false, sessionRunning = false, completionSent = true),
+        )
+    }
+
+    @Test
+    fun sessionRestartedAfterTheCompletionIsClosedAgain() {
+        assertEquals(
+            FlushScrobbleStopKind.COMPLETION,
+            flushScrobbleStopKind(effectivePercent = 99.5f, paused = false, sessionRunning = true, completionSent = true),
+        )
+    }
+
+    @Test
     fun exitPastProviderThresholdIsStillACompletion() {
         assertEquals(
             FlushScrobbleStopKind.COMPLETION,
@@ -181,5 +197,21 @@ class PlayerProgressFlushTest {
             FlushScrobbleStopKind.NONE,
             flushScrobbleStopKind(effectivePercent = 40f, paused = true, sessionRunning = false, completionSent = false),
         )
+    }
+
+    @Test
+    fun aShortVideoEndsForRealOnlyWhenItCannotBeAPlaceholder() {
+        // The 1:44 YouTube video autoplay sat at the end of (Nov 3): under two minutes reads as a placeholder clip.
+        val end = { allowShort: Boolean ->
+            isTrustworthyPlaybackEnd(
+                isEnded = true,
+                durationMs = 104_025L,
+                positionMs = 104_025L,
+                lastTrustedPositionMs = 103_320L,
+                allowShortContent = allowShort,
+            )
+        }
+        assertEquals(false, end(false))
+        assertEquals(true, end(true))
     }
 }

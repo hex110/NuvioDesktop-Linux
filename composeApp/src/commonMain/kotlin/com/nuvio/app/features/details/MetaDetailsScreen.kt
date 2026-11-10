@@ -287,6 +287,10 @@ fun MetaDetailsScreen(
         WatchProgressRepository.uiState
     }.collectAsStateWithLifecycle()
     val connectedTrackingProviders by TrackingProviderRegistry.connectedProviderIds.collectAsStateWithLifecycle()
+    val ratingSource by remember {
+        com.nuvio.app.features.tracking.TrackingRatingSourceRepository.ensureLoaded()
+        com.nuvio.app.features.tracking.TrackingRatingSourceRepository.uiState
+    }.collectAsStateWithLifecycle()
     val localLibraryUiState by remember {
         LocalLibraryRepository.ensureLoaded()
         LocalLibraryRepository.uiState
@@ -324,6 +328,8 @@ fun MetaDetailsScreen(
     val detailsScope = rememberCoroutineScope()
     var showLibraryListPicker by remember(type, id) { mutableStateOf(false) }
     var showRatingDialog by remember(type, id) { mutableStateOf(false) }
+    // The score already saved on the rating service, looked up when the rating dialog opens.
+    var savedRating by remember(type, id) { mutableStateOf<Int?>(null) }
     var ratingPending by remember(type, id) { mutableStateOf(false) }
     var ratingError by remember(type, id) { mutableStateOf<String?>(null) }
     var pickerTabs by remember(type, id) { mutableStateOf<List<TraktListTab>>(emptyList()) }
@@ -638,8 +644,8 @@ fun MetaDetailsScreen(
                         Unit
                     }
                 }
-                val ratingProviderId = remember(libraryUiState.sourceMode) {
-                    trackingRatingProviderFor(libraryUiState.sourceMode)
+                val ratingProviderId = remember(ratingSource, libraryUiState.sourceMode) {
+                    trackingRatingProviderFor(ratingSource, libraryUiState.sourceMode)
                 }
                 val ratingWriter = ratingProviderId?.let(TrackingProviderRegistry::ratingWriter)
                 val canRate = ratingProviderId != null &&
@@ -682,6 +688,7 @@ fun MetaDetailsScreen(
                                     rating = rating,
                                 )
                             }.onSuccess {
+                                savedRating = rating
                                 showRatingDialog = false
                                 NuvioToastController.show(
                                     getString(Res.string.details_rating_saved, ratingProviderName),
@@ -691,6 +698,18 @@ fun MetaDetailsScreen(
                             }
                             ratingPending = false
                         }
+                    }
+                }
+                LaunchedEffect(showRatingDialog, ratingProviderId, ratingMedia) {
+                    val writer = ratingWriter
+                    if (!showRatingDialog || writer == null) return@LaunchedEffect
+                    savedRating = try {
+                        writer.currentRating(ProfileRepository.activeProfileId, ratingMedia)
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        // Only a convenience: the dialog still rates without it.
+                        null
                     }
                 }
                 val libraryPvrUiState by LibraryPvrRepository.uiState.collectAsStateWithLifecycle()
@@ -925,7 +944,9 @@ fun MetaDetailsScreen(
                         return@LaunchedEffect
                     }
                     val resolvedSource = runCatching {
-                        TrailerPlaybackResolver.resolveFromYouTubeUrl(heroTrailerCandidate.youtubePlaybackUrl())
+                        kotlinx.coroutines.withContext(com.nuvio.app.features.music.YouTubeCaller("hero trailer")) {
+                            TrailerPlaybackResolver.resolveFromYouTubeUrl(heroTrailerCandidate.youtubePlaybackUrl())
+                        }
                     }.getOrNull()?.sourceOrNull()
                     if (resolvedSource == null) {
                         heroTrailerFinished = true
@@ -982,7 +1003,9 @@ fun MetaDetailsScreen(
                     HeroTrailerAudioState.setMuted(false)
                     trailerScope.launch {
                         val resolution = runCatching {
-                            TrailerPlaybackResolver.resolveFromYouTubeUrl(youtubeUrl)
+                            kotlinx.coroutines.withContext(com.nuvio.app.features.music.YouTubeCaller("hero trailer", urgent = true)) {
+                                TrailerPlaybackResolver.resolveFromYouTubeUrl(youtubeUrl)
+                            }
                         }.getOrNull()
                         if (currentRequestToken != trailerRequestToken) {
                             return@launch
@@ -1021,7 +1044,9 @@ fun MetaDetailsScreen(
                             val currentRequestToken = trailerRequestToken
                             trailerScope.launch {
                                 val resolution = runCatching {
-                                    TrailerPlaybackResolver.resolveFromYouTubeUrl(youtubeUrl)
+                                    kotlinx.coroutines.withContext(com.nuvio.app.features.music.YouTubeCaller("hero trailer", urgent = true)) {
+                                        TrailerPlaybackResolver.resolveFromYouTubeUrl(youtubeUrl)
+                                    }
                                 }.getOrNull()
                                 if (currentRequestToken != trailerRequestToken) {
                                     return@launch
@@ -1162,6 +1187,19 @@ fun MetaDetailsScreen(
                     randomPlayAutoPlayHandled = true
                     onAutoPlayOnLoadConsumed?.invoke()
                     onPrimaryPlayClick()
+                }
+                // fork:voice-control - "play" / "start playback" on this page presses its Play button.
+                if (onPlay != null) {
+                    val latestPrimaryPlay = rememberUpdatedState(onPrimaryPlayClick)
+                    DisposableEffect(meta.id) {
+                        val target: () -> Unit = { latestPrimaryPlay.value() }
+                        com.nuvio.app.features.voice.VoiceScreenTargets.detailsPlay = target
+                        onDispose {
+                            if (com.nuvio.app.features.voice.VoiceScreenTargets.detailsPlay === target) {
+                                com.nuvio.app.features.voice.VoiceScreenTargets.detailsPlay = null
+                            }
+                        }
+                    }
                 }
                 val alternatePlayHandler = onPlayAlternate
                 val primaryPlaybackVideoId =
@@ -2885,6 +2923,11 @@ fun MetaDetailsScreen(
                             metaName = meta.name,
                             releaseInfo = meta.releaseInfo,
                             metaId = meta.id,
+                            isAnime = com.nuvio.app.features.player.isAnimeFromGenres(
+                                genres = meta.genres,
+                                originalLanguage = meta.language,
+                                originCountries = listOfNotNull(meta.country),
+                            ),
                             deferredWorkAllowed = deferredMetaWorkAllowed,
                             leavingDetails = isLeavingDetails,
                             heroTrailerAudible = heroTrailerSourceUrl != null && heroTrailerPlayWhenReady && !heroTrailerMuted,
@@ -2982,6 +3025,7 @@ fun MetaDetailsScreen(
                                     showRatingDialog = false
                                 }
                             },
+                            initialScore = savedRating,
                         )
 
                         selectedComment?.let { comment ->

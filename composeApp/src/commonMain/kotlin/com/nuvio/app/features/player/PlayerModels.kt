@@ -228,6 +228,76 @@ enum class DesktopLowVramMode(val labelRes: StringResource, val descriptionRes: 
     On(Res.string.player_low_vram_on_label, Res.string.player_low_vram_on_desc),
 }
 
+/**
+ * What drives the desktop player's zones (the left, middle and right thirds of the video): nothing,
+ * the mouse wheel, or a vertical drag with a mouse button held (left, right, or a side button).
+ * A drag leaves the wheel alone, so it also works on the YouTube watch page, where the wheel
+ * scrolls the page. [Drag] is the left button; its name predates the other buttons.
+ */
+enum class DesktopPlayerZoneInput(val hudKey: String, val buttonLabel: String?) {
+    Off("off", null),
+    Wheel("wheel", null),
+    Drag("drag", "LMB"),
+    RightDrag("rmb", "RMB"),
+    Back("xb1", "XB1"),
+    Forward("xb2", "XB2"),
+    ;
+
+    val isDrag: Boolean get() = buttonLabel != null
+
+    companion object {
+        fun fromStorage(value: String?): DesktopPlayerZoneInput? =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
+    }
+}
+
+/** What one zone does. [FastForward] is the press-and-hold 2x, so it only exists for the drag inputs. */
+enum class DesktopPlayerZoneAction(val hudKey: String) {
+    None("none"),
+    Speed("speed"),
+    Seek("seek"),
+    Volume("volume"),
+    FastForward("fastforward"),
+    ;
+
+    fun availableFor(input: DesktopPlayerZoneInput): Boolean =
+        this != FastForward || input.isDrag
+
+    companion object {
+        fun fromStorage(value: String?): DesktopPlayerZoneAction? =
+            entries.firstOrNull { it.name.equals(value?.trim(), ignoreCase = true) }
+    }
+}
+
+/** The action of each zone, left to right. The default is the original Speed / Seek / Volume split. */
+data class DesktopPlayerZoneActions(
+    val left: DesktopPlayerZoneAction = DesktopPlayerZoneAction.Speed,
+    val middle: DesktopPlayerZoneAction = DesktopPlayerZoneAction.Seek,
+    val right: DesktopPlayerZoneAction = DesktopPlayerZoneAction.Volume,
+) {
+    val all: List<DesktopPlayerZoneAction> get() = listOf(left, middle, right)
+
+    fun toStorage(): String = all.joinToString(",") { it.name }
+
+    /** The HUD's list; an action the input can't perform is sent as none. */
+    fun hudValue(input: DesktopPlayerZoneInput): String =
+        all.joinToString(",") { (if (it.availableFor(input)) it else DesktopPlayerZoneAction.None).hudKey }
+
+    companion object {
+        fun fromStorage(value: String?): DesktopPlayerZoneActions {
+            val defaults = DesktopPlayerZoneActions()
+            val parts = value?.split(',').orEmpty()
+            fun at(index: Int, fallback: DesktopPlayerZoneAction) =
+                DesktopPlayerZoneAction.fromStorage(parts.getOrNull(index)) ?: fallback
+            return DesktopPlayerZoneActions(
+                left = at(0, defaults.left),
+                middle = at(1, defaults.middle),
+                right = at(2, defaults.right),
+            )
+        }
+    }
+}
+
 enum class DesktopSourceNotchPosition {
     Right,
     Left,
@@ -448,7 +518,7 @@ fun classifyAnimeContent(
     originCountries: Iterable<String> = emptyList(),
 ): AnimeContentKind {
     val normalized = genres.map { it.trim().lowercase() }
-    if (normalized.none { it == "anime" || it == "animation" }) return AnimeContentKind.NotAnimation
+    if (normalized.none { it == "anime" || isAnimationGenreName(it) }) return AnimeContentKind.NotAnimation
     if (normalized.any { it == "anime" }) return AnimeContentKind.Anime
     return if (hasNonJapaneseProvenance(originalLanguage, originCountries)) {
         AnimeContentKind.WesternAnimation
@@ -472,6 +542,50 @@ private fun hasNonJapaneseProvenance(
     if (countries.any { it in JAPAN_COUNTRY_CODES }) return false
     return true
 }
+
+/**
+ * True for the Animation genre in any language TMDB names it in. TMDB enrichment returns genre
+ * *names* in the user's TMDB language, so a Spanish setup sees "Animación" where an English one sees
+ * "Animation"; comparing against the English word alone left every non-English user without
+ * animation detection (reported 2026-11-08 on Rick and Morty: isAnime=false with Western animation
+ * on). Names are TMDB's own for genre 16; matching one too many is harmless, since only animation
+ * carries these words.
+ */
+internal fun isAnimationGenreName(genre: String): Boolean =
+    genre.trim().lowercase() in ANIMATION_GENRE_NAMES
+
+private val ANIMATION_GENRE_NAMES = setOf(
+    "animation", // en, fr, de, da
+    "animación", // es
+    "animació", // ca
+    "animação", // pt
+    "animazione", // it
+    "animatie", // nl
+    "animacja", // pl
+    "animovaný", // cs, sk
+    "animasjon", // nb, no
+    "animerat", // sv
+    "animaatio", // fi
+    "animasyon", // tr
+    "animasi", // id, ms
+    "animációs", "animáció", // hu
+    "animație", "animaţie", // ro
+    "animacija", "анимација", // hr, sr, lt, sl
+    "animācija", // lv
+    "animatsioon", // et
+    "κινούμενα σχέδια", // el
+    "мультфильм", "анимация", // ru, bg
+    "мультфільм", // uk
+    "אנימציה", // he
+    "رسوم متحركة", // ar
+    "انیمیشن", // fa
+    "एनिमेशन", // hi
+    "แอนิเมชัน", "แอนนิเมชั่น", // th
+    "phim hoạt hình", "hoạt hình", // vi
+    "アニメーション", // ja
+    "애니메이션", // ko
+    "动画", "動畫", "動畫片", // zh
+)
 
 private val JAPANESE_LANGUAGE_CODES = setOf("ja", "jpn", "ja-jp")
 private val JAPAN_COUNTRY_CODES = setOf("jp", "jpn", "japan")

@@ -855,6 +855,8 @@
   <string name="settings_advanced_section_diagnostics">ΔΙΑΓΝΩΣΤΙΚΑ</string>
   <string name="settings_advanced_performance_logging">Καταγραφή απόδοσης</string>
   <string name="settings_advanced_performance_logging_description">Καταγράφει στο αρχείο καταγραφής της εφαρμογής πού πηγαίνει ο χρόνος κάθε καρέ ενώ κάνετε κύλιση. Είναι απενεργοποιημένο από προεπιλογή· ενεργοποιήστε το μόνο αν σας ζητηθεί αρχείο καταγραφής, καθώς προσθέτει λίγη επιπλέον εργασία σε κάθε καρέ.</string>
+  <string name="settings_advanced_memory_overlay">Επικάλυψη μνήμης</string>
+  <string name="settings_advanced_memory_overlay_description">Δείχνει ζωντανά πού πηγαίνει η μνήμη της εφαρμογής, σε ένα μικρό πλαίσιο πάνω από την εφαρμογή και την αναπαραγωγή: ό,τι μετρά η Διαχείριση εργασιών, μνήμη οδηγού γραφικών, το heap της Java, τις κρυφές μνήμες εικόνων και την προσωρινή μνήμη της αναπαραγωγής.</string>
   <string name="settings_advanced_section_cache">ΠΡΟΣΩΡΙΝΗ ΜΝΗΜΗ</string>
   <string name="settings_updates_section">ΕΝΗΜΕΡΩΣΕΙΣ</string>
   <string name="settings_updates_channel">Κανάλι ενημερώσεων</string>
@@ -1522,6 +1524,14 @@
   <string name="settings_rating_prompt_title">Ερώτηση για βαθμολόγηση μετά από φινάλε</string>
   <string name="settings_rating_prompt_description">Εμφανίζει προτροπή αξιολόγησης στην υπηρεσία βιβλιοθήκης που επιλέξατε.</string>
   <string name="settings_rating_prompt_unavailable">Ορίστε ως πηγή βιβλιοθήκης το MDBList, το SIMKL ή το Floppy και συνδεθείτε για να ενεργοποιήσετε τις βαθμολογίες.</string>
+  <string name="settings_rating_source_title">Οι βαθμολογίες πάνε στο</string>
+  <string name="settings_rating_source_description">Πού αποθηκεύονται οι βαθμολογίες από τις Λεπτομέρειες και την ερώτηση μετά από φινάλε.</string>
+  <string name="settings_rating_source_library">Ίδιο με τη Βιβλιοθήκη</string>
+  <string name="settings_rating_source_library_active">Ακολουθεί την πηγή της Βιβλιοθήκης: οι βαθμολογίες πάνε στο %1$s.</string>
+  <string name="settings_rating_source_library_unavailable">Η πηγή της Βιβλιοθήκης δεν δέχεται βαθμολογίες, οπότε η βαθμολόγηση είναι ανενεργή. Διάλεξε SIMKL, MDBList ή Floppy.</string>
+  <string name="settings_rating_source_not_connected">Το %1$s δεν είναι συνδεδεμένο, οπότε η βαθμολόγηση είναι ανενεργή μέχρι να συνδεθείς.</string>
+  <string name="settings_rating_prompt_description_source">Ζητά βαθμολογία στην υπηρεσία που επιλέχθηκε στο «Οι βαθμολογίες πάνε στο».</string>
+  <string name="settings_rating_prompt_no_source">Διάλεξε μια συνδεδεμένη υπηρεσία στο «Οι βαθμολογίες πάνε στο» για να το ενεργοποιήσεις.</string>
   <string name="settings_library_source_not_connected">Δεν είναι συνδεδεμένο - η Βιβλιοθήκη χρησιμοποιεί το Nuvio Sync μέχρι να συνδεθείτε.</string>
   <string name="settings_calendar_source_section">Ημερολόγιο</string>
   <string name="settings_calendar_source_title">Πηγή ημερολογίου</string>
@@ -1730,6 +1740,8 @@
   <string name="settings_playback_hud_layout_minimal">Ελάχιστη</string>
   <string name="settings_playback_hud_layout_pills">Ελάχιστη με κουμπιά-κάψουλες</string>
   <string name="settings_playback_hud_layout_pills_description">Τοποθετεί κάθε ομάδα ελέγχων σε δικό της ημιδιάφανο χάπι αντί απευθείας πάνω στην εικόνα.</string>
+  <string name="settings_playback_hud_dock_from_bar">Τα πάνελ αναπτύσσονται από την κάψουλα εργαλείων</string>
+  <string name="settings_playback_hud_dock_from_bar_description">Τα πάνελ υποτίτλων, ήχου και τα άλλα πάνελ του προγράμματος αναπαραγωγής ανοίγουν από την κάψουλα εργαλείων στο πλάτος της, ενιαία με αυτήν. Απαιτεί Ελάχιστη με κουμπιά-κάψουλες.</string>
   <string name="settings_playback_seek_handle">Λαβή γραμμής χρόνου</string>
   <string name="settings_playback_seek_handle_description">Σχεδιάζει τη στρογγυλή λαβή στη γραμμή χρόνου. Απενεργοποιημένο, μένει μόνο η έγχρωμη γραμμή προόδου.</string>
   <string name="settings_playback_hud_vignette">Σκίαση ελέγχων</string>
@@ -1769,6 +1781,18 @@
   <string name="settings_playback_info_panel_description">Εμφάνιση σύνοψης πληροφοριών πολυμέσου κατά την αναπαραγωγή.</string>
   <string name="settings_playback_fine_speed_increments">Λεπτά βήματα ταχύτητας</string>
   <string name="settings_playback_fine_speed_increments_description">Η ταχύτητα αυξάνεται κατά 0,1 αντί για προκαθορισμένες τιμές.</string>
+  <string name="settings_playback_scroll_zones">Ζώνες αναπαραγωγής</string>
+  <string name="settings_playback_scroll_zones_description">Χωρίζει το βίντεο σε τρία μέρη: κρατήστε τον δείκτη σε ένα μέρος, κρατήστε πατημένο το κουμπί και κυλήστε. Η ροδέλα δεν λειτουργεί στο YouTube.</string>
+  <string name="settings_playback_zone_input_wheel">Ροδέλα ποντικιού</string>
+  <string name="settings_playback_zone_input_drag">Σύρσιμο %1$s</string>
+  <string name="settings_playback_zone_left">Αριστερή ζώνη</string>
+  <string name="settings_playback_zone_middle">Μεσαία ζώνη</string>
+  <string name="settings_playback_zone_right">Δεξιά ζώνη</string>
+  <string name="settings_playback_zone_action_none">Τίποτα</string>
+  <string name="settings_playback_zone_action_speed">Ταχύτητα αναπαραγωγής</string>
+  <string name="settings_playback_zone_action_seek">Μετακίνηση</string>
+  <string name="settings_playback_zone_action_volume">Ένταση ήχου</string>
+  <string name="settings_playback_zone_action_fast_forward">Κράτημα για γρήγορη προώθηση</string>
   <string name="settings_playback_speed_toggle">Εύρος εναλλαγής ταχύτητας</string>
   <string name="settings_playback_speed_toggle_description">Πατήστε R για εναλλαγή μεταξύ αυτών των ταχυτήτων.</string>
   <string name="settings_playback_desktop_verbose_mpv_logging">Αναλυτική καταγραφή MPV</string>
@@ -1814,6 +1838,8 @@
   <string name="settings_playback_desktop_anime_skip_uhd_desc">Να μην εφαρμόζεται αυτόματα Anime4K ή προσαρμοσμένο shader σε πηγές που είναι ήδη 4K. Αυτά τα shaders αυξάνουν την ανάλυση, οπότε μια πηγή 4K κερδίζει λίγα και μπορεί να επιβαρύνει υπερβολικά τη GPU. Η χειροκίνητη επιβολή (F10) εξακολουθεί να εφαρμόζεται.</string>
   <string name="settings_playback_desktop_anime_svp">Anime SVP (παρεμβολή)</string>
   <string name="settings_playback_desktop_anime_svp_desc">Χρησιμοποιεί το VapourSynth για παρεμβολή κίνησης και πιο ομαλή εμπειρία.</string>
+  <string name="settings_playback_desktop_svp_all_content">SVP σε όλα τα βίντεο</string>
+  <string name="settings_playback_desktop_svp_all_content_desc">Εξομαλύνει και ταινίες και σειρές με ρύθμιση για live action· τα anime κρατούν τη δική τους ρύθμιση. Χρησιμοποιεί περισσότερη CPU και το RTX Video Super Resolution μένει απενεργοποιημένο όσο τρέχει το SVP.</string>
   <string name="settings_playback_desktop_anime_svp_overlay">Επικάλυψη εντοπισμού σφαλμάτων SVP</string>
   <string name="settings_playback_desktop_anime_svp_overlay_desc">Σχεδιάζει στο βίντεο την ενεργή μέθοδο παρεμβολής και τον ρυθμό καρέ πηγής/εξόδου. Ισχύει από την επόμενη έναρξη αναπαραγωγής.</string>
   <string name="settings_playback_desktop_custom_shader_paths">Βιβλιοθήκη shaders</string>
@@ -1833,6 +1859,8 @@
   <string name="settings_playback_desktop_audio_channels_desc">Το Στερεοφωνικό συμπτύσσει τα κανάλια surround σε δύο κανάλια μέσα στο πρόγραμμα αναπαραγωγής. Δοκιμάστε το αν οι διάλογοι δυναμώνουν και χαμηλώνουν συνεχώς σε τηλεόραση ή soundbar. Το Αυτόματο χρησιμοποιεί τη διάταξη στην οποία έχει ρυθμιστεί η συσκευή ήχου των Windows.</string>
   <string name="settings_playback_desktop_audio_dialogue_boost">Ενίσχυση διαλόγων (downmix)</string>
   <string name="settings_playback_desktop_audio_dialogue_boost_desc">Ενισχύει το κεντρικό κανάλι (διάλογοι) όταν ένα κανάλι surround συμπτύσσεται σε λιγότερα κανάλια, για παράδειγμα με τα Κανάλια ήχου ρυθμισμένα σε Στερεοφωνικό.</string>
+    <string name="settings_playback_desktop_headphone_surround">Surround για ακουστικά</string>
+    <string name="settings_playback_desktop_headphone_surround_desc">Για ακουστικά: τα surround κομμάτια ακούγονται σαν να έρχονται από ηχεία γύρω σας, αντί να μιξάρονται επίπεδα σε αριστερό και δεξί κανάλι. Οι στερεοφωνικές πηγές παίζουν λίγο πιο χαμηλά. Δεν έχει επίδραση κατά το audio passthrough.</string>
   <string name="settings_playback_desktop_custom_mpv_options">Επιλογές MPV</string>
   <string name="settings_playback_desktop_custom_mpv_options_desc">Μία επιλογή ανά γραμμή ως key=value. Εφαρμόζονται πάνω από τις προεπιλογές του Nuvio· οι μη έγκυρες επιλογές αγνοούνται.</string>
   <string name="settings_playback_desktop_custom_mpv_options_hint">π.χ.\nprofile=gpu-hq\ndeband=no</string>
@@ -1949,6 +1977,12 @@
   <string name="settings_playback_selected_count">%1$d επιλεγμένα</string>
   <string name="settings_playback_show_loading_overlay">Εμφάνιση overlay φόρτωσης</string>
   <string name="settings_playback_show_loading_overlay_description">Εμφάνιση του αρχικού overlay φόρτωσης ενώ ξεκινά η αναπαραγωγή μιας ροής.</string>
+  <string name="settings_playback_pip_browse">Περιήγηση σε εικόνα σε εικόνα</string>
+  <string name="settings_playback_pip_browse_description">Η εικόνα σε εικόνα αποκτά ένα κουμπί που επαναφέρει την εφαρμογή με το βίντεο σε μια γωνία της, ώστε να περιηγείστε όσο παίζει. Τα τρέιλερ μένουν ανενεργά στο μεταξύ. Ισχύει από το επόμενο βίντεο.</string>
+  <string name="settings_playback_double_click">Διπλό κλικ στο βίντεο</string>
+  <string name="settings_playback_double_click_description">Τι κάνει ένα διπλό κλικ στο βίντεο που παίζει. Στην εικόνα σε εικόνα επαναφέρει πάντα το βίντεο.</string>
+  <string name="settings_playback_double_click_pip">Εικόνα σε εικόνα</string>
+  <string name="settings_playback_double_click_fullscreen">Πλήρης οθόνη / παράθυρο</string>
   <string name="settings_playback_subtitle_background_color">Χρώμα φόντου</string>
   <string name="settings_playback_subtitle_blur">Θόλωμα</string>
   <string name="settings_playback_subtitle_bold">Έντονα</string>
@@ -2844,6 +2878,18 @@
   <string name="details_season_view_text">Κείμενο</string>
   <string name="details_show_details">Λεπτομέρειες σειράς</string>
   <string name="details_status">Κατάσταση</string>
+  <string name="details_status_airing">Προβάλλεται</string>
+  <string name="details_status_ended">Ολοκληρώθηκε</string>
+  <string name="details_status_cancelled">Ακυρώθηκε</string>
+  <string name="details_status_upcoming">Έρχεται σύντομα</string>
+  <string name="details_form_series_from">Σειρά (%1$s)</string>
+  <string name="details_form_limited_series_from">Μίνι σειρά (%1$s)</string>
+  <string name="details_form_limited_series">Μίνι σειρά</string>
+  <string name="details_form_film_from">Ταινία (%1$s)</string>
+  <plurals name="details_status_cancelled_after_seasons">
+    <item quantity="one">Ακυρώθηκε μετά από %1$d σεζόν</item>
+    <item quantity="other">Ακυρώθηκε μετά από %1$d σεζόν</item>
+  </plurals>
   <string name="details_videos">Βίντεο</string>
   <string name="details_episode_badge_file">ΑΡΧΕΙΟ</string>
   <string name="downloads_enqueue_insufficient_space">Δεν υπάρχει αρκετός ελεύθερος χώρος στον δίσκο για αυτή τη λήψη</string>
@@ -3870,7 +3916,7 @@
   <string name="iptv_settings_section_playback">Αναπαραγωγή</string>
   <string name="iptv_settings_intro">Το Nuvio δεν περιλαμβάνει κανάλια. Προσθέστε τα στοιχεία που σας έδωσε ο πάροχος IPTV σας.</string>
   <string name="iptv_settings_add_playlist">Προσθήκη λίστας αναπαραγωγής</string>
-  <string name="iptv_settings_add_playlist_description">Σύνδεση Xtream Codes ή σύνδεσμος M3U.</string>
+  <string name="iptv_settings_add_playlist_description">Σύνδεση Xtream Codes, πύλη Stalker ή σύνδεσμος M3U.</string>
   <string name="iptv_settings_refresh_interval">Ανανέωση καναλιών και οδηγού</string>
   <string name="iptv_settings_refresh_interval_description">Κάθε πότε θα γίνεται νέα λήψη της λίστας καναλιών και του οδηγού προγράμματος. Και τα δύο διατηρούνται μεταξύ εκκινήσεων.</string>
   <string name="iptv_settings_refresh_every_launch">Σε κάθε εκκίνηση</string>
@@ -3884,6 +3930,7 @@
   <string name="iptv_settings_format_hls">HLS</string>
   <string name="iptv_playlist_type_xtream">Xtream</string>
   <string name="iptv_playlist_type_m3u">Σύνδεσμος M3U</string>
+  <string name="iptv_playlist_type_stalker">Πύλη Stalker</string>
   <string name="iptv_playlist_summary_channels">%1$s · %2$d κανάλια</string>
   <string name="iptv_playlist_summary_not_loaded">%1$s · δεν έχει φορτωθεί ακόμα</string>
   <string name="iptv_playlist_summary_loading">%1$s · γίνεται ενημέρωση…</string>
@@ -3898,6 +3945,15 @@
   <string name="iptv_playlist_password">Κωδικός πρόσβασης</string>
   <string name="iptv_playlist_url">URL λίστας αναπαραγωγής</string>
   <string name="iptv_playlist_url_description">Σύνδεσμος προς αρχείο .m3u ή .m3u8.</string>
+  <string name="iptv_playlist_portal">URL πύλης</string>
+  <string name="iptv_playlist_portal_description">Η διεύθυνση που σας έδωσε ο πάροχος, π.χ. http://example.com:8080/c/</string>
+  <string name="iptv_playlist_mac">Διεύθυνση MAC</string>
+  <string name="iptv_playlist_mac_description">Η MAC που καταχώρισε ο πάροχος για αυτή τη γραμμή. Χωρίς καταχώριση η πύλη δεν θα δείξει κανάλια. Το Nuvio δεν διαβάζει ούτε στέλνει την πραγματική MAC αυτού του υπολογιστή.</string>
+  <string name="iptv_playlist_serial">Σειριακός αριθμός (προαιρετικό)</string>
+  <string name="iptv_playlist_identity_description">Μόνο αν σας τα έδωσε ο πάροχος. Αν μείνουν κενά, το Nuvio τα υπολογίζει από τη MAC.</string>
+  <string name="iptv_playlist_device_id">Αναγνωριστικό συσκευής (προαιρετικό)</string>
+  <string name="iptv_playlist_device_id2">Αναγνωριστικό συσκευής 2 (προαιρετικό)</string>
+  <string name="iptv_playlist_signature">Υπογραφή (προαιρετικό)</string>
   <string name="iptv_playlist_epg_url">URL οδηγού (προαιρετικό)</string>
   <string name="iptv_playlist_epg_url_description">Οδηγός XMLTV (.xml ή .xml.gz). Αφήστε το κενό για να χρησιμοποιηθεί αυτός που παρέχει ο πάροχος.</string>
   <string name="iptv_playlist_test">Δοκιμή</string>
@@ -3905,6 +3961,7 @@
   <string name="iptv_playlist_delete_confirm">Οριστική διαγραφή;</string>
   <string name="iptv_playlist_missing_fields">Συμπληρώστε τον διακομιστή, το όνομα χρήστη και τον κωδικό πρόσβασης.</string>
   <string name="iptv_playlist_missing_url">Εισαγάγετε το URL της λίστας αναπαραγωγής.</string>
+  <string name="iptv_playlist_missing_stalker">Συμπληρώστε το URL της πύλης και μια MAC όπως 00:1A:79:12:34:56.</string>
   <string name="iptv_test_ok_channels">Η σύνδεση έγινε. Βρέθηκαν %1$d κανάλια.</string>
   <string name="iptv_test_ok_account">Η σύνδεση έγινε. Λογαριασμός %1$s, έως %2$d συνδέσεις.</string>
   <string name="iptv_test_ok_account_expires">Η σύνδεση έγινε. Λογαριασμός %1$s, έως %2$d συνδέσεις, λήγει %3$s.</string>
@@ -3912,6 +3969,7 @@
   <string name="iptv_error_no_url">Λείπει η διεύθυνση.</string>
   <string name="iptv_error_bad_url">Η διεύθυνση δεν φαίνεται σωστή. Βεβαιωθείτε ότι ξεκινά με http:// ή https://.</string>
   <string name="iptv_error_bad_login">Ο πάροχος απέρριψε το όνομα χρήστη ή τον κωδικό πρόσβασης.</string>
+  <string name="iptv_error_stalker_mac">Η πύλη απέρριψε αυτή τη MAC. Ελέγξτε ότι είναι καταχωρισμένη στον πάροχο.</string>
   <string name="iptv_error_inactive">Ο πάροχος αναφέρει ότι αυτός ο λογαριασμός είναι %1$s.</string>
   <string name="iptv_error_http">Ο πάροχος απάντησε με σφάλμα %1$d.</string>
   <string name="iptv_error_bad_response">Ο πάροχος έστειλε κάτι που δεν είναι λίστα αναπαραγωγής. Ελέγξτε τη διεύθυνση.</string>
@@ -4432,9 +4490,11 @@
   <string name="player_hud_less_bass">Λιγότερα μπάσα</string>
   <string name="player_hud_audio_channels">Κανάλια ήχου</string>
   <string name="player_hud_dialogue_boost_downmix">Ενίσχυση διαλόγων (downmix)</string>
+    <string name="player_hud_headphone_surround">Surround για ακουστικά</string>
   <string name="player_hud_on_off_during_audio_passthrough">Ενεργό (ανενεργό κατά το audio passthrough)</string>
   <string name="player_hud_on_off_while_svp_runs">Ενεργό (ανενεργό όσο εκτελείται το SVP)</string>
   <string name="player_hud_anime_svp">Anime SVP</string>
+  <string name="player_hud_cinema_svp">SVP ταινιών</string>
   <string name="player_hud_rtx_super_resolution">RTX Super Resolution</string>
   <string name="player_hud_rtx_true_hdr">RTX True HDR</string>
   <string name="player_hud_on_off_in_the_nvidia_app">Ενεργό (ανενεργό στην εφαρμογή NVIDIA)</string>
@@ -4511,6 +4571,9 @@
   <string name="player_hud_p2p_streaming_consent">Συναίνεση για ροή P2P</string>
   <string name="player_hud_pause">Παύση</string>
   <string name="player_hud_exit_picture_in_picture">Έξοδος από την εικόνα σε εικόνα</string>
+  <string name="player_hud_back_to_video">Πίσω στο βίντεο</string>
+  <string name="player_hud_pip_browse">Περιήγηση στην εφαρμογή</string>
+  <string name="player_hud_pip_pop_out">Αποσύνδεση πάνω από τα Windows</string>
   <string name="player_hud_contrast">Αντίθεση</string>
   <string name="player_hud_brightness">Φωτεινότητα</string>
   <string name="player_hud_saturation">Κορεσμός</string>

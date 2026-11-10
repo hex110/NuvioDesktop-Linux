@@ -1,5 +1,7 @@
 package com.nuvio.app.features.player.desktop
 
+import com.nuvio.app.features.iptv.isHlsPlaylistUrl
+
 import com.nuvio.app.features.preroll.PostShowController
 import com.nuvio.app.features.preroll.PostShowKey
 import com.nuvio.app.features.preroll.loudnessFilterExpression
@@ -38,6 +40,8 @@ import com.nuvio.app.features.player.AppShortcutAction
 import com.nuvio.app.features.player.AppShortcutsRepository
 import com.nuvio.app.features.player.DESKTOP_AUDIO_CHANNELS_OVERRIDE_KEY
 import com.nuvio.app.features.player.DESKTOP_AUDIO_SWRESAMPLE_OVERRIDE_KEY
+import com.nuvio.app.features.player.DESKTOP_HEADPHONE_SURROUND_ON
+import com.nuvio.app.features.player.DESKTOP_HEADPHONE_SURROUND_OVERRIDE_KEY
 import com.nuvio.app.features.player.desktopAudioChannelChoices
 import com.nuvio.app.features.player.desktopAudioDialogueChoices
 import com.nuvio.app.features.player.DesktopAnimeMode
@@ -130,7 +134,7 @@ internal class NativePlayerController(
 
     private companion object {
         val json = Json { ignoreUnknownKeys = true }
-        const val CONTROLS_PAGE_REVISION = "20261027-hud-labels-1"
+        const val CONTROLS_PAGE_REVISION = "20261109-source-replace-1"
         const val MPV_STARTUP_ERROR_EVENT_PREFIX = "mpvStartupError:"
         const val MPV_PLAYBACK_ERROR_EVENT_PREFIX = "mpvPlaybackError:"
 
@@ -152,6 +156,13 @@ internal class NativePlayerController(
 
     @Volatile
     private var handle: Long = 0L
+
+    // What the live [handle] was started (or last re-sourced) with, and the host it draws into:
+    // the reference canReuseLivePlayer compares the next attach against.
+    @Volatile
+    private var livePending: PendingSource? = null
+    @Volatile
+    private var liveHostViewPtr: Long = 0L
 
     /**
      * Whether a handle of this controller may have touched VapourSynth: SVP requested, the user's
@@ -201,6 +212,15 @@ internal class NativePlayerController(
     // in effect right now (auto-applied preset vs Off) before any session force exists.
     @Volatile
     var isAnimeContentDetected = false
+    // Whether SVP is in this video's filter chain, as the last video-profile pass decided it (the
+    // start-up pre-roll until that pass runs). This, not the saved setting, is what the SVP toggle
+    // flips and what its menu row shows: the saved setting is on for live action too, where SVP
+    // only runs with "all videos" or an in-player toggle.
+    @Volatile
+    private var svpInChain = false
+    // The saved SVP setting from before an in-player press forced SVP on, so pressing it off again
+    // on live action restores it instead of leaving SVP switched on for anime.
+    private var svpSettingBeforeForce: Boolean? = null
     // Where the last definitively failed seek was headed (the bridge reports it just before the
     // error). Read by the engine's rate-limit recovery; cleared by every attach.
     @Volatile
@@ -311,7 +331,9 @@ internal class NativePlayerController(
         if (enableUserMpvOptions || animeSvpEnabled) mayHostVapourSynth = true
         // A network-share source (\\host\share, file://host/…) from an addon or scraper would make
         // Windows authenticate to that host and hand it the user's NTLM hash.
-        listOfNotNull(sourceUrl, sourceAudioUrl?.takeIf { it.isNotBlank() }).forEach { source ->
+        // fork:youtube-languages - the audio string may carry more tracks, one per line (language, title and URL, tab-separated).
+        val audioSources = sourceAudioUrl?.takeIf { it.isNotBlank() }?.lines()?.map { it.substringAfterLast('\t') }.orEmpty()
+        (listOf(sourceUrl) + audioSources).forEach { source ->
             val verdict = com.nuvio.app.features.player.PlaybackSourcePolicy.checkInProcess(source)
             if (verdict is com.nuvio.app.features.player.PlaybackSourcePolicy.Verdict.Rejected) {
                 Logger.withTag("PlaybackSourcePolicy").w { "Refusing playback source: ${verdict.reason}" }
@@ -369,11 +391,13 @@ internal class NativePlayerController(
             animeSvpFilter = if (animeSvpEnabled && PlayerSettingsRepository.uiState.value.desktopAnimeSvpEnabled) {
                 DesktopAnimeSvp.vapoursynthArgument(
                     debugOverlay = PlayerSettingsRepository.uiState.value.desktopAnimeSvpDebugOverlayEnabled,
+                    // Only reached for non-anime when SVP is set to all videos (PlayerEngine.desktop.kt).
+                    cinema = !isAnimeContent,
                 )
             } else null,
             extraMpvOptions = buildList {
                 if (tracePlaybackStart && DesktopHostOs.current == DesktopHostOs.WINDOWS) {
-                    add("@nuvio-trace-id=${PlaybackStartTrace.currentId}")
+                    add("$MPV_TRACE_ID_OPTION_PREFIX${PlaybackStartTrace.currentId}")
                 }
                 if (isAnimeContent && DesktopHostOs.current == DesktopHostOs.WINDOWS) {
                     add("@nuvio-anime-layer=${if (animeShaderRequested || animeSvpEnabled) "yes" else "no"}")
@@ -411,6 +435,12 @@ internal class NativePlayerController(
                 // Add keeps this one, and Full (the user's own configuration only) never gets it.
                 if (PlayerSettingsRepository.uiState.value.desktopMpvConfigMode != DesktopMpvConfigMode.Full) {
                     directMediaNetworkTimeoutOption(sourceUrl)?.let(::add)
+                    hlsDemuxerMpvOption(sourceUrl)?.let(::add)
+                    // YouTube tab videos: googlevideo serves one open-ended request at about the
+                    // playback rate, so a 1440p video at 2x ran dry every few seconds (Nov 2:
+                    // 2.9 s ahead at 1x, four cache pauses in 8 s at 2x). Bounded ranges are not
+                    // held to that rate, as the trailer and music players already found.
+                    addAll(com.nuvio.app.features.home.components.youtubeStreamMpvOptions(sourceUrl))
                 }
                 if (enableUserMpvOptions) addAll(buildDesktopUserMpvOptions(initialPlaybackSpeed))
                 // After the buffer preset in the user options, which also sets demuxer-max-back-bytes
@@ -446,11 +476,38 @@ internal class NativePlayerController(
             restoreVolume = restoreVolume,
         )
         pendingSource = pending
+        svpInChain = pending.animeSvpFilter != null
         lastSeekFailureTargetMs = null
         host.onPeerReady = { attachPending() }
         if (host.isDisplayable) {
             attachPending()
         }
+    }
+
+    /**
+     * Whether [pending] can load into the live player instead of a new one (see
+     * [NativePlayerBridge.replaceSource]): the main player moving to a different stream with the
+     * same instance-level setup. Anything else (a trailer, the same stream again for a surface
+     * rebuild or reconnect, live TV, separate audio, a changed RTX/anime/mpv setup) recreates the
+     * player as before. UI thread.
+     */
+    private fun canReuseLivePlayer(pending: PendingSource, hostViewPtr: Long): Boolean {
+        if (!nativePlayerReuseEnabled || DesktopHostOs.current != DesktopHostOs.WINDOWS) return false
+        val live = livePending ?: return false
+        if (synchronized(handleLock) { handle } == 0L) return false
+        if (hostViewPtr == 0L || hostViewPtr != liveHostViewPtr) return false
+        if (!live.tracePlaybackStart || !pending.tracePlaybackStart) return false
+        if (pending.sourceUrl == live.sourceUrl) return false
+        if (live.sourceAudioUrl != null || pending.sourceAudioUrl != null) return false
+        val iptv = com.nuvio.app.features.iptv.IptvPlaybackSession
+        if (iptv.isIptvUrl(live.sourceUrl) || iptv.isIptvUrl(pending.sourceUrl)) return false
+        return live.controlsPageUrl == pending.controlsPageUrl &&
+            live.nvidiaRtxSuperResolutionEnabled == pending.nvidiaRtxSuperResolutionEnabled &&
+            live.nvidiaRtxHdrEnabled == pending.nvidiaRtxHdrEnabled &&
+            live.isAnimeContent == pending.isAnimeContent &&
+            live.animeSvpFilter == pending.animeSvpFilter &&
+            live.restoreVolume == pending.restoreVolume &&
+            mpvOptionsAllowSourceReplacement(live.extraMpvOptions, pending.extraMpvOptions)
     }
 
     private fun attachPending() {
@@ -462,10 +519,12 @@ internal class NativePlayerController(
                 return@invokeLater
             }
             val hostViewPtr = AwtNativeViewResolver.resolveNativeViewPointer(host)
-            val previousHandle = takePlayerHandle()
+            val reuseHandle = if (canReuseLivePlayer(pending, hostViewPtr)) synchronized(handleLock) { handle } else 0L
+            var previousHandle = if (reuseHandle != 0L) 0L else takePlayerHandle()
             keyboardPanelOpen = false
             lastSentControlsStructureKey = null
-            hudLabelsSent = false
+            // A reused player keeps its controls page, which already has its labels.
+            if (reuseHandle == 0L) hudLabelsSent = false
             lastSentMediaSessionKey = null
             lastSentMpvMediaTitle = null
             thread(isDaemon = true, name = "Nuvio-Player-Attach") {
@@ -478,13 +537,37 @@ internal class NativePlayerController(
                     pending.sourceUrl
                 }
                 synchronized(nativeProcessLifecycleLock) {
+                    if (reuseHandle != 0L) {
+                        if (pending.tracePlaybackStart) PlaybackStartTrace.mark("nativeAttachThread")
+                        if (disposed || generation != attachGeneration.get()) {
+                            return@synchronized
+                        }
+                        if (replaceLiveSource(reuseHandle, pending, generation, mpvSourceUrl)) {
+                            return@synchronized
+                        }
+                        // Refused (the player failed, or cannot take this source): recreate it.
+                        val stillLive = synchronized(handleLock) {
+                            (handle == reuseHandle).also { live ->
+                                if (live) {
+                                    handle = 0L
+                                    NativeAudioDuck.unregister(reuseHandle) // fork:voice-control
+                                }
+                            }
+                        }
+                        livePending = null
+                        if (!stillLive || disposed || generation != attachGeneration.get()) {
+                            return@synchronized
+                        }
+                        hudLabelsSent = false
+                        previousHandle = reuseHandle
+                    }
                     // Replacement is intentionally sequential. Both operations remain on this
                     // worker, so a slow native shutdown delays the next stream without freezing
                     // Compose or allowing shared mpv dependencies to tear down under a new player.
                     if (previousHandle != 0L) {
                         runCatching { NativePlayerBridge.dispose(previousHandle) }
                     }
-                    if (pending.tracePlaybackStart) PlaybackStartTrace.mark("nativeAttachThread")
+                    if (pending.tracePlaybackStart && reuseHandle == 0L) PlaybackStartTrace.mark("nativeAttachThread")
                     if (disposed || generation != attachGeneration.get()) {
                         return@synchronized
                     }
@@ -533,7 +616,10 @@ internal class NativePlayerController(
                             false
                         } else {
                             handle = newHandle
+                            livePending = pending
+                            liveHostViewPtr = hostViewPtr
                             diagnosticsOverlayEnabled = false
+                            NativeAudioDuck.register(newHandle) // fork:voice-control
                             true
                         }
                     }
@@ -542,35 +628,90 @@ internal class NativePlayerController(
                         return@synchronized
                     }
                     if (pending.tracePlaybackStart) PlaybackStartTrace.mark("nativeCreateReturned")
-                    // Carry the last-set volume onto the fresh mpv instance so a new episode doesn't
-                    // reset to 100%. The mpv `volume` property is settable before the file finishes
-                    // loading, so applying it here (rather than waiting for fileLoaded) avoids an
-                    // audible full-volume blip at the start of the next episode.
-                    if (pending.restoreVolume) {
-                        persistedVolumeFraction?.let { fraction ->
-                            NativePlayerBridge.setVolume(newHandle, fraction.coerceIn(0f, maxVolumeFraction) * 100f)
-                        }
-                    }
-                    synchronized(pendingMpvProperties) {
-                        pendingMpvProperties.forEach { (key, value) ->
-                            NativePlayerBridge.setMpvProperty(newHandle, key, value)
-                        }
-                    }
-                    lastResizeMode?.let { setResizeMode(it, lastQuickAutoCrop) }
-                    applyPendingSubtitleConfiguration(newHandle)
-                    if (pendingVideoRedraw) {
-                        pendingVideoRedraw = false
-                        NativePlayerBridge.forceVideoRedraw(newHandle)
-                    }
-                    updateControls(controlsState)
+                    finishAttach(newHandle, pending)
                 }
             }
         }
     }
 
+    /**
+     * Loads [pending] into the live player [liveHandle] (see [canReuseLivePlayer]). False when the
+     * bridge refused, and the caller recreates the player. Attach worker, under
+     * [nativeProcessLifecycleLock].
+     */
+    private fun replaceLiveSource(liveHandle: Long, pending: PendingSource, generation: Long, mpvSourceUrl: String): Boolean {
+        // A sink bound to this attach's generation, as for a new player: the outgoing file's
+        // late callbacks still reach the old sink, which this generation has made stale.
+        val generationEventSink = NativePlayerEventSink { type, value ->
+            SwingUtilities.invokeLater {
+                if (!disposed && generation == attachGeneration.get()) {
+                    handlePlayerEvent(type, value)
+                }
+            }
+        }
+        val replaced = runCatching {
+            NativePlayerBridge.replaceSource(
+                handle = liveHandle,
+                sourceUrl = withMpvFilenameHint(mpvSourceUrl, pending.mediaTitle),
+                headerLines = pending.headerLines.toTypedArray(),
+                playWhenReady = pending.playWhenReady,
+                initialPositionMs = pending.initialPositionMs,
+                initialProgressFraction = pending.initialProgressFraction.toDouble(),
+                animeSvpFilter = pending.animeSvpFilter,
+                mediaTitle = pending.mediaTitle.takeIf(String::isNotBlank),
+                traceId = pending.extraMpvOptions
+                    .firstOrNull { it.startsWith(MPV_TRACE_ID_OPTION_PREFIX) }
+                    ?.removePrefix(MPV_TRACE_ID_OPTION_PREFIX),
+                eventSink = generationEventSink,
+            )
+        }.onFailure { error ->
+            playerReuseLog.w { "source replace failed, recreating the player: ${error.message}" }
+        }.getOrDefault(false)
+        if (!replaced) {
+            playerReuseLog.i { "source replace refused by the bridge; recreating the player" }
+            return false
+        }
+        livePending = pending
+        // The bridge put the prefetch limits back to the instance's starting (preset) values.
+        meteredPrefetchFrozen = false
+        if (pending.tracePlaybackStart) PlaybackStartTrace.mark("nativeSourceReplaced")
+        playerReuseLog.i { "next source loaded into the live player" }
+        // The controls page stays: clear what a freshly loaded page would not have.
+        NativePlayerBridge.runJavaScript(liveHandle, "window.nuvioSourceReplaced && window.nuvioSourceReplaced()")
+        finishAttach(liveHandle, pending)
+        return true
+    }
+
+    /** What every attach applies once its player exists, new or reused. Attach worker. */
+    private fun finishAttach(current: Long, pending: PendingSource) {
+        // Carry the last-set volume onto the fresh mpv instance so a new episode doesn't
+        // reset to 100%. The mpv `volume` property is settable before the file finishes
+        // loading, so applying it here (rather than waiting for fileLoaded) avoids an
+        // audible full-volume blip at the start of the next episode.
+        if (pending.restoreVolume) {
+            persistedVolumeFraction?.let { fraction ->
+                NativePlayerBridge.setVolume(current, fraction.coerceIn(0f, maxVolumeFraction) * 100f)
+            }
+        }
+        synchronized(pendingMpvProperties) {
+            pendingMpvProperties.forEach { (key, value) ->
+                NativePlayerBridge.setMpvProperty(current, key, value)
+            }
+        }
+        lastResizeMode?.let { setResizeMode(it, lastQuickAutoCrop) }
+        applyPendingSubtitleConfiguration(current)
+        if (pendingVideoRedraw) {
+            pendingVideoRedraw = false
+            NativePlayerBridge.forceVideoRedraw(current)
+        }
+        updateControls(controlsState)
+    }
+
     private fun takePlayerHandle(): Long = synchronized(handleLock) {
         val value = handle
         handle = 0L
+        livePending = null
+        NativeAudioDuck.unregister(value) // fork:voice-control
         value
     }
 
@@ -585,6 +726,63 @@ internal class NativePlayerController(
         this.onScrubChange = onScrubChange
         this.onScrubFinished = onScrubFinished
     }
+
+    /**
+     * fork:youtube-watch-page - the watch page's corner player: the HUD shows PiP's controls, which move
+     * and resize the box rather than the window. Kept here rather than in [PlayerControlsState], whose constructor is at the JVM's
+     * limit of 255 parameter slots (one more field and the class no longer loads).
+     */
+    var miniPlayer = false
+    private var lastSentMiniPlayer = false
+
+    /** fork:youtube-mini-player - the corner player is over the tab, so its HUD shows an X that closes it. */
+    var miniPlayerClosable = false
+    private var lastSentMiniPlayerClosable = false
+
+    /** fork:pip-browse - classic PiP shows its Browse button: on to the corner box over the app. */
+    var pipBrowseAvailable = false
+    private var lastSentPipBrowseAvailable = false
+
+    /** fork:pip-browse - this is the corner box over the app (not YouTube's corner player): it shows Pop out. */
+    var pipBrowseBox = false
+    private var lastSentPipBrowseBox = false
+
+    /**
+     * The pointer on screen, in AWT's scaled units, which are Compose's dp. Read from the OS rather than
+     * the HUD's events: the HUD moves with the box under the pointer while it is dragged.
+     */
+    /** fork:pip-browse - this player is the one in the corner box over the app (not YouTube's corner player). */
+    private fun browsePipActive(): Boolean = com.nuvio.app.features.player.PlayerBrowsePip.active.value
+
+    private var lastCompactPressMs = 0L
+    private var lastCompactPressPoint: java.awt.Point? = null
+
+    /**
+     * A press that starts moving PiP's window or the corner box, and whether it is the second of a
+     * double-click: within the OS's double-click time of the last one and a few pixels from it. Judged
+     * here from the pointer's real position because the HUD's own timing missed it (the picture moves
+     * under the pointer while it is dragged).
+     */
+    private fun compactDoublePress(): Boolean {
+        val now = System.currentTimeMillis()
+        val point = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull()
+        val interval = (java.awt.Toolkit.getDefaultToolkit().getDesktopProperty("awt.multiClickInterval") as? Int)
+            ?.coerceIn(200, 900) ?: 500
+        val last = lastCompactPressPoint
+        val double = point != null && last != null && now - lastCompactPressMs <= interval &&
+            kotlin.math.abs(point.x - last.x) <= 8 && kotlin.math.abs(point.y - last.y) <= 8
+        lastCompactPressMs = if (double) 0L else now
+        lastCompactPressPoint = if (double) null else point
+        if (double) compactPressLog.i { "double-click on the compact player (interval ${interval}ms)" }
+        return double
+    }
+
+    private fun miniPlayerPointer(): Pair<Float, Float>? =
+        runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull()?.let { it.x.toFloat() to it.y.toFloat() }
+
+    /** fork:youtube-watch-page - the page shows around the video: the wheel scrolls it rather than setting the volume. */
+    var watchPage = false
+    private var lastSentWatchPage = false
 
     fun updateControls(state: PlayerControlsState) {
         controlsState = state
@@ -616,18 +814,36 @@ internal class NativePlayerController(
                 state.mediaSessionArtwork,
             )
         }
-        if (structureKey == lastSentControlsStructureKey) return
+        if (structureKey == lastSentControlsStructureKey && miniPlayer == lastSentMiniPlayer && watchPage == lastSentWatchPage &&
+            miniPlayerClosable == lastSentMiniPlayerClosable && pipBrowseAvailable == lastSentPipBrowseAvailable &&
+            pipBrowseBox == lastSentPipBrowseBox
+        ) return
         lastSentControlsStructureKey = structureKey
+        lastSentMiniPlayer = miniPlayer
+        lastSentMiniPlayerClosable = miniPlayerClosable
+        lastSentPipBrowseAvailable = pipBrowseAvailable
+        lastSentPipBrowseBox = pipBrowseBox
+        lastSentWatchPage = watchPage
         AppShortcutsRepository.ensureLoaded()
         PlayerShortcutsRepository.ensureLoaded()
         val controlsJson = state.toControlsJson(
             appFullscreenKeyCode = AppShortcutsRepository.keyCode(AppShortcutAction.ToggleFullscreen),
+            // fork:voice-control - the AWT dispatcher only sees the voice key while Compose has the
+            // keyboard; once the HUD is clicked it has it, so the page forwards the key itself. Not
+            // when a player action is bound to the same key: that action wins, as in the dispatcher.
+            voiceKeyCode = AppShortcutsRepository.keyCode(AppShortcutAction.VoiceCommand)
+                .takeIf { PlayerShortcutsRepository.actionForKeyCode(it) == null } ?: 0,
             playerShortcutKeyCodes = PlayerShortcutAction.entries.associate { action ->
                 action.id to PlayerShortcutsRepository.keyCode(action)
             },
             skipIntervalKeyLabel = playerShortcutKeyCodeLabel(
                 PlayerShortcutsRepository.keyCode(PlayerShortcutAction.SkipInterval),
             ),
+            miniPlayer = miniPlayer,
+            miniPlayerClosable = miniPlayerClosable,
+            pipBrowseAvailable = pipBrowseAvailable,
+            pipBrowseBox = pipBrowseBox,
+            watchPage = watchPage,
         )
         val payload = if (hudLabelsSent) controlsJson else controlsJson.withHudLabels()
         if (!controlsJsonIsWellFormed(payload)) return
@@ -692,6 +908,12 @@ internal class NativePlayerController(
         }
     }
 
+    /** fork:music-stage - rounded corners for the video window (see NativePlayerBridge.setCornerRadius); a library without it stays square. */
+    fun setCornerRadius(radiusPx: Int) {
+        val current = handle.takeIf { it != 0L } ?: return
+        runCatching { NativePlayerBridge.setCornerRadius(current, radiusPx) }
+    }
+
     fun setMpvProperty(key: String, value: String) {
         if (key == "vf") mayHostVapourSynth = true
         videoProfileBatch.get()?.let { it.properties[key] = value; return }
@@ -715,6 +937,16 @@ internal class NativePlayerController(
     }
 
     /** Forces mpv to repaint the embedded video surface (see native forceVideoRedraw). */
+    /** The host was resized: fit the video and the HUD to it now. An older bridge without the call keeps its timer. */
+    fun layoutToHost() {
+        val current = handle.takeIf { it != 0L } ?: return
+        try {
+            NativePlayerBridge.layoutToHost(current)
+        } catch (missing: UnsatisfiedLinkError) {
+            // A player_bridge.dll from before layoutToHost: its 500 ms timer still fits the video.
+        }
+    }
+
     fun forceVideoRedraw() {
         videoProfileBatch.get()?.let { it.redraw = true; return }
         val current = handle
@@ -744,7 +976,11 @@ internal class NativePlayerController(
         videoLabel: String,
         shaderLabel: String?,
         qualityLabel: String = "",
+        // The profile's decision; [svpActive] is the native runtime's report, which is also false
+        // while SVP sits out a >= 1.5x speed.
+        svpInChain: Boolean = svpActive,
     ) {
+        this.svpInChain = svpInChain
         // The same signal drives the pad's right stick: with a shader running its down direction
         // cycles the shader chain, and the HDR mode when none is. This pass is the only place that
         // knows which, and it re-runs on every settings change and file load.
@@ -753,6 +989,7 @@ internal class NativePlayerController(
         val payload = "{\"session\":${session.toJsonString()}," +
             "\"hdr\":${(hdrLabel ?: "").toJsonString()}," +
             "\"svp\":$svpActive," +
+            "\"svpInChain\":$svpInChain," +
             "\"video\":${videoLabel.toJsonString()}," +
             "\"shader\":${(shaderLabel ?: "").toJsonString()}," +
             "\"quality\":${qualityLabel.toJsonString()}}"
@@ -1010,8 +1247,9 @@ internal class NativePlayerController(
             choices = listOf(MpvChoice(localizedString(Res.string.compose_action_off), "no", isDefault = true), MpvChoice(localizedString(Res.string.compose_action_on), "yes")),
         ),
         MpvOption(
-            // Nothing else sets `af` on the main player. The filters are one chain, so each choice
-            // replaces the last. Loudness keeps its old value so a saved choice carries over.
+            // The filters are one chain, so each choice replaces the last; headphone surround is
+            // appended after it (desktopAudioFilterChain). Loudness keeps its old value so a saved
+            // choice carries over.
             key = "af",
             label = localizedString(Res.string.player_hud_audio_profile),
             choices = listOf(
@@ -1033,6 +1271,15 @@ internal class NativePlayerController(
             key = DESKTOP_AUDIO_SWRESAMPLE_OVERRIDE_KEY,
             label = localizedString(Res.string.player_hud_dialogue_boost_downmix),
             choices = desktopAudioDialogueChoices.map { MpvChoice(it.label, it.value, it.isDefault) },
+        ),
+        MpvOption(
+            // Folded into `af` after the Audio profile; see DesktopHeadphoneSurround.kt.
+            key = DESKTOP_HEADPHONE_SURROUND_OVERRIDE_KEY,
+            label = localizedString(Res.string.player_hud_headphone_surround),
+            choices = listOf(
+                MpvChoice(localizedString(Res.string.compose_action_off), "", isDefault = true),
+                MpvChoice(localizedString(Res.string.compose_action_on), DESKTOP_HEADPHONE_SURROUND_ON),
+            ),
         ),
     )
 
@@ -1074,6 +1321,12 @@ internal class NativePlayerController(
                     // Profile-owned rows are applied by the profile rebuild the override change
                     // triggers; writing them here would only be overwritten.
                     if (option.key !in DESKTOP_PROFILE_OWNED_OVERRIDE_KEYS) setMpvProperty(option.key, choice.value)
+                    if (option.key in DESKTOP_AUDIO_FILTER_CHAIN_KEYS) {
+                        setMpvProperty(
+                            "af",
+                            desktopAudioFilterChain(PlayerSettingsRepository.uiState.value.desktopMpvPropertyOverrides),
+                        )
+                    }
                     showPresetPill(option.label, mpvOptionPillLabel(option.key, choice))
                     // Re-push so a kept-open menu reflects the new selection.
                     openMpvOptionsContextMenu()
@@ -1120,13 +1373,33 @@ internal class NativePlayerController(
     }
 
     fun cycleDesktopAnimeSvpMode() {
-        val current = PlayerSettingsRepository.uiState.value.desktopAnimeSvpEnabled
-        val next = !current
-        PlayerSettingsRepository.setDesktopAnimeSvpEnabled(next)
-        // An explicit in-player toggle also forces SVP for this session even when the title isn't
-        // detected as anime (the persisted toggle alone only fires on effectively-anime content).
-        PlayerSettingsRepository.setDesktopAnimeSvpSessionForced(next)
-        showPresetPill(localizedString(Res.string.player_hud_anime_svp), if (next) localizedString(Res.string.compose_action_on) else localizedString(Res.string.compose_action_off))
+        val settings = PlayerSettingsRepository.uiState.value
+        // Flip what is running, not the saved setting: on live action without "all videos" the
+        // setting is on while SVP is off, and flipping it made the first press a silent off -> off.
+        val next = !svpInChain
+        svpInChain = next // a second press before the profile pass lands must see this one
+        // Name the tuning this video gets, matching the profile choice in applyDesktopAnimeProfile:
+        // detected anime, or anime shaders forced on for this session.
+        val sessionPreset = settings.desktopAnimeSessionOverride?.mode
+        val animeTuning = isAnimeContentDetected || pendingSource?.isAnimeContent == true ||
+            (sessionPreset != null && sessionPreset != DesktopAnimeMode.Off)
+        if (next) {
+            if (!settings.desktopAnimeSvpSessionForced) svpSettingBeforeForce = settings.desktopAnimeSvpEnabled
+            PlayerSettingsRepository.setDesktopAnimeSvpEnabled(true)
+            // An explicit in-player toggle also forces SVP for this session even when the title
+            // isn't detected as anime (the saved setting alone only fires on anime content).
+            PlayerSettingsRepository.setDesktopAnimeSvpSessionForced(true)
+        } else if (settings.desktopAnimeSvpSessionForced && !animeTuning && !settings.desktopSvpAllContentEnabled) {
+            // Running only because of an earlier press this session: undo that press, which puts
+            // the saved setting (SVP on anime) back as the user had it.
+            PlayerSettingsRepository.setDesktopAnimeSvpSessionForced(false)
+            PlayerSettingsRepository.setDesktopAnimeSvpEnabled(svpSettingBeforeForce ?: settings.desktopAnimeSvpEnabled)
+        } else {
+            PlayerSettingsRepository.setDesktopAnimeSvpEnabled(false)
+            PlayerSettingsRepository.setDesktopAnimeSvpSessionForced(false)
+        }
+        val label = if (animeTuning) Res.string.player_hud_anime_svp else Res.string.player_hud_cinema_svp
+        showPresetPill(localizedString(label),if (next) localizedString(Res.string.compose_action_on) else localizedString(Res.string.compose_action_off))
     }
 
     // The player menu's RTX rows: session-only, so the video profile swaps the d3d11vpp filter
@@ -1175,6 +1448,13 @@ internal class NativePlayerController(
      * The "Escape goes windowed first" shortcut option: in fullscreen (not PiP) Escape leaves
      * fullscreen instead of the player. Already windowed, Escape closes the player as usual.
      */
+    /** Whether the mouse pointer is over the video's own window. */
+    private fun pointerOverHost(): Boolean = runCatching {
+        if (!host.isShowing) return false
+        val pointer = java.awt.MouseInfo.getPointerInfo()?.location ?: return false
+        java.awt.Rectangle(host.locationOnScreen, host.size).contains(pointer)
+    }.getOrDefault(false)
+
     fun escapeShouldGoWindowed(): Boolean =
         PlayerShortcutsRepository.escWindowedFirst() &&
             desktopAppFullscreenState.value &&
@@ -1223,7 +1503,9 @@ internal class NativePlayerController(
         )
     }
 
-    private fun showVolumePillFromNative() {
+    /** Shows the volume pill and moves the HUD's volume slider to mpv's current level. Any change
+     * made outside the HUD (voice, keys) must call this, or the slider keeps its old position. */
+    fun showVolumePillFromNative() {
         val current = handle.takeIf { it != 0L } ?: return
         val percentage = NativePlayerBridge.volume(current).toInt().coerceIn(0, 200)
         val muted = NativePlayerBridge.isMuted(current)
@@ -1327,11 +1609,11 @@ internal class NativePlayerController(
         if (type == "seekThumbnailWarm") {
             // The pointer reached the seek bar: open the preview decoder now so the first hover
             // doesn't pay for the stream open. Only the Linux bridge understands the -1 sentinel.
-            if (isWindows || !controlsState.seekThumbnailsEnabled || SeekThumbnailRateLimitGate.isSuppressed()) {
+            if (isWindows || !controlsState.seekPreview.seekThumbnailsEnabled || SeekThumbnailRateLimitGate.isSuppressed()) {
                 return
             }
             // -1 warms the decoder; -2 also lets it prefetch neighbouring frames (local sources only).
-            val sentinel = if (controlsState.seekThumbnailsLocalSource) -2L else -1L
+            val sentinel = if (controlsState.seekPreview.seekThumbnailsLocalSource) -2L else -1L
             handle.takeIf { it != 0L }?.let { NativePlayerBridge.requestSeekThumbnail(it, sentinel) }
             return
         }
@@ -1340,7 +1622,7 @@ internal class NativePlayerController(
             // against the same host, so a stale controls page must not be able to start it.
             // controlsState carries the runtime's verdict (mode, Metered preset, local vs
             // streaming source), so this cannot disagree with what the HUD was told.
-            if (!controlsState.seekThumbnailsEnabled || SeekThumbnailRateLimitGate.isSuppressed()) {
+            if (!controlsState.seekPreview.seekThumbnailsEnabled || SeekThumbnailRateLimitGate.isSuppressed()) {
                 return
             }
             handle.takeIf { it != 0L }?.let { current ->
@@ -1380,12 +1662,12 @@ internal class NativePlayerController(
         // (missing still upstream) from "the URL was there and the WebView could not fetch it".
         if (type == "episodeArtworkFailed") {
             val index = value.toInt()
-            val item = controlsState.episodeItems.firstOrNull { it.index == index }
+            val item = controlsState.episodes.episodeItems.firstOrNull { it.index == index }
             episodeArtworkLog.w {
                 "Episode card artwork failed: " +
                     "index=$index code=${item?.code.orEmpty()} title=${item?.title.orEmpty()} " +
                     "thumbnail=${item?.thumbnail?.ifBlank { "<none>" } ?: "<unknown item>"} " +
-                    "fallback=${controlsState.episodeFallbackThumbnail.ifBlank { "<none>" }}"
+                    "fallback=${controlsState.episodes.episodeFallbackThumbnail.ifBlank { "<none>" }}"
             }
             return
         }
@@ -1413,28 +1695,129 @@ internal class NativePlayerController(
                     seekTo(value.toLong())
                 }
             }
-            "toggleFullscreen" -> toggleDesktopAppFullscreen(SwingUtilities.getWindowAncestor(host))
+            "toggleFullscreen" -> {
+                val window = SwingUtilities.getWindowAncestor(host)
+                // A YouTube video's watch page takes the button: page to filling the screen and back.
+                if (!com.nuvio.app.features.youtube.handleYouTubeFullscreenButton(window)) toggleDesktopAppFullscreen(window)
+            }
             // The HUD's Escape (with nothing of its own to close). The back button still sends "back".
             // A D-pad key while the post-show cards are up (the controls page forwards them: it holds keyboard focus).
             "postShowKey" -> PostShowController.press(value.toInt())
+            // fork:voice-control - the voice key pressed while the HUD has the keyboard.
+            "voiceCommand" -> com.nuvio.app.features.voice.VoiceControlRepository.toggleListening()
             "escapeBack" -> {
-                if (PostShowController.active.value) {
+                val voice = com.nuvio.app.features.voice.VoiceControlRepository
+                if (voice.session.value !is com.nuvio.app.features.voice.VoiceSessionState.Idle) {
+                    // Escape while listening drops the command, as it does from the dispatcher.
+                    voice.cancelListening()
+                } else if (PostShowController.active.value) {
                     // Escape closes the post-show cards instead of leaving the player.
                     PostShowController.press(PostShowKey.Back)
+                } else if (browsePipActive()) {
+                    // fork:pip-browse - the corner box: Escape is the app's, not the video's.
+                } else if (com.nuvio.app.features.youtube.handleYouTubeEscape(SwingUtilities.getWindowAncestor(host))) {
+                    // Back to the YouTube watch page the video was filling the screen from.
                 } else if (escapeShouldGoWindowed()) {
                     toggleDesktopAppFullscreen(SwingUtilities.getWindowAncestor(host))
                 } else {
                     handlePlayerEvent("back", value)
                 }
             }
+            // The YouTube watch page's corner player was clicked: back up to the video.
+            // fork:pip-browse - the same box over the app (PlayerBrowsePip) when that is what is up.
+            "miniPlayerClick" -> if (browsePipActive()) {
+                com.nuvio.app.features.player.PlayerBrowsePip.requestExpand()
+            } else {
+                com.nuvio.app.features.youtube.YouTubeWatchLayout.requestBackToVideo()
+            }
+            // fork:youtube-mini-player - the corner player's X, and PiP's move/resize gestures on its box.
+            "miniPlayerClose" -> if (browsePipActive()) {
+                com.nuvio.app.features.player.PlayerBrowsePip.requestClose()
+            } else {
+                com.nuvio.app.features.youtube.YouTubeWatchLayout.requestCloseFromCorner()
+            }
+            // A second press on the box straight after the first: as its exit button.
+            "beginMiniPlayerInteraction" -> if (value.toInt() == 1 && compactDoublePress()) {
+                handlePlayerEvent("miniPlayerClick", 0.0)
+            } else miniPlayerPointer()?.let { (x, y) ->
+                if (browsePipActive()) {
+                    com.nuvio.app.features.player.PlayerBrowsePip.beginInteraction(value.toInt(), x, y)
+                } else {
+                    com.nuvio.app.features.youtube.YouTubeWatchLayout.beginMiniInteraction(value.toInt(), x, y)
+                }
+            }
+            "updateMiniPlayerInteraction" -> miniPlayerPointer()?.let { (x, y) ->
+                if (browsePipActive()) {
+                    com.nuvio.app.features.player.PlayerBrowsePip.updateInteraction(x, y)
+                } else {
+                    com.nuvio.app.features.youtube.YouTubeWatchLayout.updateMiniInteraction(x, y)
+                }
+            }
+            "endMiniPlayerInteraction" -> {
+                com.nuvio.app.features.player.PlayerBrowsePip.endInteraction()
+                com.nuvio.app.features.youtube.YouTubeWatchLayout.endMiniInteraction()
+            }
+            // fork:pip-browse - classic PiP's X: out of PiP first, then the player closes as Back would.
+            // Closing straight from PiP tore mpv's surface down in the same moment the window went from
+            // the small PiP window back to borderless fullscreen; on Nov 8 that was followed by the TV
+            // flipping SDR/HDR and re-handshaking HDMI. Leaving PiP and then closing, a moment apart, is
+            // the order every earlier close went in (the exit button, then Back), which never did that.
+            "pictureInPictureClose" -> if (desktopPictureInPictureState.value) {
+                if (!onAction(PlayerControlsAction.PictureInPicture)) {
+                    setDesktopPictureInPicture(false, SwingUtilities.getWindowAncestor(host))
+                }
+                compactPressLog.i { "PiP close: leaving PiP, closing in ${PIP_CLOSE_SETTLE_MS}ms" }
+                javax.swing.Timer(PIP_CLOSE_SETTLE_MS) { if (!disposed) handlePlayerEvent("back", 0.0) }
+                    .apply { isRepeats = false }
+                    .start()
+            } else {
+                handlePlayerEvent("back", 0.0)
+            }
+            // fork:pip-browse - the corner box's Pop out: back to filling the window, then classic PiP over Windows.
+            "miniPlayerPopOut" -> if (browsePipActive()) com.nuvio.app.features.player.PlayerBrowsePip.requestPopOut()
+            // fork:pip-browse - classic PiP's Browse button: out of PiP (the window gets its size back,
+            // Main.kt) and on to the corner box, the app around it.
+            "pictureInPictureBrowse" -> if (
+                desktopPictureInPictureState.value &&
+                com.nuvio.app.features.player.PlayerBrowsePip.hostedPlayerAvailable.value
+            ) {
+                if (!onAction(PlayerControlsAction.PictureInPicture)) {
+                    setDesktopPictureInPicture(false, SwingUtilities.getWindowAncestor(host))
+                }
+                com.nuvio.app.features.player.PlayerBrowsePip.requestEnter()
+            }
+            // The wheel over the video on the watch page, in the page's pixels: the page scrolls by it.
+            "watchPageScroll" -> com.nuvio.app.features.youtube.YouTubeWatchLayout.requestScroll(value.toFloat())
+            // A double-click on the bare video, as on most video sites: the YouTube watch page's
+            // default view goes to theater; everywhere else (theater, filling the screen, any other
+            // video) goes to PiP, and in PiP it comes back out to whatever it left (Main.kt restores
+            // the window; the watch page and its theater setting were never touched).
+            "videoDoubleClick" -> {
+                val youTube = com.nuvio.app.features.youtube.YouTubeFeedRepository
+                val togglesFullscreen = com.nuvio.app.features.player.PlayerDoubleClick.action.value ==
+                    com.nuvio.app.features.player.PlayerDoubleClickAction.Fullscreen
+                // Settings > Playback > Double-click on the video. Inside PiP it always comes back out.
+                if (togglesFullscreen && !desktopPictureInPictureState.value) {
+                    handlePlayerEvent("toggleFullscreen", 0.0)
+                } else if (!desktopPictureInPictureState.value && watchPage && !miniPlayer && !youTube.theaterMode.value) {
+                    youTube.setTheaterMode(true)
+                } else {
+                    handlePlayerEvent("pictureInPicture", 0.0)
+                }
+            }
             "pictureInPicture" -> {
                 val actionHandled = onAction(PlayerControlsAction.PictureInPicture)
                 if (!actionHandled) setDesktopPictureInPicture(!desktopPictureInPictureState.value, SwingUtilities.getWindowAncestor(host))
             }
-            "beginPictureInPictureInteraction" -> beginNativeCompactPlayerWindowInteraction(
-                window = SwingUtilities.getWindowAncestor(host),
-                mode = value.toInt(),
-            )
+            // A second press on the PiP picture straight after the first: back to where PiP was entered from.
+            "beginPictureInPictureInteraction" -> if (value.toInt() == 1 && compactDoublePress()) {
+                handlePlayerEvent("videoDoubleClick", 0.0)
+            } else {
+                beginNativeCompactPlayerWindowInteraction(
+                    window = SwingUtilities.getWindowAncestor(host),
+                    mode = value.toInt(),
+                )
+            }
             "updatePictureInPictureInteraction" -> updateNativeCompactPlayerWindowInteraction(
                 SwingUtilities.getWindowAncestor(host),
             )
@@ -1443,7 +1826,22 @@ internal class NativePlayerController(
             )
             "cursorVisibility" -> {
                 val current = handle.takeIf { it != 0L } ?: return
-                NativePlayerBridge.setCursorHidden(current, value == 0.0)
+                val hide = value == 0.0
+                // fork:pip-browse - the box over the app never hides the pointer the app is being used with.
+                if (hide && browsePipActive()) {
+                    NativePlayerBridge.setCursorHidden(current, false)
+                    return
+                }
+                // fork:youtube-watch-page - on the watch page the video is only part of the window and the
+                // controls' idle timer only sees movement over it: the cursor is hidden only while it is
+                // over the video, and moving over the page shows it again.
+                if (com.nuvio.app.features.youtube.YouTubeWatchLayout.pageShown) {
+                    com.nuvio.app.features.youtube.YouTubeWatchLayout.revealCursor = {
+                        handle.takeIf { it != 0L }?.let { NativePlayerBridge.setCursorHidden(it, false) }
+                    }
+                    if (hide && !pointerOverHost()) return
+                }
+                NativePlayerBridge.setCursorHidden(current, hide)
             }
             "hudSubtitleClearance" -> {
                 val percent = value.coerceIn(0.0, 100.0)
@@ -1680,6 +2078,8 @@ internal class NativePlayerController(
         val current = synchronized(handleLock) {
             val value = handle
             handle = 0L
+            livePending = null
+            NativeAudioDuck.unregister(value) // fork:voice-control
             value
         }
         keyboardPanelOpen = false
@@ -1942,6 +2342,25 @@ internal class NativePlayerController(
             val result = NativePlayerBridge.decodeSpeechSpot(current, startSeconds, durationSeconds, file.absolutePath)
             if (result != 0 || file.length() < 4) return null
             // ao=pcm with audio-format=float writes raw little-endian float32 samples.
+            val samples = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+            FloatArray(samples.remaining()).also(samples::get)
+        } finally {
+            file.delete()
+        }
+    }
+
+    /**
+     * A stretch of the playing audio as interleaved float32 PCM at [sampleRate] Hz with [channels] channels (1 or 2),
+     * decoded by a throwaway headless mpv like [decodeSpeechSpot]; null when it could not be read. Blocks. Used to
+     * measure a track's loudness (see MusicLoudness).
+     */
+    fun decodeAudioWindow(startSeconds: Double, durationSeconds: Double, sampleRate: Int, channels: Int): FloatArray? {
+        val current = handle.takeIf { it != 0L } ?: return null
+        val directory = File(System.getProperty("java.io.tmpdir"), "nuvio-autosync").apply { mkdirs() }
+        val file = File.createTempFile("loudness-", ".f32", directory)
+        return try {
+            val result = NativePlayerBridge.decodeAudioSpot(current, startSeconds, durationSeconds, sampleRate, channels, file.absolutePath)
+            if (result != 0 || file.length() < 4) return null
             val samples = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
             FloatArray(samples.remaining()).also(samples::get)
         } finally {
@@ -2417,6 +2836,10 @@ private fun buildDesktopUserMpvOptions(initialPlaybackSpeed: Float): List<String
             settings.desktopMpvPropertyOverrides.forEach { (key, value) ->
                 if (key !in DESKTOP_PROFILE_OWNED_OVERRIDE_KEYS) add("$key=$value")
             }
+            // Audio profile and headphone surround share one `af` chain.
+            desktopAudioFilterChain(settings.desktopMpvPropertyOverrides)
+                .takeIf { it.isNotEmpty() }
+                ?.let { add("af=$it") }
         }
         if (settings.desktopMpvConfigMode != DesktopMpvConfigMode.Off) {
             settings.desktopCustomMpvOptions.lineSequence()
@@ -2458,6 +2881,22 @@ internal fun withMpvFilenameHint(url: String, title: String): String {
     if (path.endsWith(".m3u8") || path.endsWith(".mpd")) return url
     return "$url#/${java.net.URLEncoder.encode(name, Charsets.UTF_8).replace("+", "%20")}"
 }
+
+/**
+ * HLS from web providers. FFmpeg's HLS reader keeps one connection per host for the playlist's requests
+ * (`http_persistent`). A master that lists its subtitles as bare `.vtt` files rather than subtitle
+ * playlists (a plugin's provider, Nov 2026) makes each one a failed playlist parse that leaves the
+ * subtitle unread on that connection, and the next request over it, the video's own playlist, reads
+ * that text instead and fails too: sound, a black picture and no duration. A connection per request
+ * costs one handshake a segment. `extension_picky=0` also keeps audio segments that are MPEG-TS under
+ * an `.aac` name playing. Not live TV, which sets demuxer options of its own.
+ */
+internal fun hlsDemuxerMpvOption(sourceUrl: String): String? =
+    if (sourceUrl.isHlsPlaylistUrl() && !com.nuvio.app.features.iptv.IptvPlaybackSession.isIptvUrl(sourceUrl)) {
+        "demuxer-lavf-o=http_persistent=0,extension_picky=0"
+    } else {
+        null
+    }
 
 internal fun directMediaNetworkTimeoutOption(sourceUrl: String): String? =
     if (PlaybackRedirectResolver.isDirectMediaHost(sourceUrl)) {
@@ -2530,6 +2969,36 @@ private fun String.toPlayerControlsAction(): PlayerControlsAction? =
 private val controlsJsonLog = Logger.withTag("PlayerControlsJson")
 
 private val audioPassthroughLog = Logger.withTag("PlayerAudioPassthrough")
+private val compactPressLog = Logger.withTag("PlayerPip")
+private val playerReuseLog = Logger.withTag("PlayerReuse")
+
+internal const val MPV_TRACE_ID_OPTION_PREFIX = "@nuvio-trace-id="
+
+/**
+ * Loading the next source into the live player (see NativePlayerController.canReuseLivePlayer) is
+ * on unless a file named `no-player-reuse` sits in the data folder, so a user hit by a regression
+ * can go back to recreating the player per source without a new build.
+ */
+private val nativePlayerReuseEnabled: Boolean by lazy {
+    runCatching { !java.nio.file.Files.exists(DesktopStorage.rootDir.resolve("no-player-reuse")) }
+        .getOrDefault(true)
+}
+
+/**
+ * Whether a player started with [liveOptions] can load a source that would have been started with
+ * [nextOptions]. Everything in them is applied once, before mpv_initialize, so they must match;
+ * only what the bridge re-applies per file on a replacement may differ: the trace id and the media
+ * title. Order counts (a later entry overrides an earlier one with the same key).
+ */
+internal fun mpvOptionsAllowSourceReplacement(liveOptions: List<String>, nextOptions: List<String>): Boolean {
+    fun instanceLevel(options: List<String>) = options.filterNot { option ->
+        option.startsWith(MPV_TRACE_ID_OPTION_PREFIX) || option.startsWith("force-media-title=")
+    }
+    return instanceLevel(liveOptions) == instanceLevel(nextOptions)
+}
+
+/** How long PiP's X waits after giving the window back its size before closing the player. */
+private const val PIP_CLOSE_SETTLE_MS = 400
 
 private val episodeArtworkLog = Logger.withTag("PlayerEpisodeArtwork")
 
@@ -2580,6 +3049,12 @@ internal fun PlayerControlsState.toControlsJson(
     appFullscreenKeyCode: Int,
     playerShortcutKeyCodes: Map<String, Int>,
     skipIntervalKeyLabel: String,
+    voiceKeyCode: Int = 0,
+    miniPlayer: Boolean = false,
+    watchPage: Boolean = false,
+    miniPlayerClosable: Boolean = false,
+    pipBrowseAvailable: Boolean = false,
+    pipBrowseBox: Boolean = false,
 ): String =
     buildString {
         append('{')
@@ -2591,212 +3066,238 @@ internal fun PlayerControlsState.toControlsJson(
         append(',')
         appendJsonField("providerName", providerName)
         append(',')
-        appendJsonField("pauseOverlayWatchingLabel", pauseOverlayWatchingLabel)
+        appendJsonField("isYouTubeVideo", isYouTubeVideo)
         append(',')
-        appendJsonField("pauseOverlayLogo", pauseOverlayLogo.orEmpty())
+        appendJsonField("pauseOverlayWatchingLabel", pauseOverlay.pauseOverlayWatchingLabel)
         append(',')
-        appendJsonField("pauseOverlayEpisodeInfo", pauseOverlayEpisodeInfo)
+        appendJsonField("pauseOverlayLogo", pauseOverlay.pauseOverlayLogo.orEmpty())
         append(',')
-        appendJsonField("pauseOverlayEpisodeTitle", pauseOverlayEpisodeTitle)
+        appendJsonField("pauseOverlayEpisodeInfo", pauseOverlay.pauseOverlayEpisodeInfo)
         append(',')
-        appendJsonField("pauseOverlayDescription", pauseOverlayDescription)
+        appendJsonField("pauseOverlayEpisodeTitle", pauseOverlay.pauseOverlayEpisodeTitle)
         append(',')
-        appendJsonField("pauseOverlaySourceEnabled", pauseOverlaySourceEnabled)
+        appendJsonField("pauseOverlayDescription", pauseOverlay.pauseOverlayDescription)
         append(',')
-        appendJsonArrayField("pauseOverlayCast", pauseOverlayCast) { appendCastItemJson(it) }
+        appendJsonField("pauseOverlaySourceEnabled", pauseOverlay.pauseOverlaySourceEnabled)
+        append(',')
+        appendJsonArrayField("pauseOverlayCast", pauseOverlay.pauseOverlayCast) { appendCastItemJson(it) }
         append(',')
         appendJsonField("resizeModeLabel", resizeModeLabel)
         append(',')
         appendJsonField("playbackSpeedLabel", playbackSpeedLabel)
         append(',')
-        appendJsonField("subtitlesLabel", subtitlesLabel)
+        appendJsonField("subtitlesLabel", labels.subtitlesLabel)
         append(',')
-        appendJsonField("audioLabel", audioLabel)
+        appendJsonField("audioLabel", labels.audioLabel)
         append(',')
-        appendJsonField("sourcesLabel", sourcesLabel)
+        appendJsonField("sourcesLabel", labels.sourcesLabel)
         append(',')
-        appendJsonField("episodesLabel", episodesLabel)
+        appendJsonField("episodesLabel", labels.episodesLabel)
         append(',')
-        appendJsonField("externalPlayerLabel", externalPlayerLabel)
+        appendJsonField("externalPlayerLabel", labels.externalPlayerLabel)
         append(',')
-        appendJsonField("playLabel", playLabel)
+        appendJsonField("playLabel", labels.playLabel)
         append(',')
-        appendJsonField("pauseLabel", pauseLabel)
+        appendJsonField("pauseLabel", labels.pauseLabel)
         append(',')
-        appendJsonField("closeLabel", closeLabel)
+        appendJsonField("closeLabel", labels.closeLabel)
         append(',')
-        appendJsonField("lockLabel", lockLabel)
+        appendJsonField("lockLabel", labels.lockLabel)
         append(',')
-        appendJsonField("unlockLabel", unlockLabel)
+        appendJsonField("unlockLabel", labels.unlockLabel)
         append(',')
-        appendJsonField("submitIntroLabel", submitIntroLabel)
+        appendJsonField("submitIntroLabel", labels.submitIntroLabel)
         append(',')
-        appendJsonField("videoSettingsLabel", videoSettingsLabel)
+        appendJsonField("videoSettingsLabel", labels.videoSettingsLabel)
         append(',')
-        appendJsonField("pictureInPictureLabel", pictureInPictureLabel)
+        appendJsonField("pictureInPictureLabel", labels.pictureInPictureLabel)
         append(',')
         appendJsonField("pictureInPictureActive", pictureInPictureActive)
         append(',')
-        appendJsonField("desktopHdrModeLabel", desktopHdrModeLabel)
+        appendJsonField("miniPlayer", miniPlayer)
         append(',')
-        appendJsonField("desktopColorProfileLabel", desktopColorProfileLabel)
+        appendJsonField("miniPlayerClosable", miniPlayerClosable)
         append(',')
-        appendJsonField("desktopColorContrast", desktopColorContrast)
+        appendJsonField("pipBrowseAvailable", pipBrowseAvailable)
         append(',')
-        appendJsonField("desktopColorBrightness", desktopColorBrightness)
+        appendJsonField("pipBrowseBox", pipBrowseBox)
         append(',')
-        appendJsonField("desktopColorSaturation", desktopColorSaturation)
+        appendJsonField("watchPage", watchPage)
         append(',')
-        appendJsonField("desktopColorGamma", desktopColorGamma)
+        appendJsonField("desktopHdrModeLabel", video.desktopHdrModeLabel)
         append(',')
-        appendJsonField("desktopAnimeModeLabel", desktopAnimeModeLabel)
+        appendJsonField("desktopColorProfileLabel", video.desktopColorProfileLabel)
         append(',')
-        appendJsonField("desktopAnimeSvpEnabled", desktopAnimeSvpEnabled)
+        appendJsonField("desktopColorContrast", video.desktopColorContrast)
         append(',')
-        appendJsonField("rtxVsrEnabled", rtxVsrEnabled)
+        appendJsonField("desktopColorBrightness", video.desktopColorBrightness)
         append(',')
-        appendJsonField("rtxTrueHdrEnabled", rtxTrueHdrEnabled)
+        appendJsonField("desktopColorSaturation", video.desktopColorSaturation)
         append(',')
-        appendJsonField("playbackInfoPanelEnabled", playbackInfoPanelEnabled)
+        appendJsonField("desktopColorGamma", video.desktopColorGamma)
         append(',')
-        appendJsonField("activeSubtitleLabel", activeSubtitleLabel)
+        appendJsonField("desktopAnimeModeLabel", video.desktopAnimeModeLabel)
         append(',')
-        appendJsonField("seekThumbnailsEnabled", seekThumbnailsEnabled)
+        appendJsonField("desktopAnimeSvpEnabled", video.desktopAnimeSvpEnabled)
         append(',')
-        appendJsonField("seekThumbnailsLocalSource", seekThumbnailsLocalSource)
+        appendJsonField("rtxVsrEnabled", video.rtxVsrEnabled)
         append(',')
-        appendJsonField("seekrVttUrl", seekrVttUrl)
+        appendJsonField("rtxTrueHdrEnabled", video.rtxTrueHdrEnabled)
         append(',')
-        appendJsonField("seekrScale", seekrScale)
+        appendJsonField("playbackInfoPanelEnabled", hud.playbackInfoPanelEnabled)
         append(',')
-        appendJsonField("seekStepSeconds", seekStepSeconds)
+        appendJsonField("activeSubtitleLabel", subtitles.activeSubtitleLabel)
+        append(',')
+        appendJsonField("seekThumbnailsEnabled", seekPreview.seekThumbnailsEnabled)
+        append(',')
+        appendJsonField("seekThumbnailsLocalSource", seekPreview.seekThumbnailsLocalSource)
+        append(',')
+        appendJsonField("seekrVttUrl", seekPreview.seekrVttUrl)
+        append(',')
+        appendJsonField("seekrScale", seekPreview.seekrScale)
+        append(',')
+        appendJsonField("storyboardUrl", seekPreview.storyboardUrl)
+        append(',')
+        appendJsonField("storyboardWidth", seekPreview.storyboardWidth)
+        append(',')
+        appendJsonField("storyboardHeight", seekPreview.storyboardHeight)
+        append(',')
+        appendJsonField("storyboardColumns", seekPreview.storyboardColumns)
+        append(',')
+        appendJsonField("storyboardRows", seekPreview.storyboardRows)
+        append(',')
+        appendJsonField("storyboardCount", seekPreview.storyboardCount)
+        append(',')
+        appendJsonField("storyboardIntervalMs", seekPreview.storyboardIntervalMs)
+        append(',')
+        appendJsonField("seekStepSeconds", hud.seekStepSeconds)
         append(',')
         append("\"iptv\":")
         iptv?.let { appendIptvStateJson(it) } ?: append("null")
         append(',')
-        appendJsonField("tapToUnlockLabel", tapToUnlockLabel)
+        appendJsonField("tapToUnlockLabel", labels.tapToUnlockLabel)
         append(',')
-        appendJsonField("playbackErrorTitle", playbackErrorTitle)
+        appendJsonField("playbackErrorTitle", labels.playbackErrorTitle)
         append(',')
         appendJsonField("playbackErrorMessage", playbackErrorMessage)
         append(',')
-        appendJsonField("playbackErrorActionLabel", playbackErrorActionLabel)
+        appendJsonField("playbackErrorActionLabel", labels.playbackErrorActionLabel)
         append(',')
-        appendJsonField("sourcesPanelTitle", sourcesPanelTitle)
+        appendJsonField("sourcesPanelTitle", labels.sourcesPanelTitle)
         append(',')
-        appendJsonField("episodesPanelTitle", episodesPanelTitle)
+        appendJsonField("episodesPanelTitle", labels.episodesPanelTitle)
         append(',')
-        appendJsonField("streamsPanelTitle", streamsPanelTitle)
+        appendJsonField("streamsPanelTitle", labels.streamsPanelTitle)
         append(',')
-        appendJsonField("allFilterLabel", allFilterLabel)
+        appendJsonField("allFilterLabel", labels.allFilterLabel)
         append(',')
-        appendJsonField("reloadLabel", reloadLabel)
+        appendJsonField("reloadLabel", labels.reloadLabel)
         append(',')
-        appendJsonField("backLabel", backLabel)
+        appendJsonField("backLabel", labels.backLabel)
         append(',')
-        appendJsonField("panelCloseLabel", panelCloseLabel)
+        appendJsonField("panelCloseLabel", labels.panelCloseLabel)
         append(',')
-        appendJsonField("cancelLabel", cancelLabel)
+        appendJsonField("cancelLabel", labels.cancelLabel)
         append(',')
-        appendJsonField("playingLabel", playingLabel)
+        appendJsonField("playingLabel", labels.playingLabel)
         append(',')
-        appendJsonField("noStreamsLabel", noStreamsLabel)
+        appendJsonField("noStreamsLabel", labels.noStreamsLabel)
         append(',')
-        appendJsonField("noEpisodesLabel", noEpisodesLabel)
+        appendJsonField("noEpisodesLabel", labels.noEpisodesLabel)
         append(',')
-        appendJsonField("submitIntroPanelTitle", submitIntroPanelTitle)
+        appendJsonField("submitIntroPanelTitle", submitIntro.submitIntroPanelTitle)
         append(',')
-        appendJsonField("submitIntroSegmentTypeLabel", submitIntroSegmentTypeLabel)
+        appendJsonField("submitIntroSegmentTypeLabel", submitIntro.submitIntroSegmentTypeLabel)
         append(',')
-        appendJsonField("submitIntroSegmentIntroLabel", submitIntroSegmentIntroLabel)
+        appendJsonField("submitIntroSegmentIntroLabel", submitIntro.submitIntroSegmentIntroLabel)
         append(',')
-        appendJsonField("submitIntroSegmentRecapLabel", submitIntroSegmentRecapLabel)
+        appendJsonField("submitIntroSegmentRecapLabel", submitIntro.submitIntroSegmentRecapLabel)
         append(',')
-        appendJsonField("submitIntroSegmentOutroLabel", submitIntroSegmentOutroLabel)
+        appendJsonField("submitIntroSegmentOutroLabel", submitIntro.submitIntroSegmentOutroLabel)
         append(',')
-        appendJsonField("submitIntroSegmentPreviewLabel", submitIntroSegmentPreviewLabel)
+        appendJsonField("submitIntroSegmentPreviewLabel", submitIntro.submitIntroSegmentPreviewLabel)
         append(',')
-        appendJsonField("submitIntroStartTimeLabel", submitIntroStartTimeLabel)
+        appendJsonField("submitIntroStartTimeLabel", submitIntro.submitIntroStartTimeLabel)
         append(',')
-        appendJsonField("submitIntroEndTimeLabel", submitIntroEndTimeLabel)
+        appendJsonField("submitIntroEndTimeLabel", submitIntro.submitIntroEndTimeLabel)
         append(',')
-        appendJsonField("submitIntroCaptureLabel", submitIntroCaptureLabel)
+        appendJsonField("submitIntroCaptureLabel", submitIntro.submitIntroCaptureLabel)
         append(',')
-        appendJsonField("submitIntroSubmitLabel", submitIntroSubmitLabel)
+        appendJsonField("submitIntroSubmitLabel", submitIntro.submitIntroSubmitLabel)
         append(',')
-        appendJsonField("p2pConsentTitle", p2pConsentTitle)
+        appendJsonField("p2pConsentTitle", labels.p2pConsentTitle)
         append(',')
-        appendJsonField("p2pConsentBody", p2pConsentBody)
+        appendJsonField("p2pConsentBody", labels.p2pConsentBody)
         append(',')
-        appendJsonField("p2pConsentEnableLabel", p2pConsentEnableLabel)
+        appendJsonField("p2pConsentEnableLabel", labels.p2pConsentEnableLabel)
         append(',')
-        appendJsonField("p2pConsentCancelLabel", p2pConsentCancelLabel)
+        appendJsonField("p2pConsentCancelLabel", labels.p2pConsentCancelLabel)
         append(',')
-        appendJsonField("subtitlesPanelTitle", subtitlesPanelTitle)
+        appendJsonField("subtitlesPanelTitle", subtitleLabels.subtitlesPanelTitle)
         append(',')
-        appendJsonField("subtitleBuiltInTabLabel", subtitleBuiltInTabLabel)
+        appendJsonField("subtitleBuiltInTabLabel", subtitleLabels.subtitleBuiltInTabLabel)
         append(',')
-        appendJsonField("subtitleAddonsTabLabel", subtitleAddonsTabLabel)
+        appendJsonField("subtitleAddonsTabLabel", subtitleLabels.subtitleAddonsTabLabel)
         append(',')
-        appendJsonField("subtitleStyleTabLabel", subtitleStyleTabLabel)
+        appendJsonField("subtitleStyleTabLabel", subtitleLabels.subtitleStyleTabLabel)
         append(',')
-        appendJsonField("noneLabel", noneLabel)
+        appendJsonField("noneLabel", subtitleLabels.noneLabel)
         append(',')
-        appendJsonField("fetchSubtitlesLabel", fetchSubtitlesLabel)
+        appendJsonField("fetchSubtitlesLabel", subtitleLabels.fetchSubtitlesLabel)
         append(',')
-        appendJsonField("downloadSubtitleLabel", downloadSubtitleLabel)
+        appendJsonField("downloadSubtitleLabel", subtitleLabels.downloadSubtitleLabel)
         append(',')
-        appendJsonField("autoSyncedSubtitleLabel", autoSyncedSubtitleLabel)
+        appendJsonField("autoSyncedSubtitleLabel", subtitleLabels.autoSyncedSubtitleLabel)
         append(',')
-        appendJsonField("subtitleDelayLabel", subtitleDelayLabel)
+        appendJsonField("subtitleDelayLabel", subtitleLabels.subtitleDelayLabel)
         append(',')
-        appendJsonField("resetLabel", resetLabel)
+        appendJsonField("resetLabel", subtitleLabels.resetLabel)
         append(',')
-        appendJsonField("autoSyncLabel", autoSyncLabel)
+        appendJsonField("autoSyncLabel", subtitleLabels.autoSyncLabel)
         append(',')
-        appendJsonField("reloadSmallLabel", reloadSmallLabel)
+        appendJsonField("reloadSmallLabel", subtitleLabels.reloadSmallLabel)
         append(',')
-        appendJsonField("captureLineLabel", captureLineLabel)
+        appendJsonField("captureLineLabel", subtitleLabels.captureLineLabel)
         append(',')
-        appendJsonField("autoSyncAutomaticLabel", autoSyncAutomaticLabel)
+        appendJsonField("autoSyncAutomaticLabel", subtitleLabels.autoSyncAutomaticLabel)
         append(',')
-        appendJsonField("autoSyncManualLabel", autoSyncManualLabel)
+        appendJsonField("autoSyncManualLabel", subtitleLabels.autoSyncManualLabel)
         append(',')
-        appendJsonField("autoSyncEmbeddedLabel", autoSyncEmbeddedLabel)
+        appendJsonField("autoSyncEmbeddedLabel", subtitleLabels.autoSyncEmbeddedLabel)
         append(',')
-        appendJsonField("autoSyncListenLabel", autoSyncListenLabel)
+        appendJsonField("autoSyncListenLabel", subtitleLabels.autoSyncListenLabel)
         append(',')
-        appendJsonField("selectAddonSubtitleFirstLabel", selectAddonSubtitleFirstLabel)
+        appendJsonField("selectAddonSubtitleFirstLabel", subtitleLabels.selectAddonSubtitleFirstLabel)
         append(',')
-        appendJsonField("loadingSubtitleLinesLabel", loadingSubtitleLinesLabel)
+        appendJsonField("loadingSubtitleLinesLabel", subtitleLabels.loadingSubtitleLinesLabel)
         append(',')
-        appendJsonField("fontSizeLabel", fontSizeLabel)
+        appendJsonField("fontSizeLabel", subtitleLabels.fontSizeLabel)
         append(',')
-        appendJsonField("outlineLabel", outlineLabel)
+        appendJsonField("outlineLabel", subtitleLabels.outlineLabel)
         append(',')
-        appendJsonField("outlineWidthLabel", outlineWidthLabel)
+        appendJsonField("outlineWidthLabel", subtitleLabels.outlineWidthLabel)
         append(',')
-        appendJsonField("shadowLabel", shadowLabel)
+        appendJsonField("shadowLabel", subtitleLabels.shadowLabel)
         append(',')
-        appendJsonField("shadowOffsetLabel", shadowOffsetLabel)
+        appendJsonField("shadowOffsetLabel", subtitleLabels.shadowOffsetLabel)
         append(',')
-        appendJsonField("shadowColorLabel", shadowColorLabel)
+        appendJsonField("shadowColorLabel", subtitleLabels.shadowColorLabel)
         append(',')
-        appendJsonField("shadowIntensityLabel", shadowIntensityLabel)
+        appendJsonField("shadowIntensityLabel", subtitleLabels.shadowIntensityLabel)
         append(',')
-        appendJsonField("blurLabel", blurLabel)
+        appendJsonField("blurLabel", subtitleLabels.blurLabel)
         append(',')
-        appendJsonField("boldLabel", boldLabel)
+        appendJsonField("boldLabel", subtitleLabels.boldLabel)
         append(',')
-        appendJsonField("italicLabel", italicLabel)
+        appendJsonField("italicLabel", subtitleLabels.italicLabel)
         append(',')
-        appendJsonField("bottomOffsetLabel", bottomOffsetLabel)
+        appendJsonField("bottomOffsetLabel", subtitleLabels.bottomOffsetLabel)
         append(',')
-        appendJsonField("assStyleModeLabel", assStyleModeLabel)
+        appendJsonField("assStyleModeLabel", subtitleLabels.assStyleModeLabel)
         append(',')
-        appendJsonField("assScaleLabel", assScaleLabel)
+        appendJsonField("assScaleLabel", subtitleLabels.assScaleLabel)
         append(',')
-        appendJsonField("assStyleModeValueLabel", assStyleModeValueLabel)
+        appendJsonField("assStyleModeValueLabel", subtitles.assStyleModeValueLabel)
         append(',')
         // The level list itself, so the panel's dropdown is built from the enum rather than from a
         // copy of it kept in the overlay that could drift out of order.
@@ -2808,47 +3309,47 @@ internal fun PlayerControlsState.toControlsJson(
             append('}')
         }
         append(',')
-        appendJsonField("colorLabel", colorLabel)
+        appendJsonField("colorLabel", subtitleLabels.colorLabel)
         append(',')
-        appendJsonField("textOpacityLabel", textOpacityLabel)
+        appendJsonField("textOpacityLabel", subtitleLabels.textOpacityLabel)
         append(',')
-        appendJsonField("outlineColorLabel", outlineColorLabel)
+        appendJsonField("outlineColorLabel", subtitleLabels.outlineColorLabel)
         append(',')
-        appendJsonField("backgroundColorLabel", backgroundColorLabel)
+        appendJsonField("backgroundColorLabel", subtitleLabels.backgroundColorLabel)
         append(',')
-        appendJsonField("resetDefaultsLabel", resetDefaultsLabel)
+        appendJsonField("resetDefaultsLabel", subtitleLabels.resetDefaultsLabel)
         append(',')
-        appendJsonField("onLabel", onLabel)
+        appendJsonField("onLabel", labels.onLabel)
         append(',')
-        appendJsonField("offLabel", offLabel)
+        appendJsonField("offLabel", labels.offLabel)
         append(',')
-        appendJsonField("posterHighlightMode", posterHighlightMode)
+        appendJsonField("posterHighlightMode", hud.posterHighlightMode)
         append(',')
-        appendJsonField("themeAccentColor", themeAccentColor)
+        appendJsonField("themeAccentColor", theme.themeAccentColor)
         append(',')
-        appendJsonField("themeAccentStrongColor", themeAccentStrongColor)
+        appendJsonField("themeAccentStrongColor", theme.themeAccentStrongColor)
         append(',')
-        appendJsonField("themeAccentFill", themeAccentFill)
+        appendJsonField("themeAccentFill", theme.themeAccentFill)
         append(',')
-        appendJsonField("themeOnAccentColor", themeOnAccentColor)
+        appendJsonField("themeOnAccentColor", theme.themeOnAccentColor)
         append(',')
-        appendJsonField("themeFocusColor", themeFocusColor)
+        appendJsonField("themeFocusColor", theme.themeFocusColor)
         append(',')
-        appendJsonField("themeSelectedSurfaceColor", themeSelectedSurfaceColor)
+        appendJsonField("themeSelectedSurfaceColor", theme.themeSelectedSurfaceColor)
         append(',')
-        appendJsonField("themeSelectedSurfaceHoverColor", themeSelectedSurfaceHoverColor)
+        appendJsonField("themeSelectedSurfaceHoverColor", theme.themeSelectedSurfaceHoverColor)
         append(',')
-        appendJsonField("themeSelectedRingColor", themeSelectedRingColor)
+        appendJsonField("themeSelectedRingColor", theme.themeSelectedRingColor)
         append(',')
-        appendJsonField("themeTimelineFillColor", themeTimelineFillColor)
+        appendJsonField("themeTimelineFillColor", theme.themeTimelineFillColor)
         append(',')
-        appendJsonField("themeTimelineTrackColor", themeTimelineTrackColor)
+        appendJsonField("themeTimelineTrackColor", theme.themeTimelineTrackColor)
         append(',')
-        appendJsonField("themeBufferingColor", themeBufferingColor)
+        appendJsonField("themeBufferingColor", theme.themeBufferingColor)
         append(',')
-        appendJsonField("themeBufferingTrackColor", themeBufferingTrackColor)
+        appendJsonField("themeBufferingTrackColor", theme.themeBufferingTrackColor)
         append(',')
-        appendJsonField("themeControlForegroundColor", themeControlForegroundColor)
+        appendJsonField("themeControlForegroundColor", theme.themeControlForegroundColor)
         append(',')
         appendJsonField("isPlaying", isPlaying)
         append(',')
@@ -2860,75 +3361,83 @@ internal fun PlayerControlsState.toControlsJson(
         append(',')
         appendJsonField("controlsVisible", controlsVisible)
         append(',')
-        appendJsonField("mouseMoveRevealsControlsEnabled", mouseMoveRevealsControlsEnabled)
+        appendJsonField("mouseMoveRevealsControlsEnabled", hud.mouseMoveRevealsControlsEnabled)
         append(',')
-        appendJsonField("legacyHudEnabled", legacyHudEnabled)
+        appendJsonField("legacyHudEnabled", hud.legacyHudEnabled)
         append(',')
-        appendJsonField("minimalHudEnabled", minimalHudEnabled)
+        appendJsonField("minimalHudEnabled", hud.minimalHudEnabled)
         append(',')
-        appendJsonField("minimalHudPillsEnabled", minimalHudPillsEnabled)
+        appendJsonField("minimalHudPillsEnabled", hud.minimalHudPillsEnabled)
         append(',')
-        appendJsonField("ultraHudEnabled", ultraHudEnabled)
+        appendJsonField("dockPanelFromBarEnabled", hud.dockPanelFromBarEnabled)
         append(',')
-        appendJsonField("officialHudEnabled", officialHudEnabled)
+        appendJsonField("ultraHudEnabled", hud.ultraHudEnabled)
         append(',')
-        appendJsonField("seekHandleEnabled", seekHandleEnabled)
+        appendJsonField("officialHudEnabled", hud.officialHudEnabled)
         append(',')
-        appendJsonField("hudVignetteEnabled", hudVignetteEnabled)
+        appendJsonField("seekHandleEnabled", hud.seekHandleEnabled)
         append(',')
-        appendJsonField("hiddenHudButtons", hiddenHudButtons)
+        appendJsonField("hudVignetteEnabled", hud.hudVignetteEnabled)
         append(',')
-        appendJsonField("hudButtonOrder", hudButtonOrder)
+        appendJsonField("hiddenHudButtons", hud.hiddenHudButtons)
         append(',')
-        appendJsonField("alwaysShowClock", alwaysShowClock)
+        appendJsonField("hudButtonOrder", hud.hudButtonOrder)
         append(',')
-        appendJsonField("playbackSpeedFineIncrementsEnabled", playbackSpeedFineIncrementsEnabled)
+        appendJsonField("alwaysShowClock", hud.alwaysShowClock)
         append(',')
-        appendJsonField("playbackSpeedToggleLow", playbackSpeedToggleLow)
+        appendJsonField("playbackSpeedFineIncrementsEnabled", hud.playbackSpeedFineIncrementsEnabled)
         append(',')
-        appendJsonField("playbackSpeedToggleHigh", playbackSpeedToggleHigh)
+        appendJsonField("zoneInput", hud.zoneInput)
+        append(',')
+        appendJsonField("zoneActions", hud.zoneActions)
+        append(',')
+        appendJsonField("playbackSpeedToggleLow", hud.playbackSpeedToggleLow)
+        append(',')
+        appendJsonField("playbackSpeedToggleHigh", hud.playbackSpeedToggleHigh)
         append(',')
         appendJsonField("appFullscreenKeyCode", appFullscreenKeyCode)
         append(',')
+        appendJsonField("voiceKeyCode", voiceKeyCode)
+        append(',')
         appendJsonMapField("playerShortcutKeyCodes", playerShortcutKeyCodes)
         append(',')
-        appendJsonField("uiScalePercent", uiScalePercent)
+        appendJsonField("uiScalePercent", hud.uiScalePercent)
         append(',')
-        appendJsonField("controlIconScalePercent", controlIconScalePercent)
+        appendJsonField("controlIconScalePercent", hud.controlIconScalePercent)
         append(',')
-        appendJsonField("uiFontFamily", uiFontFamily)
+        appendJsonField("uiFontFamily", hud.uiFontFamily)
         append(',')
-        appendJsonField("sourceNotchPosition", sourceNotchPosition)
+        appendJsonField("sourceNotchPosition", hud.sourceNotchPosition)
         append(',')
-        appendJsonField("sourceNotchHoverEnabled", sourceNotchHoverEnabled)
+        appendJsonField("sourceNotchHoverEnabled", hud.sourceNotchHoverEnabled)
         append(',')
-        appendJsonField("notificationPosition", notificationPosition)
+        appendJsonField("notificationPosition", hud.notificationPosition)
         append(',')
         appendJsonArrayField("parentalWarnings", parentalWarnings) { appendParentalWarningJson(it) }
         append(',')
         appendJsonField("showParentalGuide", showParentalGuide)
         append(',')
-        appendJsonField("showOpeningOverlay", showOpeningOverlay)
+        appendJsonField("showOpeningOverlay", opening.showOpeningOverlay)
         append(',')
-        appendJsonField("openingArtwork", openingArtwork.orEmpty())
+        appendJsonField("openingArtwork", opening.openingArtwork.orEmpty())
         append(',')
-        appendJsonField("openingLogo", openingLogo.orEmpty())
+        appendJsonField("openingLogo", opening.openingLogo.orEmpty())
         append(',')
-        appendJsonField("openingTitle", openingTitle)
+        appendJsonField("openingTitle", opening.openingTitle)
         append(',')
-        appendJsonField("openingMessage", openingMessage.orEmpty())
+        appendJsonField("openingMessage", opening.openingMessage.orEmpty())
         append(',')
-        appendJsonField("openingProgress", openingProgress)
+        appendJsonField("openingProgress", opening.openingProgress)
         append(',')
-        appendJsonField("skipPromptVisible", skipPromptVisible)
+        appendJsonField("skipPromptVisible", skipPrompt.skipPromptVisible)
         append(',')
-        appendJsonField("skipPromptLabel", skipPromptLabel)
+        appendJsonField("skipPromptLabel", skipPrompt.skipPromptLabel)
         append(',')
-        appendJsonField("skipPromptStartMs", skipPromptStartMs)
+        appendJsonField("skipPromptStartMs", skipPrompt.skipPromptStartMs)
         append(',')
-        appendJsonField("skipPromptEndMs", skipPromptEndMs)
+        appendJsonField("skipPromptEndMs", skipPrompt.skipPromptEndMs)
         append(',')
-        appendJsonField("skipPromptDismissed", skipPromptDismissed)
+        appendJsonField("skipPromptDismissed", skipPrompt.skipPromptDismissed)
         append(',')
         appendJsonField("skipKeyAction", skipKeyAction)
         append(',')
@@ -2950,19 +3459,19 @@ internal fun PlayerControlsState.toControlsJson(
         append(',')
         appendJsonField("skipSubmitToastDismissible", skipSubmitToastDismissible)
         append(',')
-        appendJsonField("nextEpisodeVisible", nextEpisodeVisible)
+        appendJsonField("nextEpisodeVisible", nextEpisode.nextEpisodeVisible)
         append(',')
-        appendJsonField("nextEpisodeHeaderLabel", nextEpisodeHeaderLabel)
+        appendJsonField("nextEpisodeHeaderLabel", nextEpisode.nextEpisodeHeaderLabel)
         append(',')
-        appendJsonField("nextEpisodeTitle", nextEpisodeTitle)
+        appendJsonField("nextEpisodeTitle", nextEpisode.nextEpisodeTitle)
         append(',')
-        appendJsonField("nextEpisodeThumbnail", nextEpisodeThumbnail)
+        appendJsonField("nextEpisodeThumbnail", nextEpisode.nextEpisodeThumbnail)
         append(',')
-        appendJsonField("nextEpisodeStatus", nextEpisodeStatus)
+        appendJsonField("nextEpisodeStatus", nextEpisode.nextEpisodeStatus)
         append(',')
-        appendJsonField("nextEpisodeActionLabel", nextEpisodeActionLabel)
+        appendJsonField("nextEpisodeActionLabel", nextEpisode.nextEpisodeActionLabel)
         append(',')
-        appendJsonField("nextEpisodePlayable", nextEpisodePlayable)
+        appendJsonField("nextEpisodePlayable", nextEpisode.nextEpisodePlayable)
         append(',')
         appendJsonField("playlistPeekTitle", playlistPeekTitle)
         append(',')
@@ -2986,83 +3495,85 @@ internal fun PlayerControlsState.toControlsJson(
         append(',')
         appendJsonField("positionMs", positionMs)
         append(',')
-        appendJsonArrayField("chapters", chapters) { appendChapterJson(it) }
+        appendJsonArrayField("chapters", seekBar.chapters) { appendChapterJson(it) }
         append(',')
-        appendJsonField("sourceIsLoading", sourceIsLoading)
+        appendJsonArrayField("seekSegments", seekBar.segments) { appendSeekSegmentJson(it) }
         append(',')
-        appendJsonField("sourceBadgePlacement", sourceBadgePlacement)
+        appendJsonField("sourceIsLoading", sources.sourceIsLoading)
         append(',')
-        appendJsonArrayField("sourceFilters", sourceFilters) { appendFilterItemJson(it) }
+        appendJsonField("sourceBadgePlacement", sources.sourceBadgePlacement)
         append(',')
-        appendJsonArrayField("sourceItems", sourceItems) { appendSourceItemJson(it) }
+        appendJsonArrayField("sourceFilters", sources.sourceFilters) { appendFilterItemJson(it) }
         append(',')
-        appendJsonArrayField("sourceSortOptions", sourceSortOptions) { appendFilterItemJson(it) }
+        appendJsonArrayField("sourceItems", sources.sourceItems) { appendSourceItemJson(it) }
         append(',')
-        appendJsonField("sourceSortLabel", sourceSortLabel)
+        appendJsonArrayField("sourceSortOptions", sources.sourceSortOptions) { appendFilterItemJson(it) }
         append(',')
-        appendJsonField("sourceCachedFirst", sourceCachedFirst)
+        appendJsonField("sourceSortLabel", sources.sourceSortLabel)
         append(',')
-        appendJsonArrayField("episodeItems", episodeItems) { appendEpisodeItemJson(it) }
+        appendJsonField("sourceCachedFirst", sources.sourceCachedFirst)
         append(',')
-        appendJsonField("episodeFallbackThumbnail", episodeFallbackThumbnail)
+        appendJsonArrayField("episodeItems", episodes.episodeItems) { appendEpisodeItemJson(it) }
         append(',')
-        appendJsonArrayField("episodeSeasons", episodeSeasons) { appendSeasonItemJson(it) }
+        appendJsonField("episodeFallbackThumbnail", episodes.episodeFallbackThumbnail)
         append(',')
-        appendJsonField("episodeStreamsVisible", episodeStreamsVisible)
+        appendJsonArrayField("episodeSeasons", episodes.episodeSeasons) { appendSeasonItemJson(it) }
         append(',')
-        appendJsonField("episodeStreamsIsLoading", episodeStreamsIsLoading)
+        appendJsonField("episodeStreamsVisible", episodes.episodeStreamsVisible)
         append(',')
-        appendJsonField("selectedEpisodeLabel", selectedEpisodeLabel)
+        appendJsonField("episodeStreamsIsLoading", episodes.episodeStreamsIsLoading)
         append(',')
-        appendJsonArrayField("episodeStreamFilters", episodeStreamFilters) { appendFilterItemJson(it) }
+        appendJsonField("selectedEpisodeLabel", episodes.selectedEpisodeLabel)
         append(',')
-        appendJsonArrayField("episodeStreamItems", episodeStreamItems) { appendSourceItemJson(it) }
+        appendJsonArrayField("episodeStreamFilters", episodes.episodeStreamFilters) { appendFilterItemJson(it) }
         append(',')
-        appendJsonField("submitIntroSegmentType", submitIntroSegmentType)
+        appendJsonArrayField("episodeStreamItems", episodes.episodeStreamItems) { appendSourceItemJson(it) }
         append(',')
-        appendJsonField("submitIntroStartTime", submitIntroStartTime)
+        appendJsonField("submitIntroSegmentType", submitIntro.submitIntroSegmentType)
         append(',')
-        appendJsonField("submitIntroEndTime", submitIntroEndTime)
+        appendJsonField("submitIntroStartTime", submitIntro.submitIntroStartTime)
         append(',')
-        appendJsonField("isSubmitIntroSubmitting", isSubmitIntroSubmitting)
+        appendJsonField("submitIntroEndTime", submitIntro.submitIntroEndTime)
         append(',')
-        appendJsonField("submitIntroStatusMessage", submitIntroStatusMessage)
+        appendJsonField("isSubmitIntroSubmitting", submitIntro.isSubmitIntroSubmitting)
+        append(',')
+        appendJsonField("submitIntroStatusMessage", submitIntro.submitIntroStatusMessage)
         append(',')
         appendJsonField("showP2pConsent", showP2pConsent)
         append(',')
-        appendJsonField("subtitleActiveTab", subtitleActiveTab)
+        appendJsonField("subtitleActiveTab", subtitles.subtitleActiveTab)
         append(',')
-        appendJsonArrayField("addonSubtitleItems", addonSubtitleItems) { appendAddonSubtitleItemJson(it) }
+        appendJsonArrayField("addonSubtitleItems", subtitles.addonSubtitleItems) { appendAddonSubtitleItemJson(it) }
         append(',')
-        appendJsonField("builtInSubtitleFilterActive", builtInSubtitleFilterActive)
+        appendJsonField("builtInSubtitleFilterActive", subtitles.builtInSubtitleFilterActive)
         append(',')
-        appendJsonArrayField("builtInSubtitleItems", builtInSubtitleItems) { appendBuiltInSubtitleItemJson(it) }
+        appendJsonArrayField("builtInSubtitleItems", subtitles.builtInSubtitleItems) { appendBuiltInSubtitleItemJson(it) }
         append(',')
-        appendJsonField("audioTrackFilterActive", audioTrackFilterActive)
+        appendJsonField("audioTrackFilterActive", audioTracks.audioTrackFilterActive)
         append(',')
-        appendJsonArrayField("audioTrackItems", audioTrackItems) { appendAudioTrackItemJson(it) }
+        appendJsonArrayField("audioTrackItems", audioTracks.audioTrackItems) { appendAudioTrackItemJson(it) }
         append(',')
-        appendJsonField("isLoadingAddonSubtitles", isLoadingAddonSubtitles)
+        appendJsonField("isLoadingAddonSubtitles", subtitles.isLoadingAddonSubtitles)
         append(',')
-        appendJsonField("selectedAddonSubtitleId", selectedAddonSubtitleId)
+        appendJsonField("selectedAddonSubtitleId", subtitles.selectedAddonSubtitleId)
         append(',')
-        appendJsonField("useCustomSubtitles", useCustomSubtitles)
+        appendJsonField("useCustomSubtitles", subtitles.useCustomSubtitles)
         append(',')
-        appendJsonField("subtitleDelayMs", subtitleDelayMs)
+        appendJsonField("subtitleDelayMs", subtitles.subtitleDelayMs)
         append(',')
-        appendJsonField("hasSelectedAddonSubtitle", hasSelectedAddonSubtitle)
+        appendJsonField("hasSelectedAddonSubtitle", subtitles.hasSelectedAddonSubtitle)
         append(',')
-        appendJsonField("subtitleAutoSyncCapturedPositionMs", subtitleAutoSyncCapturedPositionMs)
+        appendJsonField("subtitleAutoSyncCapturedPositionMs", subtitles.subtitleAutoSyncCapturedPositionMs)
         append(',')
-        appendJsonArrayField("subtitleAutoSyncCues", subtitleAutoSyncCues) { appendSubtitleCueItemJson(it) }
+        appendJsonArrayField("subtitleAutoSyncCues", subtitles.subtitleAutoSyncCues) { appendSubtitleCueItemJson(it) }
         append(',')
-        appendJsonField("subtitleAutoSyncIsLoading", subtitleAutoSyncIsLoading)
+        appendJsonField("subtitleAutoSyncIsLoading", subtitles.subtitleAutoSyncIsLoading)
         append(',')
-        appendJsonField("subtitleAutoSyncErrorMessage", subtitleAutoSyncErrorMessage)
+        appendJsonField("subtitleAutoSyncErrorMessage", subtitles.subtitleAutoSyncErrorMessage)
         append(',')
-        appendJsonField("subtitleStyle", subtitleStyle)
+        appendJsonField("subtitleStyle", subtitles.subtitleStyle)
         append(',')
-        appendJsonArrayField("subtitleFontFamilies", subtitleFontFamilies) { append(it.toJsonString()) }
+        appendJsonArrayField("subtitleFontFamilies", subtitles.subtitleFontFamilies) { append(it.toJsonString()) }
         append(',')
         appendJsonArrayField("subtitleColorSwatches", SubtitleColorSwatches.map { it.toStorageHexString() }) { append(it.toJsonString()) }
         append(',')
@@ -3100,7 +3611,7 @@ internal fun PlayerControlsState.toControlsJson(
         append(',')
         appendJsonField("heroTrailerNavDismissBandFraction", heroTrailer.navDismissBandFraction.toDouble())
         append(',')
-        appendJsonField("streamFailoverEnabled", streamFailoverEnabled)
+        appendJsonField("streamFailoverEnabled", hud.streamFailoverEnabled)
         append(',')
         appendJsonField("postShowInput", heroTrailer.postShowInput)
         append('}')
@@ -3329,6 +3840,16 @@ private fun StringBuilder.appendIptvStateJson(iptv: com.nuvio.app.features.playe
         appendJsonField("playing", channel.playing)
         append('}')
     }
+    append('}')
+}
+
+private fun StringBuilder.appendSeekSegmentJson(segment: com.nuvio.app.features.player.PlayerSeekSegment) {
+    append('{')
+    appendJsonField("start", segment.start)
+    append(',')
+    appendJsonField("end", segment.end)
+    append(',')
+    appendJsonField("kind", segment.kind)
     append('}')
 }
 

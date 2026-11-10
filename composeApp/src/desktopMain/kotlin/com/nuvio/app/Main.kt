@@ -1085,6 +1085,7 @@ fun main(args: Array<String>) {
                                 AppShortcutAction.OpenCalendar,
                                 AppShortcutAction.OpenLiveTv,
                                 AppShortcutAction.OpenMusic,
+                                AppShortcutAction.OpenYouTube,
                                 // Routed through App so it inherits the same guard the other
                                 // navigation shortcuts get: nothing fires while the player is up.
                                 AppShortcutAction.ToggleGameMode -> {
@@ -1105,6 +1106,18 @@ fun main(args: Array<String>) {
                                 AppShortcutAction.GoBack -> {
                                     DesktopNavigationGestureBridge.requestBack()
                                     true
+                                }
+                                // fork:voice-control - push to talk; a second press ends the command.
+                                AppShortcutAction.VoiceCommand -> {
+                                    com.nuvio.app.features.voice.VoiceControlRepository.toggleListening()
+                                    true
+                                }
+                                // Escape while listening drops the command instead of going back.
+                                AppShortcutAction.DismissOverlay -> {
+                                    val voice = com.nuvio.app.features.voice.VoiceControlRepository
+                                    val active = voice.session.value !is com.nuvio.app.features.voice.VoiceSessionState.Idle
+                                    if (active) voice.cancelListening()
+                                    active
                                 }
                                 else -> false
                             }

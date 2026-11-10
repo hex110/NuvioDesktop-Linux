@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
@@ -175,5 +176,79 @@ private fun StripButton(icon: ImageVector, label: String, enabled: Boolean = tru
                 modifier = Modifier.size(24.dp),
             )
         }
+    }
+}
+
+/**
+ * The song's seek bar with a note in front of it, the same size and spacing as [MusicVolumeControl]'s speaker, so the
+ * two sharing a row read alike: an icon, then a slider. A click, drag or Left / Right ([nudgeMs] a step) moves the song.
+ */
+@Composable
+internal fun MusicSeekControl(
+    state: MusicPlayerState,
+    player: MusicPlayer,
+    nudgeMs: Long,
+    modifier: Modifier = Modifier,
+    /** Applied to the bar itself (focus, key handling), not the row. */
+    barModifier: Modifier = Modifier,
+    tint: Color = Color.White.copy(alpha = 0.9f),
+    glass: Boolean = false,
+) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        }
+        SeekBar(
+            fraction = if (state.durationMs > 0L) state.positionMs.toFloat() / state.durationMs else 0f,
+            onSeek = { player.seekTo((it * state.durationMs).toLong()) },
+            modifier = Modifier.weight(1f).then(barModifier),
+            enabled = state.durationMs > 0L,
+            onNudge = { d -> player.seekTo((state.positionMs + d * nudgeMs).coerceIn(0L, state.durationMs)) },
+            glass = glass,
+        )
+    }
+}
+
+/**
+ * Mute and a volume slider, for the players that have no room for the panel's volume row: the open dock and the lyric
+ * view's controls (the video strip has its own). A click on the speaker mutes and comes back to the level before;
+ * Left / Right on the slider step by 5.
+ */
+@Composable
+internal fun MusicVolumeControl(
+    state: MusicPlayerState,
+    player: MusicPlayer,
+    /** The slider's width; null fills what [modifier] gives the control (beside a seek bar, sharing its row). */
+    sliderWidth: Dp?,
+    modifier: Modifier = Modifier,
+    tint: Color = Color.White.copy(alpha = 0.9f),
+    glass: Boolean = false,
+) {
+    var unmutedVolume by remember { mutableIntStateOf(if (state.volume > 0) state.volume else 50) }
+    val muted = state.volume == 0
+    val label = if (muted) "Unmute" else "Mute"
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        NuvioPosterHoverTooltip(title = label) {
+            Box(
+                Modifier.size(34.dp).clip(CircleShape).musicKeyFocusRing(CircleShape).clickable {
+                    if (muted) player.setVolume(unmutedVolume) else { unmutedVolume = state.volume; player.setVolume(0) }
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        SeekBar(
+            fraction = state.volume / 100f,
+            onSeek = { player.setVolume((it * 100).toInt().coerceIn(0, 100)) },
+            modifier = if (sliderWidth != null) Modifier.width(sliderWidth) else Modifier.weight(1f),
+            onNudge = { d -> player.setVolume((state.volume + d * 5).coerceIn(0, 100)) },
+            glass = glass,
+        )
     }
 }

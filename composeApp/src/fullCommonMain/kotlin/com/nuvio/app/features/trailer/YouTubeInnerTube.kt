@@ -1,7 +1,12 @@
 package com.nuvio.app.features.trailer
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.music.YouTubeMusicWebClient
+import com.nuvio.app.features.youtube.YouTubeWebClient
+import com.nuvio.app.features.youtube.YouTubeWebShell
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
@@ -35,11 +40,11 @@ private const val INNERTUBE_TIMEOUT_MS = 30_000L
  * extractor does not expose that, so a fixed value is sent. If YouTube ever starts refusing it,
  * bump this constant.
  */
-private const val WEB_CLIENT_VERSION = "2.20260101.00.00"
+private const val WEB_CLIENT_VERSION = "2.20260708.00.00"
 
 /** YouTube Music's web client (WEB_REMIX). The version only has to look current. */
 private const val MUSIC_CLIENT_ID = "67"
-private const val MUSIC_CLIENT_VERSION = "1.20260101.01.00"
+private const val MUSIC_CLIENT_VERSION = "1.20260707.12.00"
 
 private val innerTubeLog = Logger.withTag(TRAILER_EXTRACTOR_TAG)
 
@@ -51,6 +56,12 @@ private val innerTubeLog = Logger.withTag(TRAILER_EXTRACTOR_TAG)
 internal suspend fun InAppYouTubeExtractor.searchVideos(query: String): List<YouTubeSearchHit> =
     withContext(Dispatchers.Default) {
         runCatching {
+            // fork:youtube-pause - a search is only worth sending while YouTube is answering us, or when someone waits on it.
+            val caller = com.nuvio.app.features.music.youTubeCaller()
+            if (!com.nuvio.app.features.music.mayAskYouTube(com.nuvio.app.features.music.MusicRateLimit.isBlocked(), caller?.urgent == true)) {
+                innerTubeLog.d { "[${caller?.label ?: "other"}] YouTube search \"$query\" skipped: paused after a refusal" }
+                return@runCatching emptyList<YouTubeSearchHit>()
+            }
             withTimeout(INNERTUBE_TIMEOUT_MS) {
                 val session = innerTubeSession()
                 val headers = buildMap {
@@ -78,6 +89,7 @@ internal suspend fun InAppYouTubeExtractor.searchVideos(query: String): List<You
                     timeoutMillis = TRAILER_REQUEST_TIMEOUT_MS,
                 )
                 if (!response.ok) {
+                    com.nuvio.app.features.music.MusicRateLimit.noteRefusal(response.status, response.body)
                     innerTubeLog.w { "YouTube search failed (${response.status}) for \"$query\": ${response.body.take(160)}" }
                     return@withTimeout emptyList()
                 }
@@ -97,31 +109,28 @@ internal suspend fun InAppYouTubeExtractor.searchVideos(query: String): List<You
 internal suspend fun InAppYouTubeExtractor.musicRequest(endpoint: String, params: Map<String, Any?>): String? =
     withContext(Dispatchers.Default) {
         runCatching {
+            if (com.nuvio.app.features.music.MusicRateLimit.isBlocked()) {
+                return@runCatching null.also { innerTubeLog.d { "YouTube Music $endpoint skipped: paused after a refusal" } }
+            }
             withTimeout(INNERTUBE_TIMEOUT_MS) {
-                val session = innerTubeSession()
-                val headers = buildMap {
-                    putAll(TrailerExtractionPlatform.defaultHeaders)
-                    put("content-type", "application/json")
-                    put("origin", "https://music.youtube.com")
-                    put("x-youtube-client-name", MUSIC_CLIENT_ID)
-                    put("x-youtube-client-version", MUSIC_CLIENT_VERSION)
-                    if (!session.visitorData.isNullOrBlank()) put("x-goog-visitor-id", session.visitorData)
+                // fork:ytmusic-web — sent as music.youtube.com sends it (see YouTubeMusicWebClient), with a visitor
+                // id of its own; the watch page's id is only the fallback when none can be minted.
+                val visitor = MusicVisitorId.current() ?: innerTubeSession().visitorData
+                var response = postMusic(endpoint, params, visitor)
+                if (!response.ok && YouTubeMusicWebClient.isRefusal(response.status, response.body)) {
+                    // As BitChord does: a refusal can mean the visitor id is burned, so take a fresh one once and ask once more.
+                    val fresh = MusicVisitorId.remint()
+                    if (fresh != null && fresh != visitor) {
+                        innerTubeLog.w { "YouTube Music $endpoint refused (${response.status}); asking once more with a fresh visitor id" }
+                        response = postMusic(endpoint, params, fresh)
+                        if (response.ok) innerTubeLog.i { "YouTube Music $endpoint answered with the fresh visitor id" }
+                    }
                 }
-                val payload = innerTubePayload(
-                    params,
-                    clientName = "WEB_REMIX",
-                    clientVersion = MUSIC_CLIENT_VERSION,
-                )
-                val response = TrailerExtractionPlatform.performRequest(
-                    url = "https://music.youtube.com/youtubei/v1/$endpoint" +
-                        keyQuery(session) + "&prettyPrint=false",
-                    method = "POST",
-                    headers = headers,
-                    body = payload.toString(),
-                    timeoutMillis = TRAILER_REQUEST_TIMEOUT_MS,
-                )
                 if (!response.ok) {
                     innerTubeLog.w { "YouTube Music $endpoint failed (${response.status}): ${response.body.take(160)}" }
+                    if (com.nuvio.app.features.music.MusicRateLimit.noteRefusal(response.status, response.body)) {
+                        innerTubeLog.w { "YouTube Music is limiting requests: pausing them for a short while" }
+                    }
                     return@withTimeout null
                 }
                 response.body
@@ -129,6 +138,128 @@ internal suspend fun InAppYouTubeExtractor.musicRequest(endpoint: String, params
         }.onFailure {
             innerTubeLog.w { "YouTube Music $endpoint failed: ${it.message}" }
         }.getOrNull()
+    }
+
+private suspend fun postMusic(endpoint: String, params: Map<String, Any?>, visitorData: String?): TrailerRequestResponse =
+    TrailerExtractionPlatform.performRequest(
+        url = YouTubeMusicWebClient.url(endpoint),
+        method = "POST",
+        headers = YouTubeMusicWebClient.headers(MUSIC_CLIENT_ID, MUSIC_CLIENT_VERSION, visitorData),
+        body = innerTubePayload(
+            params,
+            clientName = "WEB_REMIX",
+            clientVersion = MUSIC_CLIENT_VERSION,
+            visitorData = visitorData,
+            webContext = true,
+        ).toString(),
+        timeoutMillis = TRAILER_REQUEST_TIMEOUT_MS,
+    )
+
+/**
+ * fork:ytmusic-web — YouTube Music's own visitor id, minted from `sw.js_data` on first use and kept for the
+ * session. [remint] replaces it, at most once per [YouTubeMusicWebClient.REMINT_MIN_INTERVAL_MS].
+ */
+private object MusicVisitorId {
+    private val lock = Mutex()
+    private var id: String? = null
+    private var mintedAtMs = 0L
+    private var tried = false
+
+    suspend fun current(): String? = lock.withLock {
+        if (id == null && !tried) {
+            tried = true
+            mintLocked()
+        }
+        id
+    }
+
+    /** A fresh id, or null when one was taken too recently or none could be minted. */
+    suspend fun remint(): String? = lock.withLock {
+        if (!YouTubeMusicWebClient.mayRemint(mintedAtMs, com.nuvio.app.features.streams.epochMs())) return@withLock null
+        mintLocked()
+        id
+    }
+
+    private suspend fun mintLocked() {
+        mintedAtMs = com.nuvio.app.features.streams.epochMs()
+        val minted = runCatching {
+            val response = TrailerExtractionPlatform.performRequest(
+                url = YouTubeMusicWebClient.VISITOR_URL,
+                method = "GET",
+                headers = mapOf(
+                    "user-agent" to YouTubeMusicWebClient.USER_AGENT,
+                    "accept-language" to "en-US,en;q=0.9",
+                ),
+                body = null,
+                timeoutMillis = TRAILER_REQUEST_TIMEOUT_MS,
+            )
+            if (response.ok) YouTubeMusicWebClient.visitorFromSwJsData(response.body) else null
+        }.getOrNull()
+        if (minted != null) {
+            id = minted
+            innerTubeLog.i { "YouTube Music visitor id minted" }
+        } else {
+            innerTubeLog.w { "YouTube Music visitor id could not be minted; using the watch page's" }
+        }
+    }
+}
+
+/**
+ * fork:youtube-mode - POSTs [params] to youtube.com's InnerTube [endpoint] ("browse",
+ * "account/accounts_list") as the WEB client, signed as the account from Settings > YouTube account.
+ *
+ * [pageId] acts as one of the account's brand channels. Without it YouTube answers for the Google
+ * account's own profile, which for many people has no channel at all (their channel is a brand
+ * channel), so its subscriptions are empty or long forgotten. The website picks the channel the same
+ * way: the `x-goog-pageid` header plus `onBehalfOfUser` in the request context.
+ *
+ * fork:youtube-web — sent as youtube.com sends it (see [YouTubeWebClient]): a desktop browser, the signed-in
+ * page's own visitor id, client version and account index from [shell], no API key. A refusal no longer
+ * pauses music (YouTube refuses per kind of request, not per address; see YouTubeMusicWebClient); the tab
+ * handles its own.
+ *
+ * Returns the response; status 0 when the request never got an answer.
+ */
+internal suspend fun InAppYouTubeExtractor.webRequest(
+    endpoint: String,
+    params: Map<String, Any?>,
+    accountHeaders: Map<String, String>,
+    pageId: String?,
+    shell: YouTubeWebShell?,
+): TrailerRequestResponse =
+    withContext(Dispatchers.Default) {
+        runCatching {
+            withTimeout(INNERTUBE_TIMEOUT_MS) {
+                // The anonymous watch-page id only when the signed-in page could not be read.
+                val visitorData = shell?.visitorData ?: innerTubeSession().visitorData
+                val headers = buildMap {
+                    putAll(accountHeaders)
+                    putAll(YouTubeWebClient.headers(shell?.copy(visitorData = visitorData)))
+                    if (!pageId.isNullOrBlank()) put("x-goog-pageid", pageId)
+                }
+                val payload = innerTubePayload(
+                    params,
+                    clientName = "WEB",
+                    clientVersion = shell?.clientVersion ?: YouTubeWebClient.FALLBACK_CLIENT_VERSION,
+                    onBehalfOfUser = pageId?.takeIf { it.isNotBlank() },
+                    visitorData = visitorData,
+                    webContext = true,
+                )
+                val response = TrailerExtractionPlatform.performRequest(
+                    url = YouTubeWebClient.url(endpoint),
+                    method = "POST",
+                    headers = headers,
+                    body = payload.toString(),
+                    timeoutMillis = TRAILER_REQUEST_TIMEOUT_MS,
+                )
+                if (!response.ok) {
+                    innerTubeLog.w { "YouTube $endpoint failed (${response.status}): ${response.body.take(160)}" }
+                }
+                response
+            }
+        }.onFailure {
+            innerTubeLog.w { "YouTube $endpoint failed: ${it.message}" }
+        }.getOrDefault(TrailerRequestResponse(ok = false, status = 0, statusText = "", url = "", body = ""))
     }
 
 /** `?key=...` when the session has a key, else `?` alone so a following `&prettyPrint=false` still parses. */
@@ -149,20 +280,30 @@ private fun innerTubePayload(
     params: Map<String, Any?>,
     clientName: String,
     clientVersion: String,
+    onBehalfOfUser: String? = null,
+    visitorData: String? = null,
+    /** fork:ytmusic-web — the context fields the site itself sends (`user.lockedSafetyMode`, `request.useSsl`). */
+    webContext: Boolean = false,
 ): JsonObject {
     val fields = LinkedHashMap<String, JsonElement>()
     params.forEach { (key, value) -> if (value != null) fields[key] = toJsonElement(value) }
+    val client = buildMap<String, JsonElement> {
+        put("clientName", JsonPrimitive(clientName))
+        put("clientVersion", JsonPrimitive(clientVersion))
+        put("hl", JsonPrimitive("en"))
+        put("gl", JsonPrimitive("US"))
+        if (!visitorData.isNullOrBlank()) put("visitorData", JsonPrimitive(visitorData))
+    }
+    val user = buildMap<String, JsonElement> {
+        onBehalfOfUser?.let { put("onBehalfOfUser", JsonPrimitive(it)) }
+        if (webContext) put("lockedSafetyMode", JsonPrimitive(false))
+    }
     fields["context"] = JsonObject(
-        mapOf(
-            "client" to JsonObject(
-                mapOf(
-                    "clientName" to JsonPrimitive(clientName),
-                    "clientVersion" to JsonPrimitive(clientVersion),
-                    "hl" to JsonPrimitive("en"),
-                    "gl" to JsonPrimitive("US"),
-                ),
-            ),
-        ),
+        buildMap {
+            if (user.isNotEmpty()) put("user", JsonObject(user))
+            put("client", JsonObject(client))
+            if (webContext) put("request", JsonObject(mapOf("useSsl" to JsonPrimitive(true))))
+        },
     )
     return JsonObject(fields)
 }

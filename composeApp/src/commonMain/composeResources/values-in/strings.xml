@@ -855,6 +855,8 @@
   <string name="settings_advanced_section_diagnostics">DIAGNOSTIK</string>
   <string name="settings_advanced_performance_logging">Pencatatan performa</string>
   <string name="settings_advanced_performance_logging_description">Mencatat ke log aplikasi ke mana waktu setiap frame terpakai saat Anda menggulir. Nonaktif secara bawaan - aktifkan hanya jika diminta log, karena menambah sedikit beban pada setiap frame.</string>
+  <string name="settings_advanced_memory_overlay">Overlay memori</string>
+  <string name="settings_advanced_memory_overlay_description">Menampilkan secara langsung ke mana memori aplikasi digunakan, dalam panel kecil di atas aplikasi dan pemutar: yang dihitung Task Manager, memori driver grafis, heap Java, cache gambar, dan buffer pemutar.</string>
   <string name="settings_advanced_section_cache">CACHE</string>
   <string name="settings_updates_section">PEMBARUAN</string>
   <string name="settings_updates_channel">Kanal Pembaruan</string>
@@ -1522,6 +1524,14 @@
   <string name="settings_rating_prompt_title">Minta saya memberi rating setelah episode akhir</string>
   <string name="settings_rating_prompt_description">Meminta ulasan di layanan pustaka pilihan Anda.</string>
   <string name="settings_rating_prompt_unavailable">Atur Sumber pustaka ke MDBList, SIMKL, atau Floppy dan hubungkan untuk mengaktifkan rating.</string>
+  <string name="settings_rating_source_title">Simpan rating ke</string>
+  <string name="settings_rating_source_description">Tempat rating dari Detail dan dari permintaan setelah final disimpan.</string>
+  <string name="settings_rating_source_library">Sama dengan Pustaka</string>
+  <string name="settings_rating_source_library_active">Mengikuti sumber Pustaka: rating dikirim ke %1$s.</string>
+  <string name="settings_rating_source_library_unavailable">Sumber Pustaka tidak menerima rating, jadi rating mati. Pilih SIMKL, MDBList, atau Floppy.</string>
+  <string name="settings_rating_source_not_connected">%1$s belum terhubung, jadi rating mati sampai Anda masuk.</string>
+  <string name="settings_rating_prompt_description_source">Meminta rating di layanan yang dipilih pada Simpan rating ke.</string>
+  <string name="settings_rating_prompt_no_source">Pilih layanan yang terhubung di Simpan rating ke untuk mengaktifkannya.</string>
   <string name="settings_library_source_not_connected">Tidak terhubung - Pustaka menggunakan Nuvio Sync sampai Anda masuk.</string>
   <string name="settings_calendar_source_section">Kalender</string>
   <string name="settings_calendar_source_title">Sumber kalender</string>
@@ -1730,6 +1740,8 @@
   <string name="settings_playback_hud_layout_minimal">Minimal</string>
   <string name="settings_playback_hud_layout_pills">Pil Kontrol Minimal</string>
   <string name="settings_playback_hud_layout_pills_description">Letakkan setiap grup kontrol pada pil tembus pandang tersendiri alih-alih langsung di atas gambar.</string>
+  <string name="settings_playback_hud_dock_from_bar">Panel Tumbuh dari Pil Alat</string>
+  <string name="settings_playback_hud_dock_from_bar_description">Panel subtitle, audio, dan panel pemutar lainnya terbuka dari pil alat dengan lebar yang sama, menyatu dengannya. Memerlukan Pil Kontrol Minimal.</string>
   <string name="settings_playback_seek_handle">Gagang Bilah Seek</string>
   <string name="settings_playback_seek_handle_description">Gambar gagang bulat pada bilah seek. Jika mati, hanya bilah progres berwarna yang tersisa.</string>
   <string name="settings_playback_hud_vignette">Vinyet Kontrol</string>
@@ -1769,6 +1781,18 @@
   <string name="settings_playback_info_panel_description">Tampilkan ringkasan info media saat pemutaran.</string>
   <string name="settings_playback_fine_speed_increments">Kenaikan Kecepatan Halus</string>
   <string name="settings_playback_fine_speed_increments_description">Kecepatan naik 0,1, bukan preset.</string>
+  <string name="settings_playback_scroll_zones">Zona Pemutar</string>
+  <string name="settings_playback_scroll_zones_description">Membagi video menjadi tiga bagian: taruh kursor di satu bagian, tahan tombolnya, lalu gulir. Roda mouse tidak berfungsi di YouTube.</string>
+  <string name="settings_playback_zone_input_wheel">Roda mouse</string>
+  <string name="settings_playback_zone_input_drag">Seret %1$s</string>
+  <string name="settings_playback_zone_left">Zona Kiri</string>
+  <string name="settings_playback_zone_middle">Zona Tengah</string>
+  <string name="settings_playback_zone_right">Zona Kanan</string>
+  <string name="settings_playback_zone_action_none">Tidak ada</string>
+  <string name="settings_playback_zone_action_speed">Kecepatan putar</string>
+  <string name="settings_playback_zone_action_seek">Maju/mundur</string>
+  <string name="settings_playback_zone_action_volume">Volume</string>
+  <string name="settings_playback_zone_action_fast_forward">Tahan untuk mempercepat</string>
   <string name="settings_playback_speed_toggle">Rentang Pengalih Kecepatan</string>
   <string name="settings_playback_speed_toggle_description">Tekan R untuk beralih di antara kecepatan ini.</string>
   <string name="settings_playback_desktop_verbose_mpv_logging">Log MPV Terperinci</string>
@@ -1814,6 +1838,8 @@
   <string name="settings_playback_desktop_anime_skip_uhd_desc">Jangan terapkan otomatis Anime4K atau shader kustom pada sumber yang sudah 4K. Shader ini melakukan upscaling, jadi sumber 4K hanya mendapat sedikit manfaat dan bisa membebani GPU. Pemaksaan manual (F10) tetap berlaku.</string>
   <string name="settings_playback_desktop_anime_svp">Anime SVP (Interpolasi)</string>
   <string name="settings_playback_desktop_anime_svp_desc">Memakai VapourSynth untuk menginterpolasi gerakan demi pengalaman yang lebih mulus.</string>
+  <string name="settings_playback_desktop_svp_all_content">SVP untuk semua video</string>
+  <string name="settings_playback_desktop_svp_all_content_desc">Juga menghaluskan film dan serial dengan penyetelan untuk live action; anime tetap memakai penyetelannya sendiri. Lebih membebani CPU, dan RTX Video Super Resolution tetap mati selama SVP berjalan.</string>
   <string name="settings_playback_desktop_anime_svp_overlay">Overlay Debug SVP</string>
   <string name="settings_playback_desktop_anime_svp_overlay_desc">Menampilkan metode interpolasi aktif dan frame rate sumber/keluaran di atas video. Berlaku mulai pemutaran berikutnya.</string>
   <string name="settings_playback_desktop_custom_shader_paths">Pustaka Shader</string>
@@ -1833,6 +1859,8 @@
   <string name="settings_playback_desktop_audio_channels_desc">Stereo menggabungkan trek surround menjadi dua kanal di pemutar. Coba jika dialog terus berubah antara keras dan pelan di TV atau soundbar. Otomatis memakai tata letak yang ditetapkan pada perangkat audio Windows.</string>
   <string name="settings_playback_desktop_audio_dialogue_boost">Penguat dialog (downmix)</string>
   <string name="settings_playback_desktop_audio_dialogue_boost_desc">Menaikkan kanal tengah (dialog) saat trek surround di-downmix ke kanal yang lebih sedikit, misalnya dengan Kanal audio disetel ke Stereo.</string>
+    <string name="settings_playback_desktop_headphone_surround">Surround headphone</string>
+    <string name="settings_playback_desktop_headphone_surround_desc">Untuk headphone dan earbud: trek surround terdengar seolah berasal dari speaker di sekitar Anda, bukan dicampur datar ke kiri dan kanan. Sumber stereo diputar sedikit lebih pelan. Tidak berpengaruh saat audio passthrough.</string>
   <string name="settings_playback_desktop_custom_mpv_options">Opsi MPV</string>
   <string name="settings_playback_desktop_custom_mpv_options_desc">Satu opsi per baris dalam format key=value. Diterapkan di atas bawaan Nuvio; opsi yang tidak valid diabaikan.</string>
   <string name="settings_playback_desktop_custom_mpv_options_hint">mis.\nprofile=gpu-hq\ndeband=no</string>
@@ -1949,6 +1977,12 @@
   <string name="settings_playback_selected_count">%1$d dipilih</string>
   <string name="settings_playback_show_loading_overlay">Overlay Pemuatan</string>
   <string name="settings_playback_show_loading_overlay_description">Tampilkan layar pemuatan sampai frame video pertama muncul.</string>
+  <string name="settings_playback_pip_browse">Jelajahi saat gambar-dalam-gambar</string>
+  <string name="settings_playback_pip_browse_description">Gambar-dalam-gambar mendapat tombol yang mengembalikan aplikasi dengan video di salah satu sudutnya, jadi Anda bisa menjelajah sambil video diputar. Trailer tetap mati selama itu. Berlaku mulai video berikutnya.</string>
+  <string name="settings_playback_double_click">Klik ganda pada video</string>
+  <string name="settings_playback_double_click_description">Yang dilakukan klik ganda pada video yang diputar. Dalam gambar-dalam-gambar, selalu mengembalikan video.</string>
+  <string name="settings_playback_double_click_pip">Gambar dalam gambar</string>
+  <string name="settings_playback_double_click_fullscreen">Layar penuh / jendela</string>
   <string name="settings_playback_subtitle_background_color">Warna Latar Belakang</string>
   <string name="settings_playback_subtitle_blur">Blur</string>
   <string name="settings_playback_subtitle_bold">Tebal</string>
@@ -2844,6 +2878,17 @@
   <string name="details_season_view_text">Teks</string>
   <string name="details_show_details">Detail Serial</string>
   <string name="details_status">Status</string>
+  <string name="details_status_airing">Sedang tayang</string>
+  <string name="details_status_ended">Selesai</string>
+  <string name="details_status_cancelled">Dibatalkan</string>
+  <string name="details_status_upcoming">Segera hadir</string>
+  <string name="details_form_series_from">Serial dari %1$s</string>
+  <string name="details_form_limited_series_from">Miniseri dari %1$s</string>
+  <string name="details_form_limited_series">Miniseri</string>
+  <string name="details_form_film_from">Film dari %1$s</string>
+  <plurals name="details_status_cancelled_after_seasons">
+    <item quantity="other">Dibatalkan setelah %1$d musim</item>
+  </plurals>
   <string name="details_videos">Video</string>
   <string name="details_episode_badge_file">FILE</string>
   <string name="downloads_enqueue_insufficient_space">Ruang disk kosong tidak cukup untuk unduhan ini</string>
@@ -3868,7 +3913,7 @@
   <string name="iptv_settings_section_playback">Pemutaran</string>
   <string name="iptv_settings_intro">Nuvio tidak menyertakan saluran apa pun. Tambahkan detail yang diberikan penyedia IPTV Anda.</string>
   <string name="iptv_settings_add_playlist">Tambah daftar putar</string>
-  <string name="iptv_settings_add_playlist_description">Login Xtream Codes atau tautan M3U.</string>
+  <string name="iptv_settings_add_playlist_description">Login Xtream Codes, portal Stalker, atau tautan M3U.</string>
   <string name="iptv_settings_refresh_interval">Segarkan saluran dan panduan</string>
   <string name="iptv_settings_refresh_interval_description">Seberapa sering daftar saluran dan panduan program diunduh ulang. Keduanya disimpan di antara peluncuran.</string>
   <string name="iptv_settings_refresh_every_launch">Setiap kali aplikasi dibuka</string>
@@ -3882,6 +3927,7 @@
   <string name="iptv_settings_format_hls">HLS</string>
   <string name="iptv_playlist_type_xtream">Xtream</string>
   <string name="iptv_playlist_type_m3u">Tautan M3U</string>
+  <string name="iptv_playlist_type_stalker">Portal Stalker</string>
   <string name="iptv_playlist_summary_channels">%1$s · %2$d saluran</string>
   <string name="iptv_playlist_summary_not_loaded">%1$s · belum dimuat</string>
   <string name="iptv_playlist_summary_loading">%1$s · memperbarui…</string>
@@ -3896,6 +3942,15 @@
   <string name="iptv_playlist_password">Kata sandi</string>
   <string name="iptv_playlist_url">URL daftar putar</string>
   <string name="iptv_playlist_url_description">Tautan ke file .m3u atau .m3u8.</string>
+  <string name="iptv_playlist_portal">URL portal</string>
+  <string name="iptv_playlist_portal_description">Alamat yang diberikan penyedia Anda, mis. http://example.com:8080/c/</string>
+  <string name="iptv_playlist_mac">Alamat MAC</string>
+  <string name="iptv_playlist_mac_description">MAC yang didaftarkan penyedia Anda untuk layanan ini. Tanpa pendaftaran, portal tidak akan menampilkan saluran. Nuvio tidak membaca atau mengirim MAC asli komputer ini.</string>
+  <string name="iptv_playlist_serial">Nomor seri (opsional)</string>
+  <string name="iptv_playlist_identity_description">Hanya jika diberikan oleh penyedia Anda. Jika dikosongkan, Nuvio menghitungnya dari MAC.</string>
+  <string name="iptv_playlist_device_id">ID perangkat (opsional)</string>
+  <string name="iptv_playlist_device_id2">ID perangkat 2 (opsional)</string>
+  <string name="iptv_playlist_signature">Tanda tangan (opsional)</string>
   <string name="iptv_playlist_epg_url">URL panduan (opsional)</string>
   <string name="iptv_playlist_epg_url_description">Panduan XMLTV (.xml atau .xml.gz). Biarkan kosong untuk memakai panduan yang disediakan penyedia.</string>
   <string name="iptv_playlist_test">Uji</string>
@@ -3903,6 +3958,7 @@
   <string name="iptv_playlist_delete_confirm">Hapus permanen?</string>
   <string name="iptv_playlist_missing_fields">Isi server, nama pengguna, dan kata sandi.</string>
   <string name="iptv_playlist_missing_url">Masukkan URL daftar putar.</string>
+  <string name="iptv_playlist_missing_stalker">Masukkan URL portal dan MAC seperti 00:1A:79:12:34:56.</string>
   <string name="iptv_test_ok_channels">Terhubung. %1$d saluran ditemukan.</string>
   <string name="iptv_test_ok_account">Terhubung. Akun %1$s, hingga %2$d koneksi.</string>
   <string name="iptv_test_ok_account_expires">Terhubung. Akun %1$s, hingga %2$d koneksi, kedaluwarsa %3$s.</string>
@@ -3910,6 +3966,7 @@
   <string name="iptv_error_no_url">Alamat belum diisi.</string>
   <string name="iptv_error_bad_url">Alamat itu tampaknya tidak benar. Pastikan diawali dengan http:// atau https://.</string>
   <string name="iptv_error_bad_login">Penyedia menolak nama pengguna atau kata sandi.</string>
+  <string name="iptv_error_stalker_mac">Portal menolak MAC ini. Pastikan MAC sudah terdaftar di penyedia Anda.</string>
   <string name="iptv_error_inactive">Penyedia menyatakan akun ini %1$s.</string>
   <string name="iptv_error_http">Penyedia menjawab dengan error %1$d.</string>
   <string name="iptv_error_bad_response">Penyedia mengirim sesuatu yang bukan daftar putar. Periksa alamatnya.</string>
@@ -4430,9 +4487,11 @@
   <string name="player_hud_less_bass">Bass dikurangi</string>
   <string name="player_hud_audio_channels">Kanal audio</string>
   <string name="player_hud_dialogue_boost_downmix">Penguat dialog (downmix)</string>
+    <string name="player_hud_headphone_surround">Surround headphone</string>
   <string name="player_hud_on_off_during_audio_passthrough">Aktif (nonaktif saat audio passthrough)</string>
   <string name="player_hud_on_off_while_svp_runs">Aktif (nonaktif saat SVP berjalan)</string>
   <string name="player_hud_anime_svp">SVP Anime</string>
+  <string name="player_hud_cinema_svp">SVP Sinema</string>
   <string name="player_hud_rtx_super_resolution">RTX Super Resolution</string>
   <string name="player_hud_rtx_true_hdr">RTX True HDR</string>
   <string name="player_hud_on_off_in_the_nvidia_app">Aktif (nonaktif di NVIDIA App)</string>
@@ -4509,6 +4568,9 @@
   <string name="player_hud_p2p_streaming_consent">Persetujuan streaming P2P</string>
   <string name="player_hud_pause">Jeda</string>
   <string name="player_hud_exit_picture_in_picture">Keluar dari picture in picture</string>
+  <string name="player_hud_back_to_video">Kembali ke video</string>
+  <string name="player_hud_pip_browse">Jelajahi aplikasi</string>
+  <string name="player_hud_pip_pop_out">Lepaskan di atas Windows</string>
   <string name="player_hud_contrast">Kontras</string>
   <string name="player_hud_brightness">Kecerahan</string>
   <string name="player_hud_saturation">Saturasi</string>

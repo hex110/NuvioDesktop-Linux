@@ -1,6 +1,8 @@
 package com.nuvio.app.features.trailer
 
+import com.nuvio.app.features.music.MusicRateLimit
 import kotlinx.coroutines.runBlocking
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -15,6 +17,10 @@ import kotlin.test.assertTrue
  * needs them.
  */
 class InAppYouTubeExtractorAccountTest {
+    // MusicRateLimit's pause is process-wide: a refusal noted by an earlier test would skip these requests.
+    @BeforeTest
+    fun clearYouTubePause() = MusicRateLimit.clearForTest()
+
     private class GatedYouTube {
         val playerHeaders = mutableListOf<Map<String, String>>()
 

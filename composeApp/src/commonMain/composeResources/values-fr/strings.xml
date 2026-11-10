@@ -832,6 +832,12 @@
     <string name="settings_playback_selected_count">%1$d sélectionné(s)</string>
     <string name="settings_playback_show_loading_overlay">Afficher la superposition de chargement</string>
     <string name="settings_playback_show_loading_overlay_description">Afficher la superposition de chargement initiale pendant le démarrage d’un stream.</string>
+    <string name="settings_playback_pip_browse">Naviguer en image dans l’image</string>
+    <string name="settings_playback_pip_browse_description">L’image dans l’image reçoit un bouton qui ramène l’app avec la vidéo dans un coin, pour naviguer pendant la lecture. Les bandes-annonces restent désactivées pendant ce temps. S’applique à partir de la prochaine vidéo.</string>
+    <string name="settings_playback_double_click">Double-clic sur la vidéo</string>
+    <string name="settings_playback_double_click_description">Ce que fait un double-clic sur la vidéo en cours. En incrustation, il ramène toujours la vidéo.</string>
+    <string name="settings_playback_double_click_pip">Image dans l’image</string>
+    <string name="settings_playback_double_click_fullscreen">Plein écran / fenêtre</string>
     <string name="settings_playback_skip_intro_outro_recap">Passer l’intro/outro/récap</string>
     <string name="settings_playback_skip_intro_outro_recap_description">Afficher un bouton de saut lors des segments d’intro, d’outro et de récapitulatif détectés.</string>
     <string name="settings_playback_source_scope">Périmètre des sources</string>
@@ -1364,6 +1370,18 @@
     <string name="details_season_view_text">Texte</string>
     <string name="details_show_details">Détails de la série</string>
     <string name="details_status">Statut</string>
+    <string name="details_status_airing">En cours</string>
+    <string name="details_status_ended">Terminée</string>
+    <string name="details_status_cancelled">Annulée</string>
+    <string name="details_status_upcoming">Prochainement</string>
+    <string name="details_form_series_from">Série (%1$s)</string>
+    <string name="details_form_limited_series_from">Mini-série (%1$s)</string>
+    <string name="details_form_limited_series">Mini-série</string>
+    <string name="details_form_film_from">Film (%1$s)</string>
+    <plurals name="details_status_cancelled_after_seasons">
+        <item quantity="one">Annulée après %1$d saison</item>
+        <item quantity="other">Annulée après %1$d saisons</item>
+    </plurals>
     <string name="details_videos">Vidéos</string>
     <string name="details_episode_badge_file">FICHIER</string>
     <string name="downloads_enqueue_missing_url">Aucun lien direct du stream disponible</string>
@@ -2161,6 +2179,8 @@
     <string name="settings_advanced_section_diagnostics">DIAGNOSTIC</string>
     <string name="settings_advanced_performance_logging">Journalisation des performances</string>
     <string name="settings_advanced_performance_logging_description">Enregistre dans le journal de l’application où passe le temps de chaque image pendant le défilement. Désactivé par défaut : activez-le uniquement si on vous demande un journal, car cela ajoute un peu de travail à chaque image.</string>
+    <string name="settings_advanced_memory_overlay">Superposition mémoire</string>
+    <string name="settings_advanced_memory_overlay_description">Affiche en direct où va la mémoire de l'app, dans un petit panneau au-dessus de l'app et du lecteur : ce que compte le Gestionnaire des tâches, la mémoire du pilote graphique, le tas Java, les caches d'images et la mémoire tampon du lecteur.</string>
     <string name="settings_advanced_section_cache">CACHE</string>
     <string name="settings_updates_section">MISES À JOUR</string>
     <string name="settings_updates_channel">Canal de mise à jour</string>
@@ -2591,6 +2611,14 @@
     <string name="settings_rating_prompt_title">Me demander de noter après un final</string>
     <string name="settings_rating_prompt_description">Propose de donner un avis sur le service de bibliothèque choisi.</string>
     <string name="settings_rating_prompt_unavailable">Règle la source de la bibliothèque sur MDBList, SIMKL ou Floppy et connecte-la pour activer les notes.</string>
+    <string name="settings_rating_source_title">Enregistrer les notes sur</string>
+    <string name="settings_rating_source_description">Où sont enregistrées les notes données depuis les détails et après un final.</string>
+    <string name="settings_rating_source_library">Comme la bibliothèque</string>
+    <string name="settings_rating_source_library_active">Suit la source de la bibliothèque : les notes vont sur %1$s.</string>
+    <string name="settings_rating_source_library_unavailable">La source de la bibliothèque n’accepte pas les notes, la notation est donc désactivée. Choisissez plutôt SIMKL, MDBList ou Floppy.</string>
+    <string name="settings_rating_source_not_connected">%1$s n’est pas connecté, la notation est donc désactivée jusqu’à ce que vous vous connectiez.</string>
+    <string name="settings_rating_prompt_description_source">Demande une note sur le service choisi dans Enregistrer les notes sur.</string>
+    <string name="settings_rating_prompt_no_source">Choisissez un service connecté dans Enregistrer les notes sur pour activer ceci.</string>
     <string name="settings_library_source_not_connected">Non connecté - la bibliothèque utilise Nuvio Sync jusqu’à ta connexion.</string>
     <string name="settings_calendar_source_section">Calendrier</string>
     <string name="settings_calendar_source_title">Source du calendrier</string>
@@ -2681,6 +2709,8 @@
     <string name="settings_playback_hud_layout_minimal">Minimal</string>
     <string name="settings_playback_hud_layout_pills">Pastilles des commandes minimales</string>
     <string name="settings_playback_hud_layout_pills_description">Place chaque groupe de commandes sur sa propre pastille translucide au lieu de le poser directement sur l’image.</string>
+    <string name="settings_playback_hud_dock_from_bar">Panneaux issus de la pastille d\'outils</string>
+    <string name="settings_playback_hud_dock_from_bar_description">Les panneaux des sous-titres, de l\'audio et les autres panneaux du lecteur s\'ouvrent depuis la pastille d\'outils, à sa largeur, d\'un seul tenant avec elle. Nécessite Pastilles des commandes minimales.</string>
     <string name="settings_playback_seek_handle">Poignée de la barre de progression</string>
     <string name="settings_playback_seek_handle_description">Dessine la poignée ronde sur la barre de progression. Désactivé, il ne reste que la barre de progression colorée.</string>
     <string name="settings_playback_hud_vignette">Vignettage des commandes</string>
@@ -2720,6 +2750,18 @@
     <string name="settings_playback_info_panel_description">Affiche un résumé des infos du média pendant la lecture.</string>
     <string name="settings_playback_fine_speed_increments">Incréments de vitesse fins</string>
     <string name="settings_playback_fine_speed_increments_description">La vitesse augmente de 0,1 au lieu de suivre des préréglages.</string>
+    <string name="settings_playback_scroll_zones">Zones du lecteur</string>
+    <string name="settings_playback_scroll_zones_description">Divise la vidéo en tiers : placez le curseur dans un tiers, maintenez le bouton et faites défiler. La molette ne fonctionne pas sur YouTube.</string>
+    <string name="settings_playback_zone_input_wheel">Molette de la souris</string>
+    <string name="settings_playback_zone_input_drag">Glisser %1$s</string>
+    <string name="settings_playback_zone_left">Zone gauche</string>
+    <string name="settings_playback_zone_middle">Zone centrale</string>
+    <string name="settings_playback_zone_right">Zone droite</string>
+    <string name="settings_playback_zone_action_none">Rien</string>
+    <string name="settings_playback_zone_action_speed">Vitesse de lecture</string>
+    <string name="settings_playback_zone_action_seek">Se déplacer</string>
+    <string name="settings_playback_zone_action_volume">Volume</string>
+    <string name="settings_playback_zone_action_fast_forward">Maintenir pour avance rapide</string>
     <string name="settings_playback_speed_toggle">Plage de bascule de vitesse</string>
     <string name="settings_playback_speed_toggle_description">Appuie sur R pour basculer entre ces vitesses.</string>
     <string name="settings_playback_desktop_verbose_mpv_logging">Journalisation MPV détaillée</string>
@@ -2765,6 +2807,8 @@
     <string name="settings_playback_desktop_anime_skip_uhd_desc">N’applique pas automatiquement Anime4K ou un shader personnalisé aux sources déjà en 4K. Ces shaders agrandissent l’image : une source 4K y gagne peu et peut surcharger le GPU. Un forçage manuel (F10) s’applique quand même.</string>
     <string name="settings_playback_desktop_anime_svp">Anime SVP (interpolation)</string>
     <string name="settings_playback_desktop_anime_svp_desc">Utilise VapourSynth pour interpoler le mouvement et obtenir un rendu plus fluide.</string>
+    <string name="settings_playback_desktop_svp_all_content">SVP sur toutes les vidéos</string>
+    <string name="settings_playback_desktop_svp_all_content_desc">Fluidifie aussi les films et séries avec un réglage conçu pour les prises de vues réelles ; l’anime garde le sien. Sollicite davantage le processeur, et RTX Video Super Resolution reste désactivé pendant que SVP tourne.</string>
     <string name="settings_playback_desktop_anime_svp_overlay">Surimpression de débogage SVP</string>
     <string name="settings_playback_desktop_anime_svp_overlay_desc">Affiche sur la vidéo la méthode d’interpolation active et la fréquence d’images source/sortie. S’applique au prochain démarrage de la lecture.</string>
     <string name="settings_playback_desktop_custom_shader_paths">Bibliothèque de shaders</string>
@@ -2784,6 +2828,8 @@
     <string name="settings_playback_desktop_audio_channels_desc">Stéréo mixe les pistes surround sur deux canaux dans le lecteur. Essaie si les dialogues varient sans cesse en volume sur une TV ou une barre de son. Auto utilise la disposition réglée sur le périphérique audio Windows.</string>
     <string name="settings_playback_desktop_audio_dialogue_boost">Renforcement des dialogues (downmix)</string>
     <string name="settings_playback_desktop_audio_dialogue_boost_desc">Augmente le canal central (dialogues) quand une piste surround est mixée sur moins de canaux, par exemple avec Canaux audio réglé sur Stéréo.</string>
+    <string name="settings_playback_desktop_headphone_surround">Surround pour casque</string>
+    <string name="settings_playback_desktop_headphone_surround_desc">Pour casques et écouteurs : les pistes surround semblent venir d\'enceintes placées autour de vous au lieu d\'être mixées à plat en gauche et droite. Les sources stéréo jouent un peu moins fort. Sans effet en passthrough audio.</string>
     <string name="settings_playback_desktop_custom_mpv_options">Options MPV</string>
     <string name="settings_playback_desktop_custom_mpv_options_desc">Une option par ligne sous la forme clé=valeur. Appliquées en plus des valeurs par défaut de Nuvio ; les options invalides sont ignorées.</string>
     <string name="settings_playback_desktop_custom_mpv_options_hint">p. ex.\nprofile=gpu-hq\ndeband=no</string>
@@ -3874,7 +3920,7 @@
     <string name="iptv_settings_section_playback">Lecture</string>
     <string name="iptv_settings_intro">Nuvio ne fournit aucune chaîne. Ajoute les informations données par ton fournisseur IPTV.</string>
     <string name="iptv_settings_add_playlist">Ajouter une playlist</string>
-    <string name="iptv_settings_add_playlist_description">Un identifiant Xtream Codes ou un lien M3U.</string>
+    <string name="iptv_settings_add_playlist_description">Un identifiant Xtream Codes, un portail Stalker ou un lien M3U.</string>
     <string name="iptv_settings_refresh_interval">Actualiser les chaînes et le guide</string>
     <string name="iptv_settings_refresh_interval_description">Fréquence de re-téléchargement de la liste des chaînes et du guide des programmes. Les deux sont conservés entre les lancements.</string>
     <string name="iptv_settings_refresh_every_launch">À chaque lancement</string>
@@ -3888,6 +3934,7 @@
     <string name="iptv_settings_format_hls">HLS</string>
     <string name="iptv_playlist_type_xtream">Xtream</string>
     <string name="iptv_playlist_type_m3u">Lien M3U</string>
+    <string name="iptv_playlist_type_stalker">Portail Stalker</string>
     <string name="iptv_playlist_summary_channels">%1$s · %2$d chaînes</string>
     <string name="iptv_playlist_summary_not_loaded">%1$s · pas encore chargée</string>
     <string name="iptv_playlist_summary_loading">%1$s · mise à jour…</string>
@@ -3902,6 +3949,15 @@
     <string name="iptv_playlist_password">Mot de passe</string>
     <string name="iptv_playlist_url">URL de la playlist</string>
     <string name="iptv_playlist_url_description">Un lien vers un fichier .m3u ou .m3u8.</string>
+    <string name="iptv_playlist_portal">URL du portail</string>
+    <string name="iptv_playlist_portal_description">L’adresse donnée par ton fournisseur, p. ex. http://example.com:8080/c/</string>
+    <string name="iptv_playlist_mac">Adresse MAC</string>
+    <string name="iptv_playlist_mac_description">La MAC que ton fournisseur a enregistrée pour cette ligne. Sans enregistrement, le portail n’affichera aucune chaîne. Nuvio ne lit ni n’envoie la vraie MAC de cet ordinateur.</string>
+    <string name="iptv_playlist_serial">Numéro de série (facultatif)</string>
+    <string name="iptv_playlist_identity_description">Uniquement si ton fournisseur te les a donnés. Laissés vides, Nuvio les déduit de la MAC.</string>
+    <string name="iptv_playlist_device_id">ID de l’appareil (facultatif)</string>
+    <string name="iptv_playlist_device_id2">ID de l’appareil 2 (facultatif)</string>
+    <string name="iptv_playlist_signature">Signature (facultatif)</string>
     <string name="iptv_playlist_epg_url">URL du guide (facultatif)</string>
     <string name="iptv_playlist_epg_url_description">Un guide XMLTV (.xml ou .xml.gz). Laisse vide pour utiliser celui du fournisseur.</string>
     <string name="iptv_playlist_test">Tester</string>
@@ -3909,6 +3965,7 @@
     <string name="iptv_playlist_delete_confirm">Supprimer définitivement ?</string>
     <string name="iptv_playlist_missing_fields">Renseigne le serveur, le nom d’utilisateur et le mot de passe.</string>
     <string name="iptv_playlist_missing_url">Saisis l’URL de la playlist.</string>
+    <string name="iptv_playlist_missing_stalker">Renseigne l’URL du portail et une MAC comme 00:1A:79:12:34:56.</string>
     <string name="iptv_test_ok_channels">Connecté. %1$d chaînes trouvées.</string>
     <string name="iptv_test_ok_account">Connecté. Compte %1$s, jusqu’à %2$d connexions.</string>
     <string name="iptv_test_ok_account_expires">Connecté. Compte %1$s, jusqu’à %2$d connexions, expire le %3$s.</string>
@@ -3916,6 +3973,7 @@
     <string name="iptv_error_no_url">L’adresse est manquante.</string>
     <string name="iptv_error_bad_url">Cette adresse semble incorrecte. Vérifie qu’elle commence par http:// ou https://.</string>
     <string name="iptv_error_bad_login">Le fournisseur a refusé le nom d’utilisateur ou le mot de passe.</string>
+    <string name="iptv_error_stalker_mac">Le portail a refusé cette MAC. Vérifie qu’elle est enregistrée chez ton fournisseur.</string>
     <string name="iptv_error_inactive">Le fournisseur indique que ce compte est %1$s.</string>
     <string name="iptv_error_http">Le fournisseur a répondu avec l’erreur %1$d.</string>
     <string name="iptv_error_bad_response">Le fournisseur a envoyé autre chose qu’une playlist. Vérifie l’adresse.</string>
@@ -4436,9 +4494,11 @@
     <string name="player_hud_less_bass">Moins de basses</string>
     <string name="player_hud_audio_channels">Canaux audio</string>
     <string name="player_hud_dialogue_boost_downmix">Renforcement des dialogues (downmix)</string>
+    <string name="player_hud_headphone_surround">Surround pour casque</string>
     <string name="player_hud_on_off_during_audio_passthrough">Activé (désactivé pendant le passthrough audio)</string>
     <string name="player_hud_on_off_while_svp_runs">Activé (désactivé pendant que SVP tourne)</string>
     <string name="player_hud_anime_svp">SVP Anime</string>
+    <string name="player_hud_cinema_svp">SVP Cinéma</string>
     <string name="player_hud_rtx_super_resolution">RTX Super Resolution</string>
     <string name="player_hud_rtx_true_hdr">RTX True HDR</string>
     <string name="player_hud_on_off_in_the_nvidia_app">Activé (désactivé dans l’app NVIDIA)</string>
@@ -4515,6 +4575,9 @@
     <string name="player_hud_p2p_streaming_consent">Consentement au streaming P2P</string>
     <string name="player_hud_pause">Pause</string>
     <string name="player_hud_exit_picture_in_picture">Quitter le picture-in-picture</string>
+    <string name="player_hud_back_to_video">Revenir à la vidéo</string>
+    <string name="player_hud_pip_browse">Parcourir l’app</string>
+    <string name="player_hud_pip_pop_out">Détacher par-dessus Windows</string>
     <string name="player_hud_contrast">Contraste</string>
     <string name="player_hud_brightness">Luminosité</string>
     <string name="player_hud_saturation">Saturation</string>

@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
@@ -70,6 +72,11 @@ actual fun HomeHeroTrailerSurface(
     inLibrary: Boolean,
     onAddToLibrary: () -> Unit,
 ) {
+    // fork:pip-browse - no trailer over a film playing on in the corner box (a pre-show is for a new
+    // film, which closes the box first). Nothing is drawn, so the hero keeps its artwork; the trailer
+    // starts once the box is gone.
+    val browsePip by com.nuvio.app.features.player.PlayerBrowsePip.active.collectAsState()
+    if (browsePip && !preshow) return
     val supported = DesktopHostOs.current == DesktopHostOs.WINDOWS ||
         DesktopHostOs.current == DesktopHostOs.MACOS
     val latestOnError = rememberUpdatedState(onError)
@@ -83,6 +90,8 @@ actual fun HomeHeroTrailerSurface(
     // fork:preshow - the pre-show has neither: it always plays at one fixed level.
     val effectiveVolume = if (preshow) PRESHOW_VOLUME else if (muted) 0 else volume.coerceIn(0, 100)
     val effectiveMuted = !preshow && muted // fork:preshow
+    // Music steps aside while this trailer (or theme song) is audible, and comes back after.
+    com.nuvio.app.features.music.MusicPausedWhileTrailerPlays(audible = playWhenReady && effectiveVolume > 0)
 
     if (!supported) {
         LaunchedEffect(sourceUrl) {
@@ -191,9 +200,12 @@ actual fun HomeHeroTrailerSurface(
     }
 
     var forbiddenRetries by remember(sourceUrl) { mutableIntStateOf(0) } // fork:trailer-403
+    // fork:trailer-403 - the re-open has to outlive the attach effect: that effect's body has returned by the time mpv
+    // reports the 403, and a coroutine launched into a finished scope is cancelled before it runs (Nov 2: "re-opening in
+    // 1500ms" was logged and nothing re-opened; the 20 s start watchdog ended the trailer instead).
+    val retryScope = rememberCoroutineScope()
 
     LaunchedEffect(controller, sourceUrl, forbiddenRetries, backgroundHex, normalizeAudio) { // fork:preshow fork:trailer-403
-        val attachScope = this // fork:trailer-403
         playbackRevealReady = false
         // Push hero-trailer overlay state first so attach() forwards it to the controls page.
         controller.updateControls(
@@ -234,7 +246,7 @@ actual fun HomeHeroTrailerSurface(
                 val retryInMs = forbiddenStreamRetryDelayMs(message, forbiddenRetries)
                 if (retryInMs != null) {
                     trailerSurfaceLog.i { "re-opening in ${retryInMs}ms (retry ${forbiddenRetries + 1})" }
-                    attachScope.launch {
+                    retryScope.launch {
                         delay(retryInMs)
                         forbiddenRetries++
                     }
@@ -245,7 +257,7 @@ actual fun HomeHeroTrailerSurface(
             // Tells the controls page it is a passive hero surface from the very first script
             // run, so it never grabs keyboard focus (which would break TV navigation).
             controlsPageUrlSuffix = if (preshow) "?heroTrailer=1&preshow=1" else "?heroTrailer=1", // fork:preshow
-            initMpvOptions = heroTrailerAudioInitOptions(effectiveMuted, effectiveVolume, normalizeAudio, preshow) + // fork:preshow
+            initMpvOptions = heroTrailerAudioInitOptions(effectiveMuted, effectiveVolume, normalizeAudio, preshow, sourceUrl) + // fork:preshow
                 youtubeStreamMpvOptions(sourceUrl),
         )
     }

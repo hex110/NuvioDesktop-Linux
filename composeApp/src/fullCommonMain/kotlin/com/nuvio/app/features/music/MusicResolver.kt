@@ -6,6 +6,7 @@ import com.nuvio.app.features.trailer.TrailerPlaybackSource
 import com.nuvio.app.features.trailer.sourceOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private val log = Logger.withTag("MusicResolver")
@@ -26,10 +27,19 @@ private const val VIDEO_LOOKUP_TIMEOUT_MS = 15_000L
  */
 object MusicResolver {
     suspend fun resolve(track: MusicTrack, album: MusicAlbum, mode: MusicPlayMode): MusicResolution =
-        when (mode) {
-            MusicPlayMode.Audio -> audio(track, album)
-            MusicPlayMode.Video -> video(track, album)
+        // fork:youtube-pause - a track the person chose: it still tries while YouTube is refusing us, but only once (see paused()).
+        withContext(YouTubeCaller("music", urgent = true)) {
+            when (mode) {
+                MusicPlayMode.Audio -> audio(track, album)
+                MusicPlayMode.Video -> video(track, album)
+            }
         }
+
+    /** True while YouTube is refusing this address: no retries, no hunt for replacement videos, no second client. */
+    private fun paused(): Boolean = MusicRateLimit.isBlocked()
+
+    private fun failedReason(): String =
+        if (paused()) "YouTube is limiting requests; try again in ${MusicRateLimit.secondsLeft()}s" else "the audio track would not open"
 
     private suspend fun audio(track: MusicTrack, album: MusicAlbum): MusicResolution {
         val audioId = albumAudioId(track)
@@ -39,7 +49,7 @@ object MusicResolver {
         alternateUpload(track, album, tried = setOf(audioId, track.videoId))?.let { (id, source) ->
             return MusicResolution.Playable(track, MusicPlayMode.Audio, id, source, viaCounterpart = false)
         }
-        return MusicResolution.Failed(track, "the audio track would not open")
+        return MusicResolution.Failed(track, failedReason())
     }
 
     /**
@@ -52,6 +62,10 @@ object MusicResolver {
         album: MusicAlbum,
         tried: Set<String>,
     ): Pair<String, TrailerPlaybackSource>? {
+        if (paused()) {
+            log.i { "\"${track.title}\": YouTube is refusing requests; not searching for another upload" }
+            return null
+        }
         val artist = (track.artists.firstOrNull() ?: album.artists.firstOrNull())?.name.orEmpty()
         val hits = try {
             TrailerPlaybackResolver.searchYouTube("$artist ${coreTrackTitle(track.title)}")
@@ -100,7 +114,7 @@ object MusicResolver {
         log.i { "no official video for \"${track.title}\"; playing it as a lyric video" }
         val audioId = albumAudioId(track)
         val source = openAudio(track, audioId)
-            ?: return MusicResolution.Failed(track, "the audio track would not open")
+            ?: return MusicResolution.Failed(track, failedReason())
         return MusicResolution.Playable(
             track, MusicPlayMode.Video, audioId, source, viaCounterpart = false, lyricVideo = true,
         )
@@ -112,6 +126,10 @@ object MusicResolver {
         if (linked != null) {
             open(linked.videoId, needsVideo = true)?.let {
                 return MusicResolution.Playable(track, MusicPlayMode.Video, linked.videoId, it, viaCounterpart = true)
+            }
+            if (paused()) {
+                log.w { "linked video ${linked.videoId} for \"${track.title}\" would not open; YouTube is refusing requests, so not searching" }
+                return null
             }
             log.w { "linked video ${linked.videoId} for \"${track.title}\" would not open; searching" }
         }
@@ -144,9 +162,53 @@ object MusicResolver {
      * of URLs that look fine and serve nothing. [needsVideo] is whether the picture will be shown;
      * the audio-only surface only reads the audio URL, so only that one has to be good.
      */
-    private suspend fun open(videoId: String, needsVideo: Boolean): TrailerPlaybackSource? {
+    /**
+     * fork:youtube-mode - a full-length video with its audio, through the same restricted-client retry and stream
+     * probe the music videos get, so a long upload is not handed over on URLs that stop after a minute.
+     */
+    suspend fun openVideo(videoId: String): TrailerPlaybackSource? {
+        openStream(videoId, needsVideo = true)?.let { return it }
+        // fork:youtube-age-gate - the in-app extractor cannot open an age-gated video even signed in (its
+        // signed-in clients send ciphered URLs it cannot decode); the fallback resolver can.
+        val refusal = com.nuvio.app.features.youtube.YouTubeUnplayable.refusal(videoId)
+        return if (refusal?.ageGated == true) openAgeGatedVideo(videoId) else null
+    }
+
+    /** True when this build has a resolver that can open an age-gated video (the extractor cannot). */
+    val canOpenAgeGatedVideos: Boolean get() = MusicStreamFallbacks.active != null
+
+    /**
+     * fork:youtube-age-gate - an age-gated video through the fallback resolver alone, for a video already known
+     * to be one: the in-app extractor would only be refused again.
+     */
+    suspend fun openAgeGatedVideo(videoId: String): TrailerPlaybackSource? {
+        val fallback = MusicStreamFallbacks.active ?: return null
+        return try {
+            fallback.resolveVideo(videoId, youTubeCaller()?.maxShortSide)
+                ?.also { log.i { "$videoId (age-gated) opened through ${fallback.name}" } }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            log.w { "${fallback.name} could not open age-gated $videoId: ${error.message}" }
+            null
+        }
+    }
+
+    private suspend fun open(videoId: String, needsVideo: Boolean): TrailerPlaybackSource? =
+        // fork:loudness - kept under the video's id, which outlives the stream's URL.
+        openStream(videoId, needsVideo)?.copy(loudnessKey = "yt:$videoId")
+
+    private suspend fun openStream(videoId: String, needsVideo: Boolean): TrailerPlaybackSource? {
+        // fork:potoken-first — the resolver that carries PO tokens goes first for audio, as in BitChord.
+        // It is asked at most once per open; when it finds nothing the in-app extractor runs as before.
+        val tokenFirst = !needsVideo && MusicStreamFallbacks.active?.preferred == true
+        if (tokenFirst) fallbackSource(videoId, needsVideo)?.let { return it }
         repeat(OPEN_ATTEMPTS) { attempt ->
-            var resolved = resolveSource(videoId) ?: return fallbackSource(videoId, needsVideo)
+            var resolved = resolveSource(videoId) ?: return fallbackSource(videoId, needsVideo, alreadyAsked = tokenFirst)
+            if (paused()) {
+                // YouTube is refusing us: a second ask or another client would only lengthen the block.
+                return verifiedSource(resolved, needsVideo)
+            }
             // A restricted client answered (usually throttling during a burst of lookups): its URLs are cut off and
             // cannot be opened part way in. Asked once more after a pause, as the trailer resolver does.
             if (!resolved.reliable) {
@@ -169,7 +231,7 @@ object MusicResolver {
                 }
             }
         }
-        return fallbackSource(videoId, needsVideo)
+        return fallbackSource(videoId, needsVideo, alreadyAsked = tokenFirst)
     }
 
     /**
@@ -177,10 +239,20 @@ object MusicResolver {
      * gate it cannot get past, typically). Audio only: the fallback resolver finds one audio stream,
      * and a video-mode album already degrades to its audio with a lyric picture when no video opens.
      * Null when the build has no fallback resolver (see [MusicStreamFallbacks]).
+     *
+     * fork:potoken-first — while it can mint PO tokens it is also the first ask ([openStream]), and a
+     * track the person chose may ask it once while YouTube is refusing the in-app extractor: it is a
+     * different, attested identity, and the refusal was given to the extractor's requests. Without
+     * tokens it stays out while YouTube is refusing us, as before.
      */
-    private suspend fun fallbackSource(videoId: String, needsVideo: Boolean): TrailerPlaybackSource? {
-        if (needsVideo) return null
+    private suspend fun fallbackSource(
+        videoId: String,
+        needsVideo: Boolean,
+        alreadyAsked: Boolean = false,
+    ): TrailerPlaybackSource? {
+        if (needsVideo || alreadyAsked) return null
         val fallback = MusicStreamFallbacks.active ?: return null
+        if (paused() && !fallback.preferred) return null // the fallback resolver asks YouTube too
         return try {
             fallback.resolve(videoId)?.also { log.i { "$videoId opened through ${fallback.name}" } }
         } catch (error: CancellationException) {
@@ -196,7 +268,15 @@ object MusicResolver {
 
     private suspend fun resolveSource(videoId: String): TrailerPlaybackSource? =
         try {
-            TrailerPlaybackResolver.resolveFromYouTubeUrl("https://www.youtube.com/watch?v=$videoId").sourceOrNull()
+            val resolution = TrailerPlaybackResolver.resolveFromYouTubeUrl("https://www.youtube.com/watch?v=$videoId")
+            // fork:youtube-unplayable - what YouTube said, for the YouTube tab's message and to stop asking again.
+            when (resolution) {
+                is com.nuvio.app.features.trailer.TrailerResolution.Available ->
+                    com.nuvio.app.features.youtube.YouTubeUnplayable.clear(videoId)
+                is com.nuvio.app.features.trailer.TrailerResolution.Unavailable ->
+                    com.nuvio.app.features.youtube.YouTubeUnplayable.note(videoId, resolution.reason, resolution.youTubeReason)
+            }
+            resolution.sourceOrNull()
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {

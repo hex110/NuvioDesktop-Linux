@@ -1,6 +1,8 @@
 package com.nuvio.app.features.trailer
 
+import com.nuvio.app.features.music.MusicRateLimit
 import kotlinx.coroutines.runBlocking
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -13,6 +15,10 @@ import kotlin.test.assertTrue
  * the backoff that stops the hero rotation re-requesting a throttled page.
  */
 class InAppYouTubeExtractorSessionTest {
+    // MusicRateLimit's pause is process-wide: a refusal noted by an earlier test would skip these requests.
+    @BeforeTest
+    fun clearYouTubePause() = MusicRateLimit.clearForTest()
+
     private class FakeYouTube(var watchStatus: Int, var watchBody: String = "") {
         var nowMs = 1_000_000L
         var playerDown = false

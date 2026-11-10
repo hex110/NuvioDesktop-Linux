@@ -1,9 +1,19 @@
 package com.nuvio.app.features.trailer
 
+import com.nuvio.app.features.preroll.StreamLoudnessBook
+import com.nuvio.app.features.preroll.streamUrls
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.library.LibraryClock
+import com.nuvio.app.features.music.MusicRateLimit
+import com.nuvio.app.features.music.mayAskYouTube
+import com.nuvio.app.features.music.playerClientsToTry
+import com.nuvio.app.features.music.youTubeCaller
+import com.nuvio.app.features.music.youTubeCallerLabel
 import com.nuvio.app.features.youtubemusic.YouTubeMusicAuth
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -79,7 +89,20 @@ internal data class StreamCandidate(
      * `audioTrack` (a single-language video, where every audio format is the original).
      */
     val isOriginalAudio: Boolean? = null,
+    /** Audio only: YouTube's `loudnessDb` for this format (how far above its reference it is), when it sent one. */
+    val loudnessDb: Double? = null,
+    /** Audio only: the language track this format belongs to (`audioTrack.id`, "en.4"); null on a one-language video. */
+    val audioTrackId: String? = null,
+    /** Audio only: that track's name as YouTube shows it ("English (United States) original"). */
+    val audioTrackName: String? = null,
+    /** Video only: an HDR encode (PQ or HLG; VP9 profile 2 or AV1), listed beside the SDR one of the same height. */
+    val isHdr: Boolean = false,
 )
+
+/** Whether a streaming-data format is HDR: its `colorInfo` transfer is PQ or HLG, or YouTube labels it so ("2160p60 HDR"). */
+internal fun isHdrYouTubeFormat(transferCharacteristics: String?, qualityLabel: String?): Boolean =
+    transferCharacteristics?.let { "SMPTEST2084" in it || "ARIB_STD_B67" in it } == true ||
+        qualityLabel?.contains("HDR", ignoreCase = true) == true
 
 private data class ManifestBestVariant(
     val url: String,
@@ -104,6 +127,8 @@ internal data class TrailerRequestResponse(
     val statusText: String,
     val url: String,
     val body: String,
+    /** fork:youtube-cookie-upkeep — the response's `Set-Cookie` headers, for the signed-in YouTube session. */
+    val setCookies: List<String> = emptyList(),
 )
 
 private val JSON = Json { ignoreUnknownKeys = true }
@@ -139,15 +164,15 @@ private val CLIENTS = listOf(
     YouTubeClient(
         key = "android",
         id = "3",
-        version = "20.10.35",
-        userAgent = "com.google.android.youtube/20.10.35 (Linux; U; Android 14; en_US) gzip",
+        version = "21.26.364",
+        userAgent = "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
         context = jsonObjectOf(
             "clientName" to "ANDROID",
-            "clientVersion" to "20.10.35",
+            "clientVersion" to "21.26.364",
             "osName" to "Android",
-            "osVersion" to "14",
+            "osVersion" to "11",
             "platform" to "MOBILE",
-            "androidSdkVersion" to 34,
+            "androidSdkVersion" to 30,
             "hl" to "en",
             "gl" to "US",
         ),
@@ -156,14 +181,14 @@ private val CLIENTS = listOf(
     YouTubeClient(
         key = "ios",
         id = "5",
-        version = "20.10.1",
-        userAgent = "com.google.ios.youtube/20.10.1 (iPhone16,2; U; CPU iOS 17_4 like Mac OS X)",
+        version = "21.26.4",
+        userAgent = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
         context = jsonObjectOf(
             "clientName" to "IOS",
-            "clientVersion" to "20.10.1",
+            "clientVersion" to "21.26.4",
             "deviceModel" to "iPhone16,2",
             "osName" to "iPhone",
-            "osVersion" to "17.4.0.21E219",
+            "osVersion" to "18.3.2.22D82",
             "platform" to "MOBILE",
             "hl" to "en",
             "gl" to "US",
@@ -179,11 +204,12 @@ private val ACCOUNT_CLIENTS = listOf(
     YouTubeClient(
         key = "tv",
         id = "7",
-        version = "7.20250923.13.00",
-        userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+        version = "7.20260707.07.00",
+        userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), " +
+            "Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)",
         context = jsonObjectOf(
             "clientName" to "TVHTML5",
-            "clientVersion" to "7.20250923.13.00",
+            "clientVersion" to "7.20260707.07.00",
             "hl" to "en",
             "gl" to "US",
         ),
@@ -203,6 +229,28 @@ private val ACCOUNT_CLIENTS = listOf(
             "gl" to "US",
         ),
         priority = 1,
+    ),
+    // fork:yt-clients — yt-dlp's first-choice client (its defaults are tv_samsung, visionos, web) and one it treats
+    // as needing no PO token: a Samsung Tizen smart-TV profile of TVHTML5. Only here, in the signed-in retry, and
+    // last. Every client in a list costs one player request per resolve, so it is deliberately NOT in [CLIENTS]
+    // until it has been shown to serve media URLs that last; see the po-token-minter / yt-dlp notes.
+    YouTubeClient(
+        key = "tv_samsung",
+        id = "7",
+        version = "5.20260707",
+        userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) " +
+            "Version/2.4.0 TV Safari/538.1",
+        context = jsonObjectOf(
+            "clientName" to "TVHTML5",
+            "clientVersion" to "5.20260707",
+            "deviceMake" to "Samsung",
+            "deviceModel" to "UKS9800",
+            "osName" to "Tizen",
+            "osVersion" to "2.4.0",
+            "hl" to "en",
+            "gl" to "US",
+        ),
+        priority = 2,
     ),
 )
 
@@ -267,6 +315,12 @@ class InAppYouTubeExtractor internal constructor(
 
     private suspend fun extract(youtubeUrl: String, singleUrl: Boolean): TrailerResolution = withContext(Dispatchers.Default) {
         if (youtubeUrl.isBlank()) return@withContext TrailerResolution.Unavailable(TrailerUnavailableReason.UNKNOWN)
+        // fork:youtube-pause - while YouTube is refusing this address, only a lookup someone waits on goes out.
+        val caller = youTubeCaller()
+        if (!mayAskYouTube(paused = MusicRateLimit.isBlocked(), urgent = caller?.urgent == true)) {
+            log.d { "[${caller?.label ?: "other"}] skipped $youtubeUrl: paused for ${MusicRateLimit.secondsLeft()}s after a refusal" }
+            return@withContext TrailerResolution.Unavailable(TrailerUnavailableReason.UNKNOWN)
+        }
 
         val hadCachedConfig = configMutex.withLock { cachedConfig != null }
         val first = attemptExtraction(youtubeUrl, forceRefreshConfig = false, singleUrl = singleUrl)
@@ -277,7 +331,7 @@ class InAppYouTubeExtractor internal constructor(
         // already fetched a config, and when YouTube gave a definitive reason a new session
         // cannot change, so the common failure paths still cost a single pass.
         val anonymous =
-            if (first is TrailerResolution.Available || !hadCachedConfig || !first.warrantsFreshConfig()) {
+            if (first is TrailerResolution.Available || !hadCachedConfig || !first.warrantsFreshConfig() || MusicRateLimit.isBlocked()) {
                 first
             } else {
                 log.i { "Retrying extraction with a fresh watch config" }
@@ -289,9 +343,16 @@ class InAppYouTubeExtractor internal constructor(
         // default so the account's cookies only ever leave the machine for videos that need them.
         val needsAccount = anonymous is TrailerResolution.Unavailable &&
             anonymous.reason == TrailerUnavailableReason.AGE_RESTRICTED
-        if (needsAccount && accountHeaders(YOUTUBE_ORIGIN).isNotEmpty()) {
+        if (needsAccount && !MusicRateLimit.isBlocked() && accountHeaders(YOUTUBE_ORIGIN).isNotEmpty()) {
             log.i { "Retrying login-gated video as the signed-in account" }
-            return@withContext attemptExtraction(youtubeUrl, forceRefreshConfig = false, singleUrl = singleUrl, useAccount = true)
+            val signedIn = attemptExtraction(youtubeUrl, forceRefreshConfig = false, singleUrl = singleUrl, useAccount = true)
+            // fork:youtube-unplayable - the TV clients answer an age-gated video with "The page needs to be
+            // reloaded" (UNKNOWN); the anonymous verdict is the one that says why.
+            return@withContext if (signedIn is TrailerResolution.Unavailable && signedIn.reason == TrailerUnavailableReason.UNKNOWN) {
+                anonymous
+            } else {
+                signedIn
+            }
         }
         anonymous
     }
@@ -317,7 +378,7 @@ class InAppYouTubeExtractor internal constructor(
                 extractPlaybackSourceInternal(youtubeUrl, forceRefreshConfig, singleUrl, useAccount)
             }
         }.onFailure {
-            log.w { "Trailer extractor failed for $youtubeUrl: ${it.message}" }
+            log.w { "[${youTubeCallerLabel()}] extractor failed for $youtubeUrl: ${it.message}" }
         }.getOrNull() ?: TrailerResolution.Unavailable(TrailerUnavailableReason.UNKNOWN)
 
     private fun TrailerResolution.warrantsFreshConfig(): Boolean =
@@ -434,16 +495,35 @@ class InAppYouTubeExtractor internal constructor(
         // YouTube's own explanation (region block, age gate, removed video, ...), read from
         // whichever client responded last.
         var lastPlayabilityStatus: JsonObject? = null
+        // fork:loudness - the video's overall loudness from the player config, for a stream with no per-format figure.
+        var playerLoudnessDb: Double? = null
 
-        for (client in if (useAccount) ACCOUNT_CLIENTS else CLIENTS) {
+        val callerLabel = youTubeCallerLabel()
+        val clients = if (useAccount) ACCOUNT_CLIENTS else CLIENTS
+        // fork:youtube-pause - while YouTube is refusing this address the other clients would only lengthen the block.
+        val clientsToAsk = clients.take(playerClientsToTry(MusicRateLimit.isBlocked(), clients.size))
+        if (clientsToAsk.size < clients.size) {
+            log.i { "[$callerLabel] YouTube is refusing requests; asking only player client ${clientsToAsk.firstOrNull()?.key} for $videoId" }
+        }
+        // All clients at once, read in their order: asked one after another they added ~0.3 s to every start.
+        val playerResponses = coroutineScope {
+            clientsToAsk.map { client ->
+                async {
+                    client to runCatching {
+                        fetchPlayerResponse(
+                            apiKey = apiKey,
+                            videoId = videoId,
+                            client = client,
+                            visitorData = watchConfig.visitorData,
+                            useAccount = useAccount,
+                        )
+                    }
+                }
+            }.awaitAll()
+        }
+        for ((client, answer) in playerResponses) {
             runCatching {
-                val playerResponse = fetchPlayerResponse(
-                    apiKey = apiKey,
-                    videoId = videoId,
-                    client = client,
-                    visitorData = watchConfig.visitorData,
-                    useAccount = useAccount,
-                )
+                val playerResponse = answer.getOrThrow()
 
                 val streamingData = playerResponse.objectValue("streamingData")
                 if (streamingData == null) {
@@ -457,6 +537,11 @@ class InAppYouTubeExtractor internal constructor(
                     lastPlayabilityStatus = playerResponse.objectValue("playabilityStatus")
                         ?: lastPlayabilityStatus
                     return@runCatching
+                }
+                if (playerLoudnessDb == null) {
+                    playerLoudnessDb = playerResponse.objectValue("playerConfig")
+                        ?.objectValue("audioConfig")
+                        ?.numberValue("loudnessDb")
                 }
                 val hlsManifestUrl = streamingData.stringValue("hlsManifestUrl")
                 if (!hlsManifestUrl.isNullOrBlank()) {
@@ -527,6 +612,10 @@ class InAppYouTubeExtractor internal constructor(
                             bitrate = bitrate,
                             ext = if (mimeType.contains("webm")) "webm" else "mp4",
                             width = (format.numberValue("width") ?: 0.0).toInt(),
+                            isHdr = isHdrYouTubeFormat(
+                                (format["colorInfo"] as? JsonObject)?.stringValue("transferCharacteristics"),
+                                format.stringValue("qualityLabel"),
+                            ),
                         )
                     } else if (hasAudio) {
                         val bitrate = format.numberValue("bitrate")
@@ -545,25 +634,45 @@ class InAppYouTubeExtractor internal constructor(
                             bitrate = bitrate,
                             ext = if (mimeType.contains("webm")) "webm" else "m4a",
                             isOriginalAudio = format.isOriginalAudioTrack(url),
+                            loudnessDb = format.numberValue("loudnessDb"),
+                            audioTrackId = format.objectValue("audioTrack")?.stringValue("id"),
+                            audioTrackName = format.objectValue("audioTrack")?.stringValue("displayName"),
                         )
                     }
                 }
             }.onFailure { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
-                log.i { "Player client ${client.key} failed for $videoId (account=$useAccount): ${error.message}" }
+                log.i { "[$callerLabel] player client ${client.key} failed for $videoId (account=$useAccount): ${error.message}" }
             }
         }
 
         if (manifestUrls.isEmpty() && progressive.isEmpty() && adaptiveVideo.isEmpty() && adaptiveAudio.isEmpty()) {
             val reason = classifyUnavailability(lastPlayabilityStatus)
-            log.i { "No streams for $videoId: playabilityStatus=$lastPlayabilityStatus reason=$reason" }
-            return TrailerResolution.Unavailable(reason)
+            log.i { "[$callerLabel] no streams for $videoId: playabilityStatus=$lastPlayabilityStatus reason=$reason" }
+            return TrailerResolution.Unavailable(reason, youTubeReason = lastPlayabilityStatus?.stringValue("reason"))
         }
 
         var bestManifest: ManifestCandidate? = null
-        for ((clientKey, priority, manifestUrl) in manifestUrls) {
+        // fork:youtube-quick-start - a caller that plays the adaptive pair keeps the manifest only as a fallback URL, so its
+        // ladder is not fetched (one more round trip before playback); the quality figure then comes from the adaptive video.
+        val skipLadder = com.nuvio.app.features.music.youTubeCaller()?.skipManifestLadder == true &&
+            !singleUrl && adaptiveVideo.isNotEmpty() && adaptiveAudio.isNotEmpty()
+        if (skipLadder) {
+            manifestUrls.minByOrNull { it.second }?.let { (clientKey, priority, manifestUrl) ->
+                bestManifest = ManifestCandidate(clientKey, priority, manifestUrl, selectedVariantUrl = manifestUrl, height = 0, bandwidth = 0L)
+            }
+        }
+        val ladders = if (skipLadder) {
+            emptyList()
+        } else {
+            coroutineScope {
+                manifestUrls.map { (_, _, manifestUrl) -> async { runCatching { parseHlsManifest(manifestUrl) }.getOrNull() } }.awaitAll()
+            }
+        }
+        for ((index, variant) in ladders.withIndex()) {
+            val (clientKey, priority, manifestUrl) = manifestUrls[index]
             runCatching {
-                val variant = parseHlsManifest(manifestUrl) ?: return@runCatching
+                variant ?: return@runCatching
                 val candidate = ManifestCandidate(
                     client = clientKey,
                     priority = priority,
@@ -589,14 +698,21 @@ class InAppYouTubeExtractor internal constructor(
             // audio as a rendition only the master links.
             val single = bestManifest?.manifestUrl?.takeIf { it.isNotBlank() } ?: bestProgressive?.url
             log.i { "Selected single-url stream manifest=${bestManifest != null} progressive=${bestProgressive?.height ?: 0}p" }
-            return single?.let { TrailerResolution.Available(TrailerPlaybackSource(videoUrl = it)) }
-                ?: TrailerResolution.Unavailable(TrailerUnavailableReason.UNKNOWN)
+            return single?.let {
+                val singleSource = TrailerPlaybackSource(videoUrl = it)
+                StreamLoudnessBook.record(singleSource.streamUrls(), playerLoudnessDb)
+                TrailerResolution.Available(singleSource)
+            } ?: TrailerResolution.Unavailable(TrailerUnavailableReason.UNKNOWN)
         }
+        // Only for whoever asked for it (the YouTube tab's videos): trailers and music keep choosing as before.
+        val preferHdr = com.nuvio.app.features.music.youTubeCaller()?.preferHdr == true
         val bestVideo = pickBestVideoForClient(
             items = adaptiveVideo,
             clientKey = PREFERRED_SEPARATE_CLIENT,
             preferredHeights = TrailerExtractionPlatform.preferredSeparateVideoHeights,
             preferClient = TrailerExtractionPlatform.preferSeparateVideoClient,
+            preferHdr = preferHdr,
+            maxShortSide = com.nuvio.app.features.music.youTubeCaller()?.maxShortSide,
         )
         // Multi-language uploads (studio trailers, and anything YouTube has auto-dubbed) carry one
         // audio format per language, and the highest-bitrate one was as likely to be a dub as the
@@ -604,12 +720,32 @@ class InAppYouTubeExtractor internal constructor(
         // competes when YouTube says which one that is.
         val originalAudio = adaptiveAudio.filter { it.isOriginalAudio == true }
         val bestAudio = pickBestForClient(originalAudio.ifEmpty { adaptiveAudio }, PREFERRED_SEPARATE_CLIENT)
+        // fork:youtube-languages - the other language tracks (dubs), for a caller that asked for them: the
+        // best of each from the same client as the original, so they carry the same session.
+        val otherAudioTracks = if (com.nuvio.app.features.music.youTubeCaller()?.allAudioTracks == true && bestAudio != null) {
+            adaptiveAudio
+                .filter { it.client == bestAudio.client && it.audioTrackId != null && it.audioTrackId != bestAudio.audioTrackId }
+                .groupBy { it.audioTrackId }
+                .mapNotNull { (trackId, formats) ->
+                    val best = formats.maxByOrNull { it.score } ?: return@mapNotNull null
+                    TrailerAudioTrack(
+                        url = best.url,
+                        language = trackId.orEmpty().substringBefore('.').substringBefore('-').lowercase(),
+                        title = best.audioTrackName ?: trackId.orEmpty(),
+                    )
+                }
+                .sortedBy { it.title }
+        } else {
+            emptyList()
+        }
 
         log.i {
-            "Selected trailer streams adaptive=${bestVideo?.height ?: 0}p/${bestVideo?.fps ?: 0}fps " +
+            "Selected trailer streams adaptive=${bestVideo?.height ?: 0}p/${bestVideo?.fps ?: 0}fps" +
+                (if (preferHdr) " hdr=${bestVideo?.isHdr == true} (offered=${adaptiveVideo.any { it.isHdr }})" else "") + " " +
                 "progressive=${bestProgressive?.height ?: 0}p manifest=${bestManifest?.height ?: 0}p " +
                 "separateAudio=${bestAudio != null} videoClient=${bestVideo?.client} audioClient=${bestAudio?.client} " +
-                "manifestClient=${bestManifest?.client}"
+                "manifestClient=${bestManifest?.client}" +
+                (if (otherAudioTracks.isNotEmpty()) " otherLanguages=${otherAudioTracks.size}" else "")
         }
 
         val source = TrailerExtractionPlatform.buildPlaybackSource(
@@ -631,7 +767,18 @@ class InAppYouTubeExtractor internal constructor(
         val sharpest = dimensions.maxOfOrNull { (w, h) -> if (w > 0) minOf(w, h) else h } ?: 0
         val portrait = dimensions.any { (w, h) -> w in 1 until h }
         val reliable = bestVideo?.client == PREFERRED_SEPARATE_CLIENT || bestManifest?.client == PREFERRED_SEPARATE_CLIENT
-        return source?.let { TrailerResolution.Available(it.copy(heightPx = sharpest, reliable = reliable, portrait = portrait)) }
+        return source?.let {
+            val finished = it.copy(
+                heightPx = sharpest,
+                reliable = reliable,
+                portrait = portrait,
+                // Only beside a separate original track: a manifest or progressive stream has its own audio.
+                extraAudioTracks = if (it.audioUrl != null && it.audioUrl == bestAudio?.url) otherAudioTracks else emptyList(),
+            )
+            // fork:loudness - what YouTube says the audio's loudness is, kept for the player to plan its gain from.
+            StreamLoudnessBook.record(finished.streamUrls(), bestAudio?.loudnessDb ?: playerLoudnessDb)
+            TrailerResolution.Available(finished)
+        }
             ?: TrailerResolution.Unavailable(TrailerUnavailableReason.UNKNOWN)
     }
 
@@ -712,6 +859,7 @@ class InAppYouTubeExtractor internal constructor(
         }
 
         if (!response.ok) {
+            MusicRateLimit.noteRefusal(response.status, response.body) // fork:youtube-pause
             val preview = response.body.take(200)
             throw IllegalStateException("player API ${client.key} failed (${response.status}): $preview")
         }
@@ -914,17 +1062,31 @@ class InAppYouTubeExtractor internal constructor(
         clientKey: String,
         preferredHeights: List<Int>,
         preferClient: Boolean,
+        preferHdr: Boolean = false,
+        maxShortSide: Int? = null,
     ): StreamCandidate? {
         val availableHeights = items.map { it.height }.filter { it > 0 }.distinct()
-        val targetHeight = preferredHeights.firstOrNull { it in availableHeights }
+        // The sharpest encode up to [maxShortSide], measured on the short side so a 3840x1600 scope upload
+        // or a vertical 2160x3840 one counts as 4K (the height list below only knows 16:9 heights). An
+        // upload with nothing that small plays its smallest.
+        val cappedHeight = maxShortSide?.let { cap ->
+            items.filter { minOf(it.width.takeIf { w -> w > 0 } ?: it.height, it.height) in 1..cap }.maxOfOrNull { it.height }
+                ?: availableHeights.minOrNull()
+        }
+        val targetHeight = cappedHeight
+            ?: preferredHeights.firstOrNull { it in availableHeights }
             ?: availableHeights.filter { it < (preferredHeights.lastOrNull() ?: 1080) }.maxOrNull()
             ?: availableHeights.maxOrNull()
             ?: return null
         val resolutionPool = items.filter { it.height == targetHeight }
+        // An HDR upload lists its HDR encode beside an SDR one at each height. Asked for HDR, only
+        // the HDR one competes, and before the frame-rate rule below: HDR uploads are mostly 60 fps,
+        // so that rule alone handed every one of them the 30 fps SDR encode (Nov 2).
+        val dynamicRangePool = if (preferHdr) resolutionPool.filter { it.isHdr }.ifEmpty { resolutionPool } else resolutionPool
         // At accelerated playback, 60 fps content makes the decoder/render path process
         // 120 frames per wall-clock second. Prefer the best <=30 fps encode at the same
         // resolution; retain 60 fps only when it is the sole option.
-        val frameRatePool = resolutionPool.filter { it.fps in 1..30 }.ifEmpty { resolutionPool }
+        val frameRatePool = dynamicRangePool.filter { it.fps in 1..30 }.ifEmpty { dynamicRangePool }
         val unthrottled = frameRatePool.filterNot { it.hasN }
         val networkPool = unthrottled.ifEmpty { frameRatePool }
         val clientPool = if (preferClient) {

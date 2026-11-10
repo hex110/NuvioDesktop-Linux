@@ -11,6 +11,9 @@ internal class NativePlayerHost : Canvas() {
     var onDisplayableChanged: ((Boolean) -> Unit)? = null
     var onFirstPaint: (() -> Unit)? = null
     var onFirstFullSizePaint: (() -> Unit)? = null
+
+    /** Every resize of the host: the video and the HUD inside it are fitted to the new size at once. */
+    var onResized: (() -> Unit)? = null
     private var firstPaintNotified = false
     private var firstFullSizePaintNotified = false
 
@@ -43,6 +46,7 @@ internal class NativePlayerHost : Canvas() {
         addComponentListener(object : ComponentAdapter() {
             override fun componentResized(e: ComponentEvent) {
                 if (!firstFullSizePaintNotified && width > 1 && height > 1) repaint()
+                onResized?.invoke()
             }
         })
     }
@@ -63,7 +67,8 @@ internal class NativePlayerHost : Canvas() {
     }
 
     override fun paint(graphics: Graphics) {
-        graphics.color = Color.BLACK
+        // The host's own colour: black, or mpv's black (about 8, 8, 8) behind the Now Playing picture's rounded corners.
+        graphics.color = background ?: Color.BLACK
         graphics.fillRect(0, 0, width, height)
         if (!firstPaintNotified) {
             firstPaintNotified = true

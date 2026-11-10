@@ -2,6 +2,7 @@ package com.nuvio.app.features.tracking
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -17,6 +18,7 @@ import com.nuvio.app.features.ratings.movieRedditSearchTerms
 import com.nuvio.app.features.ratings.redditSearchUrlFor
 import com.nuvio.app.features.ratings.seasonFinaleRedditSearchTerms
 import com.nuvio.app.features.ratings.seriesFinaleRedditSearchTerms
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_done
@@ -35,7 +37,7 @@ import org.jetbrains.compose.resources.stringResource
  * The rating provider this prompt would write to, or null if there is not one.
  *
  * Resolved at display time rather than when the prompt was queued: the user may have
- * disconnected the service or switched Library source in between.
+ * disconnected the service, switched Library source or changed where ratings go in between.
  */
 @Composable
 private fun resolveRatingPromptProvider(): TrackingProviderId? {
@@ -45,7 +47,17 @@ private fun resolveRatingPromptProvider(): TrackingProviderId? {
         LibrarySourceRepository.ensureLoaded()
         LibrarySourceRepository.uiState
     }.collectAsStateWithLifecycle()
-    return ratingProviderWithFallback(librarySource).takeIf { it in connectedProviderIds }
+    val ratingSource by remember {
+        TrackingRatingSourceRepository.ensureLoaded()
+        TrackingRatingSourceRepository.uiState
+    }.collectAsStateWithLifecycle()
+    // Same choice as selectedTrackingRatingProvider(), read from the flows so the prompt recomposes.
+    val providerId = if (ratingSource == TrackingRatingSource.LIBRARY) {
+        ratingProviderWithFallback(librarySource)
+    } else {
+        trackingRatingProviderFor(ratingSource, librarySource)
+    }
+    return providerId?.takeIf { it in connectedProviderIds }
 }
 
 /**
@@ -93,6 +105,7 @@ fun RatingPromptHost(isSuppressed: Boolean) {
     val scope = rememberCoroutineScope()
     var isPending by remember(request) { mutableStateOf(false) }
     var errorMessage by remember(request) { mutableStateOf<String?>(null) }
+    var savedRating by remember(request) { mutableStateOf<Int?>(null) }
 
     val pending = request ?: return
     if (isSuppressed) return
@@ -109,6 +122,17 @@ fun RatingPromptHost(isSuppressed: Boolean) {
         },
         providerName,
     )
+
+    // A title rated before (on another device, or rewatched) opens with that score shown.
+    LaunchedEffect(pending, providerId) {
+        savedRating = try {
+            writer.currentRating(ProfileRepository.activeProfileId, pending.media)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     // Tells the screen underneath, so it can park a playing trailer (see RatingPromptRepository.isShowing).
     DisposableEffect(Unit) {
@@ -128,6 +152,7 @@ fun RatingPromptHost(isSuppressed: Boolean) {
         onFindDiscussion = {
             runCatching { uriHandler.openUri(redditSearchUrlForRequest(pending)) }
         },
+        initialScore = savedRating,
         onRate = { score ->
             scope.launch {
                 isPending = true

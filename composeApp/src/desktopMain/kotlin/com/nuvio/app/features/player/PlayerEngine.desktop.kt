@@ -223,7 +223,17 @@ private fun NativePlayerSurface(
     }
     val surfaceScope = rememberCoroutineScope()
     LaunchedEffect(playbackAttemptId, sourceUrl) {
-        DesktopPlayerLaunchShield.showForActiveWindow()
+        // fork:pip-browse - the next video opening in the corner box: the app stays in sight too.
+        if (com.nuvio.app.features.youtube.YouTubeWatchLayout.pageShown ||
+            com.nuvio.app.features.player.PlayerBrowsePip.active.value
+        ) {
+            // fork:youtube-watch-page - the video sits in a box on the page (or the mini player's corner):
+            // the page stays in sight and only the box is dark, the surface being black until a frame
+            // comes. A hand-over's shield goes once the page has had a frame to draw.
+            DesktopPlayerLaunchShield.hideAfter()
+        } else {
+            DesktopPlayerLaunchShield.showForActiveWindow()
+        }
     }
     val playbackHeaders = remember(sourceHeaders) { sanitizePlaybackHeaders(sourceHeaders) }
     // What mpv will send, so a TorBox node probe looks like the player it is standing in for.
@@ -234,7 +244,7 @@ private fun NativePlayerSurface(
     val playerSettings by PlayerSettingsRepository.uiState.collectAsState()
     val initialAnimeSvpRequested = playerSettings.desktopAnimeSvpEnabled &&
         playerSettings.desktopMpvConfigMode != DesktopMpvConfigMode.Full &&
-        isAnimeContent &&
+        (isAnimeContent || playerSettings.desktopSvpAllContentEnabled) &&
         initialPlaybackSpeed < 1.5f
     // Keep one state holder for the controller callback's lifetime. Replacing it on a source
     // change would leave the callback writing to the previous file's state object.
@@ -279,7 +289,11 @@ private fun NativePlayerSurface(
             hostFirstFullSizePaintComplete.value = true
             DesktopPlayerLaunchShield.hideAfter()
         }
+        host.onResized = { controller.layoutToHost() }
+        DesktopPlayerLaunchShield.activeVideoHost = host
         onDispose {
+            if (DesktopPlayerLaunchShield.activeVideoHost === host) DesktopPlayerLaunchShield.activeVideoHost = null
+            host.onResized = null
             host.onDisplayableChanged = null
             host.onFirstPaint = null
             host.onFirstFullSizePaint = null
@@ -383,6 +397,86 @@ private fun NativePlayerSurface(
         )
     }
 
+    // fork:voice-control - spoken play / pause / next while this player is up, through the same
+    // paths as its buttons, so the screen's own state (watch party, next-episode rules) applies.
+    DisposableEffect(controller) {
+        val target = object : com.nuvio.app.features.voice.VoicePlaybackTarget {
+            override fun control(command: com.nuvio.app.features.voice.VoicePlaybackCommand): String? {
+                val wouldPlay = controller.toggleWouldPlay() ?: return "The player is not ready"
+                when (command) {
+                    com.nuvio.app.features.voice.VoicePlaybackCommand.Play ->
+                        if (wouldPlay) latestOnPlayerControlsAction.value(PlayerControlsAction.TogglePlayback)
+                    com.nuvio.app.features.voice.VoicePlaybackCommand.Pause ->
+                        if (!wouldPlay) latestOnPlayerControlsAction.value(PlayerControlsAction.TogglePlayback)
+                    com.nuvio.app.features.voice.VoicePlaybackCommand.Next ->
+                        latestOnPlayerControlsEvent.value("nextEpisode", 0.0)
+                    // Through the screen, so a watch party seeks together and the HUD shows the jump.
+                    is com.nuvio.app.features.voice.VoicePlaybackCommand.Seek ->
+                        latestOnPlayerControlsEvent.value("voiceSeekBy", command.deltaMs.toDouble())
+                    is com.nuvio.app.features.voice.VoicePlaybackCommand.Speed ->
+                        latestOnPlayerControlsEvent.value("setPlaybackSpeed", command.rate.toDouble())
+                    // The rest go the way the HUD's own buttons and keys send them.
+                    com.nuvio.app.features.voice.VoicePlaybackCommand.SkipSegment ->
+                        latestOnPlayerControlsEvent.value("voiceSkipSegment", 0.0)
+                    com.nuvio.app.features.voice.VoicePlaybackCommand.Previous ->
+                        latestOnPlayerControlsEvent.value("previousEpisode", 0.0)
+                    is com.nuvio.app.features.voice.VoicePlaybackCommand.SeekTo ->
+                        latestOnPlayerControlsEvent.value("voiceSeekTo", command.positionMs.toDouble())
+                    // The HUD only learns of volume it didn't set itself through the pill, so show it.
+                    is com.nuvio.app.features.voice.VoicePlaybackCommand.VolumeChange -> {
+                        latestOnPlayerControlsEvent.value("volumeDelta", command.percent / 100.0)
+                        controller.showVolumePillFromNative()
+                    }
+                    is com.nuvio.app.features.voice.VoicePlaybackCommand.VolumeSet -> {
+                        latestOnPlayerControlsEvent.value("volumeSet", command.percent.toDouble())
+                        controller.showVolumePillFromNative()
+                    }
+                    // The mute key's own path (it shows the volume pill); only when it would change anything.
+                    is com.nuvio.app.features.voice.VoicePlaybackCommand.Mute ->
+                        if (controller.getVolume()?.isMuted != command.muted) controller.dispatchKeyboardShortcut("keyboardToggleMute")
+                    com.nuvio.app.features.voice.VoicePlaybackCommand.NextSubtitles ->
+                        latestOnPlayerControlsEvent.value("keyboardNextSubtitle", 0.0)
+                    com.nuvio.app.features.voice.VoicePlaybackCommand.NextAudio ->
+                        latestOnPlayerControlsEvent.value("keyboardNextAudio", 0.0)
+                }
+                return null
+            }
+
+            override fun goBack() {
+                latestOnPlayerControlsAction.value(PlayerControlsAction.Back)
+            }
+
+            override fun close() {
+                latestOnPlayerControlsEvent.value("voiceClosePlayer", 0.0)
+            }
+        }
+        com.nuvio.app.features.voice.VoicePlayback.player = target
+        onDispose {
+            if (com.nuvio.app.features.voice.VoicePlayback.player === target) {
+                com.nuvio.app.features.voice.VoicePlayback.player = null
+            }
+        }
+    }
+
+    // fork:voice-control - the app's listening pill is drawn under the video, so the HUD's own pill
+    // stands in for it here.
+    LaunchedEffect(controller) {
+        var shown = false
+        com.nuvio.app.features.voice.VoiceControlRepository.session
+            .map(::voicePillText)
+            .distinctUntilChanged()
+            .collect { pill ->
+                if (pill == null) {
+                    // Cancelled mid-command: take the long-lived "Listening" pill down.
+                    if (shown) controller.showPresetPill("Voice", "Cancelled", 600)
+                    shown = false
+                    return@collect
+                }
+                controller.showPresetPill(pill.first, pill.second, pill.third)
+                shown = pill.third > VOICE_PILL_RESULT_MS
+            }
+    }
+
     DisposableEffect(controller) {
         PlayerShortcutsRepository.ensureLoaded()
         // Tells the gamepad poller which of a button's two meanings applies. Scoped to this
@@ -393,11 +487,15 @@ private fun NativePlayerSurface(
         DesktopScreensaver.playerActive = true
         val dispatcher = KeyEventDispatcher { event ->
             if (event.id != KeyEvent.KEY_PRESSED) return@KeyEventDispatcher false
+            // fork:pip-browse - the video in its corner box over the app: the keys drive the app.
+            if (com.nuvio.app.features.player.PlayerBrowsePip.active.value) return@KeyEventDispatcher false
             if (event.isMetaDown || event.isControlDown || event.isAltDown || event.isShiftDown) {
                 return@KeyEventDispatcher false
             }
             val focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
             if (focusOwner is JTextComponent) return@KeyEventDispatcher false
+            // A Compose text field (the YouTube watch page's comment box) is being typed in: its keys are its own.
+            if (com.nuvio.app.core.ui.TextInputFocusTracker.active.value) return@KeyEventDispatcher false
             // Post-show cards are up: a pad's D-pad, A and B (replayed here as arrows, the play/pause key
             // and Escape) and the number keys drive the cards. Anything else, including the skip key,
             // carries on below.
@@ -449,6 +547,13 @@ private fun NativePlayerSurface(
             }
             // Escape reaching AWT (Compose focused, or a pad's B replayed as Escape) would otherwise
             // fall through to back navigation and leave the player.
+            // A YouTube video filling the screen from its watch page: Escape goes back to the page.
+            if (event.keyCode == AppShortcutsRepository.keyCode(AppShortcutAction.DismissOverlay) &&
+                com.nuvio.app.features.youtube.handleYouTubeEscape(javax.swing.SwingUtilities.getWindowAncestor(host))
+            ) {
+                event.consume()
+                return@KeyEventDispatcher true
+            }
             if (event.keyCode == AppShortcutsRepository.keyCode(AppShortcutAction.DismissOverlay) &&
                 controller.escapeShouldGoWindowed()
             ) {
@@ -479,6 +584,24 @@ private fun NativePlayerSurface(
                 PlayerShortcutsRepository.actionForKeyCode(event.keyCode) == null
             ) {
                 controller.dispatchIptvDigit(digit)
+                event.consume()
+                return@KeyEventDispatcher true
+            }
+            // fork:voice-control - the voice key works over the player too (the HUD has the keyboard, so
+            // the window's own handler never sees it), and while listening Escape / a pad's B cancels
+            // the command instead of closing the film.
+            val voice = com.nuvio.app.features.voice.VoiceControlRepository
+            if (event.keyCode == AppShortcutsRepository.keyCode(AppShortcutAction.VoiceCommand) &&
+                PlayerShortcutsRepository.actionForKeyCode(event.keyCode) == null
+            ) {
+                voice.toggleListening()
+                event.consume()
+                return@KeyEventDispatcher true
+            }
+            if (event.keyCode == AppShortcutsRepository.keyCode(AppShortcutAction.DismissOverlay) &&
+                voice.session.value !is com.nuvio.app.features.voice.VoiceSessionState.Idle
+            ) {
+                voice.cancelListening()
                 event.consume()
                 return@KeyEventDispatcher true
             }
@@ -530,7 +653,18 @@ private fun NativePlayerSurface(
             true
         }
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(dispatcher)
+        // fork:pip-browse - and the pad uses its app layout meanwhile.
+        val browsePipJob = surfaceScope.launch {
+            com.nuvio.app.features.player.PlayerBrowsePip.active.collect { cornerBox ->
+                GamepadContext.playerActive = !cornerBox
+                if (cornerBox) javax.swing.SwingUtilities.getWindowAncestor(host)?.let { window ->
+                    // The HUD (a WebView2 child) had the keyboard; the app around the box takes it back.
+                    javax.swing.SwingUtilities.invokeLater { window.toFront(); window.requestFocus() }
+                }
+            }
+        }
         onDispose {
+            browsePipJob.cancel()
             GamepadContext.playerActive = false
             DesktopScreensaver.playerActive = false
             GamepadContext.animeShaderActive = false
@@ -576,9 +710,13 @@ private fun NativePlayerSurface(
         // Follow the addon's redirect chain once here rather than letting FFmpeg re-walk it on
         // every seek (see PlaybackRedirectResolver). The source URL stays the stream's identity;
         // only what mpv opens changes.
+        // A next episode's link was usually resolved during the previous one (PlaybackSourceWarmup).
+        var warmedResolution = false
         var resolution = redirectResolutions[sourceUrl]
-            ?: PlaybackRedirectResolver.resolve(sourceUrl, playbackHeaders)
-                .also { redirectResolutions[sourceUrl] = it }
+            ?: (
+                PlaybackRedirectResolver.takeWarmed(sourceUrl, playbackHeaders)?.also { warmedResolution = true }
+                    ?: PlaybackRedirectResolver.resolve(sourceUrl, playbackHeaders)
+                ).also { redirectResolutions[sourceUrl] = it }
         // A TorBox node that rate-limited us earlier this session keeps refusing our IP for over
         // an hour, and addons hand back their cached link on that same node. Start on another
         // node instead of opening straight into the ban.
@@ -606,11 +744,14 @@ private fun NativePlayerSurface(
         // 429 report needs: which resolver handed out the link, and which host mpv is actually
         // hammering with range requests.
         BingeAdvanceLog.i {
-            "desktop attach firing attemptId=$playbackAttemptId" +
-                " sourceHost=${PlaybackRedirectResolver.hostOf(sourceUrl)}" +
-                " playbackHost=${PlaybackRedirectResolver.hostOf(resolution.playbackUrl)}" +
-                " redirect=${resolution.outcome.name.lowercase()}/${resolution.hops}" +
-                " sourceUrl=${com.nuvio.app.features.iptv.redactIptvCredentials(sourceUrl).takeLast(48)}"
+            com.nuvio.app.features.iptv.redactIptvCredentials(
+                "desktop attach firing attemptId=$playbackAttemptId" +
+                    " sourceHost=${PlaybackRedirectResolver.hostOf(sourceUrl)}" +
+                    " playbackHost=${PlaybackRedirectResolver.hostOf(resolution.playbackUrl)}" +
+                    " redirect=${resolution.outcome.name.lowercase()}/${resolution.hops}" +
+                    (if (warmedResolution) " warmed=yes" else "") +
+                    " sourceUrl=${com.nuvio.app.features.iptv.redactIptvCredentials(sourceUrl).takeLast(48)}",
+            )
         }
         fun attachWith(
             playbackUrl: String,
@@ -675,6 +816,9 @@ private fun NativePlayerSurface(
         var reconnectingForFailover = false
         // Node hops spent on 429s before the first frame (see tryHopAtOpen).
         var openHopsUsed = 0
+        // The one delayed reopen spent on a 429 at open from a host that had just answered the
+        // redirect probe (see tryRetryAtOpen).
+        var openRetryUsed = false
         val onSurfaceError = object : (String?) -> Unit {
             override fun invoke(message: String?) {
                 if (SeekRateLimitRecovery.isRateLimited(message)) {
@@ -691,6 +835,7 @@ private fun NativePlayerSurface(
                     ) || (reconnectingForFailover && inRecentIncident)
                     if (reconnect && tryStartReconnect(message.orEmpty())) return
                     if (tryHopAtOpen(message.orEmpty())) return
+                    if (tryRetryAtOpen(message.orEmpty())) return
                 }
                 if (TorBoxNodeHop.looksLikeNodeStall(message)) {
                     val stalledUrl = redirectResolutions[sourceUrl]?.playbackUrl ?: sourceUrl
@@ -830,6 +975,43 @@ private fun NativePlayerSurface(
                     )
                     attachWith(
                         playbackUrl = hopped,
+                        positionMs = initialPositionMs,
+                        progressFraction = initialProgressFraction ?: 0f,
+                        tracePlaybackStart = false,
+                        onError = handler,
+                    )
+                }
+                return true
+            }
+
+            /**
+             * A host that serves the file itself (the redirect probe got a 2xx moments ago) and
+             * then 429s mpv's open is throttling a burst, not refusing the link: the probe and the
+             * open land within a second or two, and a per-IP limit on a small worker counts both.
+             * Seen 2026-11-02 on an addon's `workers.dev` proxy. Waits the first reconnect delay
+             * and opens the same URL once more; a second 429 goes on to failover / exit. Off still
+             * never retries, and a TorBox node is [tryHopAtOpen]'s.
+             */
+            fun tryRetryAtOpen(message: String): Boolean {
+                if (startedAttemptId.value == playbackAttemptId || openRetryUsed) return false
+                val settings = PlayerSettingsRepository.uiState.value
+                if (settings.desktopRateLimitRecoveryMode == DesktopRateLimitRecoveryMode.Off) return false
+                val resolution = redirectResolutions[sourceUrl] ?: return false
+                if (resolution.outcome != PlaybackRedirectResolution.Outcome.NoRedirect) return false
+                if (TorBoxNodeHop.isTorBoxNode(resolution.playbackUrl)) return false
+                openRetryUsed = true
+                val waitMs = settings.desktopRateLimitReconnectFirstDelaySeconds * 1000L
+                val handler = this
+                surfaceScope.launch {
+                    BingeAdvanceLog.i {
+                        "desktop rate-limit retry at open attemptId=$playbackAttemptId" +
+                            " host=${PlaybackRedirectResolver.hostOf(resolution.playbackUrl)}" +
+                            " waitMs=$waitMs after: $message"
+                    }
+                    delay(waitMs)
+                    if (attachedAttemptId.value != playbackAttemptId) return@launch
+                    attachWith(
+                        playbackUrl = resolution.playbackUrl,
                         positionMs = initialPositionMs,
                         progressFraction = initialProgressFraction ?: 0f,
                         tracePlaybackStart = false,
@@ -990,16 +1172,42 @@ private fun NativePlayerSurface(
         controller.setResizeMode(resizeMode)
     }
 
-    LaunchedEffect(controller, playerControlsState, postShowBoxed) {
+    val youTubeMiniPlayer by com.nuvio.app.features.youtube.YouTubeWatchLayout.mini.collectAsState()
+    val youTubePageWindowed by com.nuvio.app.features.youtube.YouTubeWatchLayout.windowed.collectAsState()
+    val youTubePageAvailable by com.nuvio.app.features.youtube.YouTubeWatchLayout.available.collectAsState()
+    val youTubeTheater by com.nuvio.app.features.youtube.YouTubeFeedRepository.theaterMode.collectAsState()
+    // fork:youtube-mini-player - the tab drawn around the video in its corner box: the HUD shows nothing there either.
+    val youTubeBrowsing by com.nuvio.app.features.youtube.YouTubeWatchLayout.browsing.collectAsState()
+    // fork:pip-browse - the corner box over the app wears the same controls as YouTube's corner player.
+    val browsePip by com.nuvio.app.features.player.PlayerBrowsePip.active.collectAsState()
+    val browsePipAvailable by com.nuvio.app.features.player.PlayerBrowsePip.hostedPlayerAvailable.collectAsState()
+    LaunchedEffect(controller, playerControlsState, postShowBoxed, youTubeMiniPlayer, youTubePageWindowed, youTubePageAvailable, youTubeTheater, youTubeBrowsing, browsePip, browsePipAvailable) {
+        controller.pipBrowseAvailable = browsePipAvailable && !browsePip
+        controller.pipBrowseBox = browsePip
+        val youTubeBrowse = youTubePageAvailable && youTubeBrowsing
+        val youTubePage = ((youTubePageAvailable && youTubePageWindowed) || youTubeBrowse) && !browsePip
+        controller.watchPage = youTubePage
+        controller.miniPlayer = (youTubeMiniPlayer && youTubePage) || youTubeBrowse || browsePip
+        controller.miniPlayerClosable = youTubeBrowse || browsePip
         controller.updateControls(
-            if (postShowBoxed) {
+            if (youTubePage && !youTubeTheater && !postShowBoxed) {
+                // The watch page shows the comments and related videos beside the video, larger than
+                // the HUD's panels: their buttons go. Theater fills the window, so it keeps them.
+                playerControlsState.copy(
+                    hud = playerControlsState.hud.copy(
+                        hiddenHudButtons = listOf(playerControlsState.hud.hiddenHudButtons, "sources", "episodes")
+                            .filter { it.isNotBlank() }
+                            .joinToString(","),
+                    ),
+                )
+            } else if (postShowBoxed) {
                 // The HUD lives inside the video's container, so it would be squashed into the box.
                 // Its keyboard focus stays, though, so it forwards the D-pad to the cards.
                 // The skip prompt is drawn by the cards screen instead (skipKeyAction stays, so the key works).
                 playerControlsState.copy(
                     controlsVisible = false,
-                    mouseMoveRevealsControlsEnabled = false,
-                    skipPromptVisible = false,
+                    hud = playerControlsState.hud.copy(mouseMoveRevealsControlsEnabled = false),
+                    skipPrompt = playerControlsState.skipPrompt.copy(skipPromptVisible = false),
                     heroTrailer = playerControlsState.heroTrailer.copy(postShowInput = true),
                 )
             } else {
@@ -1124,6 +1332,7 @@ private fun NativePlayerSurface(
                         // in that window can kill the native process before fileLoaded is emitted.
                         animeSvpEnabled = settings.desktopAnimeSvpEnabled && fileLoaded,
                         animeSvpSessionForced = settings.desktopAnimeSvpSessionForced,
+                        svpAllContent = settings.desktopSvpAllContentEnabled,
                         isAnime = isAnimeContent,
                         isHdr = isHdr,
                         displayHdr = videoState.displayHdr,
@@ -1178,6 +1387,7 @@ private fun NativePlayerSurface(
                         )
                     },
                     svpActive = videoState.svpActive,
+                    svpInChain = animeProfile.svpActive,
                     // Both, not one or the other: a shader chain runs on top of the colour preset,
                     // it does not replace it.
                     videoLabel = desktopColorProfileInfoLabel(
@@ -1289,12 +1499,12 @@ private fun NativePlayerSurface(
     ) {
         // Drawn first, so the SwingPanel's corner box sits on top of it.
         if (postShowBoxed) {
-            val skipOffered = playerControlsState.skipPromptVisible &&
-                !playerControlsState.skipPromptDismissed &&
+            val skipOffered = playerControlsState.skipPrompt.skipPromptVisible &&
+                !playerControlsState.skipPrompt.skipPromptDismissed &&
                 playerControlsState.skipKeyAction.isNotEmpty()
             PostShowScreen(
                 modifier = Modifier.fillMaxSize().graphicsLayer { alpha = postShowProgress },
-                skipLabel = if (skipOffered) playerControlsState.skipPromptLabel else null,
+                skipLabel = if (skipOffered) playerControlsState.skipPrompt.skipPromptLabel else null,
                 skipKeyLabel = playerShortcutKeyCodeLabel(
                     PlayerShortcutsRepository.keyCode(PlayerShortcutAction.SkipInterval),
                 ),
@@ -1713,6 +1923,7 @@ private fun applyDesktopAnimeProfile(
     isAnime: Boolean,
     isHdr: Boolean?,
     displayHdr: Boolean?,
+    svpAllContent: Boolean = false,
     sourceSize: DesktopVideoSourceSize? = null,
     skipShadersOnUltraHdSources: Boolean = true,
     nvidiaRtxSuperResolutionEnabled: Boolean = false,
@@ -1761,9 +1972,14 @@ private fun applyDesktopAnimeProfile(
     val isEffectivelyAnime = isAnime || requestedPreset != null ||
         requestedCustomShaderChain.isNotEmpty() || animeSvpSessionForced
 
-    val svpFilter = if (isEffectivelyAnime && animeSvpEnabled) {
+    // With "all videos" on, everything else gets SVP too, with the cinema (live-action) tuning.
+    // The tuning follows what the video is, not why SVP runs: an in-player SVP toggle forces SVP
+    // on, but on live action it must still get the cinema profile.
+    val looksLikeAnime = isAnime || requestedPreset != null || requestedCustomShaderChain.isNotEmpty()
+    val svpFilter = if ((isEffectivelyAnime || svpAllContent) && animeSvpEnabled) {
         DesktopAnimeSvp.vapoursynthArgument(
             debugOverlay = PlayerSettingsRepository.uiState.value.desktopAnimeSvpDebugOverlayEnabled,
+            cinema = !looksLikeAnime,
         )
     } else null
     val svpActive = svpFilter != null
@@ -2028,3 +2244,21 @@ private const val POST_SHOW_SHRINK_MS = 500
 /** The box's gap from the bottom and right edges, and its width as a share of the space left. */
 private const val POST_SHOW_BOX_MARGIN_DP = 64
 private const val POST_SHOW_BOX_WIDTH = 0.3f
+
+// fork:voice-control - the HUD pill's title, value and how long it stays, for each listening state.
+private const val VOICE_PILL_RESULT_MS = 3_000
+private const val VOICE_PILL_LISTENING_MS = 12_000
+
+private fun voicePillText(state: com.nuvio.app.features.voice.VoiceSessionState): Triple<String, String, Int>? {
+    fun quoted(text: String) = "\u201C${text.trim().trimEnd('.')}\u201D"
+    return when (state) {
+        is com.nuvio.app.features.voice.VoiceSessionState.Listening ->
+            Triple("Listening\u2026", state.transcript.takeIf { it.isNotBlank() }?.let(::quoted) ?: "Say a command", VOICE_PILL_LISTENING_MS)
+        is com.nuvio.app.features.voice.VoiceSessionState.Transcribing ->
+            Triple("Listening\u2026", state.transcript.takeIf { it.isNotBlank() }?.let(::quoted) ?: "\u2026", VOICE_PILL_LISTENING_MS)
+        is com.nuvio.app.features.voice.VoiceSessionState.Heard ->
+            Triple(com.nuvio.app.features.voice.describeVoiceIntent(state.intent), quoted(state.text), VOICE_PILL_RESULT_MS)
+        is com.nuvio.app.features.voice.VoiceSessionState.Failed -> Triple("Voice", state.message, VOICE_PILL_RESULT_MS)
+        com.nuvio.app.features.voice.VoiceSessionState.Idle -> null
+    }
+}

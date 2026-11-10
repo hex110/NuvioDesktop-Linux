@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="stylesheet" href="controls.css?v=20261026-accent-night-2">
+  <link rel="stylesheet" href="controls.css?v=20261106-dock-panels-8">
 </head>
 <body>
   <svg width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute">
@@ -90,6 +90,10 @@
     </symbol>
     <symbol id="icon-pip" viewBox="0 0 24 24">
       <path d="M19 7H5v10h14V7Zm0-2c1.1 0 2 .9 2 2v10c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2V7c0-1.1.9-2 2-2h14Zm-1 7v4h-6v-4h6Z"/>
+    </symbol>
+    <!-- fork:pip-browse - the app's window (its title bar along the top) with the video in its corner. -->
+    <symbol id="icon-pip-browse" viewBox="0 0 24 24">
+      <path d="M19 9.5H5V17h14V9.5ZM19 5c1.1 0 2 .9 2 2v10c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2V7c0-1.1.9-2 2-2h14Zm-1 7.5v3.5h-5.5v-3.5H18Z"/>
     </symbol>
     <symbol id="icon-party" viewBox="0 0 24 24">
       <path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3Zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3Zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5Zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5Z"/>
@@ -446,14 +450,19 @@
           <div class="locked-label" id="lockedLabel" data-i18n="player_hud_tap_to_unlock">Tap to unlock</div>
         </div>
       </section>
-      <section class="modal-layer" id="audioModal" aria-label="Audio tracks" hidden data-i18n-aria-label="player_hud_audio_tracks">
-        <div class="track-panel">
+      <section class="modal-layer dock-modal" id="audioModal" aria-label="Audio tracks" hidden data-i18n-aria-label="player_hud_audio_tracks">
+        <div class="dock-frame"><div class="track-panel dock-panel">
+          <nav class="dock-rail" aria-label="Player panels"></nav>
+          <div class="dock-body">
           <div class="track-header" data-i18n="player_hud_audio_tracks">Audio tracks</div>
           <div class="track-list" id="audioTrackList"></div>
-        </div>
+          </div>
+        </div></div>
       </section>
-      <section class="modal-layer" id="subtitleModal" aria-label="Subtitles" hidden data-i18n-aria-label="player_hud_subtitles">
-        <div class="track-panel">
+      <section class="modal-layer dock-modal" id="subtitleModal" aria-label="Subtitles" hidden data-i18n-aria-label="player_hud_subtitles">
+        <div class="dock-frame"><div class="track-panel dock-panel">
+          <nav class="dock-rail" aria-label="Player panels"></nav>
+          <div class="dock-body">
           <div class="track-header" id="subtitlePanelTitle" data-i18n="player_hud_subtitles">Subtitles</div>
           <div class="subtitle-tabs">
             <button class="subtitle-tab selected" id="subtitleBuiltInTab" type="button" data-i18n="player_hud_built_in">Built-in</button>
@@ -463,13 +472,12 @@
           <div class="track-list" id="subtitleTrackList"></div>
           <div class="track-list" id="addonSubtitleList" hidden></div>
           <div class="style-panel" id="subtitleStylePanel" hidden>
+            <!-- One continuous sheet: sections split by a hairline, no headings. The colours sit
+                 together in their own section; Outline and Shadow are plain switch rows whose
+                 settings follow them (dimmed while off). -->
             <section class="style-group">
-              <div class="style-group-head"><span class="style-group-title">Timing</span></div>
               <div class="style-row">
                 <span class="style-label" id="subtitleDelayLabel" data-i18n="player_hud_subtitle_delay">Subtitle Delay</span>
-                <!-- mpv's sub-delay: positive shows each line later. Without this, "-" read as
-                     "delay them" and moved subtitles that were already early further ahead. -->
-                <span class="stream-subtitle" id="subtitleDelayHint">+ shows subtitles later</span>
                 <div class="delay-controls">
                   <div class="stepper">
                     <button class="round-step" id="subtitleDelayMinus" type="button">-</button>
@@ -503,10 +511,9 @@
               </div>
             </section>
             <section class="style-group">
-              <div class="style-group-head"><span class="style-group-title">Text</span></div>
               <div class="style-row">
                 <span class="style-label" id="fontFamilyLabel">Font</span>
-                <select class="style-select" id="fontFamilySelect"></select>
+                <select class="style-select" id="fontFamilySelect" data-font-preview="true"></select>
               </div>
               <div class="style-row">
                 <span class="style-label" id="fontSizeLabel" data-i18n="player_hud_font_size">Font Size</span>
@@ -540,14 +547,10 @@
                   <button class="round-step" id="blurPlus" type="button">+</button>
                 </div>
               </div>
-              <div class="swatch-section">
-                <span class="style-label" id="subtitleColorLabel" data-i18n="player_hud_color">Color</span>
-                <div class="swatch-row" id="subtitleColorSwatches"></div>
-              </div>
             </section>
             <section class="style-group" id="subtitleOutlineGroup">
-              <div class="style-group-head">
-                <span class="style-group-title" id="outlineLabel">Outline</span>
+              <div class="style-row">
+                <span class="style-label" id="outlineLabel">Outline</span>
                 <button class="style-switch" id="outlineToggle" type="button" role="switch" aria-labelledby="outlineLabel">On</button>
               </div>
               <div class="style-group-body">
@@ -559,15 +562,11 @@
                     <button class="round-step" id="outlineWidthPlus" type="button">+</button>
                   </div>
                 </div>
-                <div class="swatch-section">
-                  <span class="style-label" id="outlineColorLabel">Outline Color</span>
-                  <div class="swatch-row" id="outlineColorSwatches"></div>
-                </div>
               </div>
             </section>
             <section class="style-group" id="subtitleShadowGroup">
-              <div class="style-group-head">
-                <span class="style-group-title" id="shadowLabel">Shadow</span>
+              <div class="style-row">
+                <span class="style-label" id="shadowLabel">Shadow</span>
                 <button class="style-switch" id="shadowToggle" type="button" role="switch" aria-labelledby="shadowLabel">Off</button>
               </div>
               <div class="style-group-body">
@@ -587,20 +586,27 @@
                     <button class="round-step" id="shadowIntensityPlus" type="button">+</button>
                   </div>
                 </div>
-                <div class="swatch-section">
-                  <span class="style-label" id="shadowColorLabel">Shadow Color</span>
-                  <div class="swatch-row" id="shadowColorSwatches"></div>
-                </div>
               </div>
             </section>
-            <section class="style-group">
-              <div class="style-group-head"><span class="style-group-title" id="backgroundColorLabel">Background Color</span></div>
+            <section class="style-group style-colors">
               <div class="swatch-section">
+                <span class="style-label" id="subtitleColorLabel" data-i18n="player_hud_color">Color</span>
+                <div class="swatch-row" id="subtitleColorSwatches"></div>
+              </div>
+              <div class="swatch-section" id="outlineColorRow">
+                <span class="style-label" id="outlineColorLabel">Outline Color</span>
+                <div class="swatch-row" id="outlineColorSwatches"></div>
+              </div>
+              <div class="swatch-section" id="shadowColorRow">
+                <span class="style-label" id="shadowColorLabel">Shadow Color</span>
+                <div class="swatch-row" id="shadowColorSwatches"></div>
+              </div>
+              <div class="swatch-section">
+                <span class="style-label" id="backgroundColorLabel">Background Color</span>
                 <div class="swatch-row" id="backgroundColorSwatches"></div>
               </div>
             </section>
             <section class="style-group">
-              <div class="style-group-head"><span class="style-group-title">Position &amp; ASS/SSA</span></div>
               <div class="style-row">
                 <span class="style-label" id="bottomOffsetLabel" data-i18n="player_hud_bottom_offset">Bottom Offset</span>
                 <div class="stepper">
@@ -626,7 +632,8 @@
               <button class="panel-button" id="subtitleStyleReset" type="button" data-i18n="player_hud_reset_defaults">Reset Defaults</button>
             </div>
           </div>
-        </div>
+          </div>
+        </div></div>
       </section>
       <section class="modal-layer" id="sourceModal" aria-label="Sources" hidden data-i18n-aria-label="player_hud_sources">
         <div class="track-panel wide">
@@ -672,8 +679,10 @@
           </div>
         </div>
       </section>
-      <section class="modal-layer" id="submitIntroModal" aria-label="Submit timestamps" hidden data-i18n-aria-label="player_hud_submit_timestamps">
-        <div class="track-panel submit">
+      <section class="modal-layer dock-modal" id="submitIntroModal" aria-label="Submit timestamps" hidden data-i18n-aria-label="player_hud_submit_timestamps">
+        <div class="dock-frame"><div class="track-panel submit dock-panel">
+          <nav class="dock-rail" aria-label="Player panels"></nav>
+          <div class="dock-body">
           <div class="track-header-row">
             <div class="track-title" id="submitIntroPanelTitle" data-i18n="player_hud_submit_timestamps_2">Submit Timestamps</div>
             <div class="panel-actions">
@@ -710,7 +719,8 @@
               <button class="panel-button primary" id="submitIntroSubmitButton" type="button" data-i18n="player_hud_submit">Submit</button>
             </div>
           </div>
-        </div>
+          </div>
+        </div></div>
       </section>
       <!-- Not registered in modalByName: it floats above the subtitle panel that opened it, so
            closePlayerModal must not sweep it away with the modal underneath. -->
@@ -759,8 +769,10 @@
           <div class="track-list iptv-group-list" id="iptvGroupList" hidden></div>
         </div>
       </section>
-      <section class="modal-layer" id="partyModal" aria-label="Watch party" hidden data-i18n-aria-label="player_hud_watch_party">
-        <div class="track-panel party-panel">
+      <section class="modal-layer dock-modal" id="partyModal" aria-label="Watch party" hidden data-i18n-aria-label="player_hud_watch_party">
+        <div class="dock-frame"><div class="track-panel party-panel dock-panel">
+          <nav class="dock-rail" aria-label="Player panels"></nav>
+          <div class="dock-body">
           <div class="track-header-row">
             <div class="track-title" id="partyPanelTitle" data-i18n="player_hud_watch_party">Watch party</div>
             <div class="panel-actions">
@@ -785,10 +797,13 @@
               <button class="panel-button primary" id="partyChatSend" type="submit">Send</button>
             </form>
           </div>
-        </div>
+          </div>
+        </div></div>
       </section>
-      <section class="modal-layer" id="streamInfoModal" aria-label="Stream info" hidden>
-        <div class="track-panel stream-info-panel">
+      <section class="modal-layer dock-modal" id="streamInfoModal" aria-label="Stream info" hidden>
+        <div class="dock-frame"><div class="track-panel stream-info-panel dock-panel">
+          <nav class="dock-rail" aria-label="Player panels"></nav>
+          <div class="dock-body">
           <div class="track-header-row">
             <div class="track-title" id="streamInfoTitle">Stream info</div>
             <div class="panel-actions">
@@ -796,7 +811,8 @@
             </div>
           </div>
           <div class="stream-info-body" id="streamInfoBody"></div>
-        </div>
+          </div>
+        </div></div>
       </section>
       <section class="modal-layer" id="p2pConsentModal" aria-label="P2P streaming consent" hidden data-i18n-aria-label="player_hud_p2p_streaming_consent">
         <div class="track-panel submit">
@@ -814,11 +830,20 @@
         </div>
       </section>
     </div>
+    <button class="pip-browse-button" id="pictureInPictureBrowseButton" type="button" aria-label="Browse the app" title="Browse the app" data-i18n-aria-label="player_hud_pip_browse" data-i18n-title="player_hud_pip_browse">
+      <svg><use href="#icon-pip-browse"></use></svg>
+    </button>
+    <button class="pip-browse-button pip-popout-button" id="miniPlayerPopOutButton" type="button" aria-label="Pop out over Windows" title="Pop out over Windows" data-i18n-aria-label="player_hud_pip_pop_out" data-i18n-title="player_hud_pip_pop_out">
+      <svg><use href="#icon-open"></use></svg>
+    </button>
     <button class="pip-play-button" id="pictureInPicturePlayButton" data-command="toggle" aria-label="Pause" title="Pause" data-i18n-aria-label="player_hud_pause" data-i18n-title="player_hud_pause">
       <svg><use id="pictureInPictureToggleIcon" href="#icon-pause"></use></svg>
     </button>
     <button class="pip-exit-button" id="pictureInPictureExitButton" data-command="pictureInPicture" aria-label="Exit picture in picture" title="Exit picture in picture" data-i18n-aria-label="player_hud_exit_picture_in_picture" data-i18n-title="player_hud_exit_picture_in_picture">
       <svg><use href="#icon-pip"></use></svg>
+    </button>
+    <button class="pip-close-button" id="miniPlayerCloseButton" type="button" aria-label="Close" title="Close" data-i18n-aria-label="action_close" data-i18n-title="action_close">
+      <svg><use href="#icon-close"></use></svg>
     </button>
     <div class="pip-seek" id="pipSeekBar">
       <input id="pipSeek" class="pip-scrub" type="range" min="0" max="1000" value="0" aria-label="Seek" data-i18n-aria-label="player_hud_seek">
@@ -833,6 +858,32 @@
     <div class="pip-resize-handle pip-resize-nw" data-pip-resize="8"></div>
   </div>
 
-  <script src="controls.js?v=20261027-hud-labels-accent-night"></script>
+  <script>
+    // Reports script errors to the player's log (nuvio-mpv.log, "hud script error"). Inline and
+    // ahead of controls.js so it also catches that file failing to load or parse: a HUD whose
+    // script dies still draws its controls, then ignores every update and click.
+    (function () {
+      var post = function (detail) {
+        try {
+          var bridge = window.chrome && window.chrome.webview;
+          if (bridge) bridge.postMessage({ type: "hudError", value: 0, detail: String(detail).slice(0, 600) });
+        } catch (_) {}
+      };
+      window.addEventListener("error", function (event) {
+        var target = event.target;
+        if (target && target !== window && (target.src || target.href)) {
+          post("failed to load " + String(target.src || target.href).split("/").pop());
+          return;
+        }
+        post((event.message || "error") + " @" + String(event.filename || "").split("/").pop() +
+          ":" + (event.lineno || 0) + ":" + (event.colno || 0));
+      }, true);
+      window.addEventListener("unhandledrejection", function (event) {
+        var reason = event.reason;
+        post("unhandled rejection: " + (reason && (reason.stack || reason.message) || reason));
+      });
+    })();
+  </script>
+  <script src="controls.js?v=20261106-dock-panels-8"></script>
 </body>
 </html>

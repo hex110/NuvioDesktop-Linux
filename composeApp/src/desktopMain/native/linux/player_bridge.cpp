@@ -2732,10 +2732,10 @@ JNIEXPORT jdouble JNICALL NP(speechSourceBytesPerSecond)(JNIEnv *, jobject, jlon
 }
 
 // Decodes [start, start+duration) of the film's audio with a throwaway headless mpv over its own
-// connection (same headers, same audio track) to 16 kHz mono float PCM in outputPath. Blocks;
-// runs on a Kotlin background thread. 0 on success.
-JNIEXPORT jint JNICALL NP(decodeSpeechSpot)(JNIEnv *env, jobject, jlong handle, jdouble startSeconds,
-                                            jdouble durationSeconds, jstring outputPath) {
+// connection (same headers, same audio track) to raw float PCM at sampleRate Hz, mono or stereo,
+// in outputPath. Blocks; runs on a Kotlin background thread. 0 on success.
+static jint decodeAudioSpotTo(JNIEnv *env, jlong handle, jdouble startSeconds, jdouble durationSeconds,
+                              jint sampleRate, jint channelCount, jstring outputPath) {
     Player *p = asPlayer(handle);
     if (!p || !p->mpv || p->thumbnailStopping.load() || p->thumbnailSourceUrl.empty() ||
         p->hasExternalAudio) {
@@ -2753,12 +2753,15 @@ JNIEXPORT jint JNICALL NP(decodeSpeechSpot)(JNIEnv *env, jobject, jlong handle, 
              {"config", "no"}, {"terminal", "no"}, {"load-scripts", "no"}, {"ytdl", "no"},
              {"input-default-bindings", "no"}, {"vid", "no"}, {"sid", "no"}, {"audio-display", "no"},
              {"audio-spdif", ""}, {"af", ""}, {"ao", "pcm"}, {"ao-pcm-waveheader", "no"},
-             {"audio-samplerate", "16000"}, {"audio-channels", "mono"}, {"audio-format", "float"},
+             {"audio-format", "float"},
              // The spot only; nothing read ahead past its end.
              {"cache", "no"}, {"demuxer-readahead-secs", "1"}, {"demuxer-max-bytes", "8MiB"},
              {"hr-seek", "yes"}, {"keep-open", "no"}}) {
         mpv_set_option_string(probe, name, value);
     }
+    const std::string rate = std::to_string(sampleRate > 0 ? sampleRate : 16000);
+    mpv_set_option_string(probe, "audio-samplerate", rate.c_str());
+    mpv_set_option_string(probe, "audio-channels", channelCount == 2 ? "stereo" : "mono");
     mpv_set_option_string(probe, "ao-pcm-file", out.c_str());
     mpv_set_option_string(probe, "start", start.c_str());
     mpv_set_option_string(probe, "end", end.c_str());
@@ -2786,6 +2789,65 @@ JNIEXPORT jint JNICALL NP(decodeSpeechSpot)(JNIEnv *env, jobject, jlong handle, 
     mpv_terminate_destroy(probe);
     return result;
 }
+
+// Speech sync's spot: 16 kHz mono.
+JNIEXPORT jint JNICALL NP(decodeSpeechSpot)(JNIEnv *env, jobject, jlong handle, jdouble startSeconds,
+                                            jdouble durationSeconds, jstring outputPath) {
+    return decodeAudioSpotTo(env, handle, startSeconds, durationSeconds, 16000, 1, outputPath);
+}
+
+// The same with a chosen rate and channel count (Umbra 2026-11: music loudness measurement).
+JNIEXPORT jint JNICALL NP(decodeAudioSpot)(JNIEnv *env, jobject, jlong handle, jdouble startSeconds,
+                                           jdouble durationSeconds, jint sampleRate, jint channelCount,
+                                           jstring outputPath) {
+    return decodeAudioSpotTo(env, handle, startSeconds, durationSeconds, sampleRate, channelCount, outputPath);
+}
+
+// The demuxer cache for the memory overlay: out[0] bytes held, out[1] the part ahead of the
+// playhead (mpv's demuxer-cache-state total-bytes / fw-bytes); false when unknown.
+JNIEXPORT jboolean JNICALL NP(demuxerCacheBytes)(JNIEnv *env, jobject, jlong handle, jlongArray out) {
+    Player *p = asPlayer(handle);
+    if (!p || !p->mpv || !out || env->GetArrayLength(out) < 2) return JNI_FALSE;
+    mpv_node node;
+    if (mpv_get_property(p->mpv, "demuxer-cache-state", MPV_FORMAT_NODE, &node) < 0) return JNI_FALSE;
+    jlong values[2] = {-1, -1};
+    if (node.format == MPV_FORMAT_NODE_MAP) {
+        for (int i = 0; i < node.u.list->num; ++i) {
+            const char *key = node.u.list->keys[i];
+            const mpv_node &value = node.u.list->values[i];
+            if (value.format != MPV_FORMAT_INT64) continue;
+            if (std::strcmp(key, "total-bytes") == 0) values[0] = (jlong)value.u.int64;
+            else if (std::strcmp(key, "fw-bytes") == 0) values[1] = (jlong)value.u.int64;
+        }
+    }
+    mpv_free_node_contents(&node);
+    env->SetLongArrayRegion(out, 0, 2, values);
+    return values[0] >= 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+// Process memory breakdown, another process's private working set and the loaded-DLL list are
+// Windows (PSAPI / toolhelp) figures for the memory overlay; "unknown" here.
+JNIEXPORT jboolean JNICALL NP(processMemoryBreakdown)(JNIEnv *, jobject, jlongArray) { return JNI_FALSE; }
+JNIEXPORT jlong JNICALL NP(processPrivateWorkingSet)(JNIEnv *, jobject, jlong) { return -1; }
+JNIEXPORT jstring JNICALL NP(loadedModuleNames)(JNIEnv *env, jobject) { return env->NewStringUTF(""); }
+
+// Loading the next source into the live player (Umbra 2026-11). Not ported: false tells
+// NativePlayerController.replaceLiveSource to recreate the player, as every build before it did.
+JNIEXPORT jboolean JNICALL NP(replaceSource)(JNIEnv *, jobject, jlong, jstring, jobjectArray, jboolean, jlong,
+                                             jdouble, jstring, jstring, jstring, jobject) {
+    return JNI_FALSE;
+}
+
+// Music Stage's rounded video corners and the glass bezel window are Win32 window-region and
+// layered-window work; the video stays square and bezel-less here.
+JNIEXPORT void JNICALL NP(setCornerRadius)(JNIEnv *, jobject, jlong, jint) {}
+JNIEXPORT void JNICALL NP(bezelShow)(JNIEnv *, jobject, jlong, jintArray, jint, jint, jint) {}
+JNIEXPORT void JNICALL NP(bezelMove)(JNIEnv *, jobject, jlong) {}
+JNIEXPORT void JNICALL NP(bezelHide)(JNIEnv *, jobject) {}
+
+// Immediate fit to the host after a resize. The Linux bridge already follows the host's size on
+// its own, so there is nothing extra to do.
+JNIEXPORT void JNICALL NP(layoutToHost)(JNIEnv *, jobject, jlong) {}
 
 // Windows HDR state of the window's monitor; the UI compensation it feeds is Windows-only.
 JNIEXPORT jboolean JNICALL NP(isWindowDisplayHdr)(JNIEnv *, jobject, jlong) { return JNI_FALSE; }

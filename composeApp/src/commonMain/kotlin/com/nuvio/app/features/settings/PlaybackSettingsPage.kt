@@ -76,6 +76,8 @@ import com.nuvio.app.features.player.AvailableLanguageOptions
 import com.nuvio.app.features.player.DesktopAnimeMode
 import com.nuvio.app.features.player.DESKTOP_AUDIO_CHANNELS_OVERRIDE_KEY
 import com.nuvio.app.features.player.DESKTOP_AUDIO_SWRESAMPLE_OVERRIDE_KEY
+import com.nuvio.app.features.player.DESKTOP_HEADPHONE_SURROUND_ON
+import com.nuvio.app.features.player.DESKTOP_HEADPHONE_SURROUND_OVERRIDE_KEY
 import com.nuvio.app.features.player.desktopAudioChannelChoices
 import com.nuvio.app.features.player.desktopAudioDialogueChoices
 import com.nuvio.app.features.player.selectedFor
@@ -89,6 +91,9 @@ import com.nuvio.app.features.player.DesktopCustomShaderOption
 import com.nuvio.app.features.player.DesktopRendererApi
 import com.nuvio.app.features.player.DesktopHudLayout
 import com.nuvio.app.features.player.DesktopPlayerNotificationPosition
+import com.nuvio.app.features.player.DesktopPlayerZoneAction
+import com.nuvio.app.features.player.DesktopPlayerZoneActions
+import com.nuvio.app.features.player.DesktopPlayerZoneInput
 import com.nuvio.app.features.player.DesktopSourceNotchPosition
 import com.nuvio.app.features.player.DesktopColorProfile
 import com.nuvio.app.features.player.DesktopHdrMode
@@ -543,6 +548,75 @@ private fun subtitleBackgroundColorOptions(): List<SubtitleColorOption> =
         SubtitleColorOption(Color(0xFF064E3B).copy(alpha = 0.68f), "Forest"),
         SubtitleColorOption(Color(0xFF1E3A8A).copy(alpha = 0.68f), "Navy"),
     )
+
+// Player zones: how they are driven, then one row per third. Its own composable so the playback
+// section's body doesn't grow by three choice rows.
+@Composable
+private fun DesktopPlayerZoneRows(
+    input: DesktopPlayerZoneInput,
+    actions: DesktopPlayerZoneActions,
+    isTablet: Boolean,
+) {
+    val offLabel = stringResource(Res.string.compose_action_off)
+    val wheelLabel = stringResource(Res.string.settings_playback_zone_input_wheel)
+    val dragLabels = DesktopPlayerZoneInput.entries.mapNotNull { entry ->
+        entry.buttonLabel?.let { button -> entry to stringResource(Res.string.settings_playback_zone_input_drag, button) }
+    }
+    val inputLabels = mapOf(
+        DesktopPlayerZoneInput.Off to offLabel,
+        DesktopPlayerZoneInput.Wheel to wheelLabel,
+    ) + dragLabels
+    SettingsChoiceRow(
+        title = stringResource(Res.string.settings_playback_scroll_zones),
+        description = if (input == DesktopPlayerZoneInput.Off) {
+            stringResource(Res.string.settings_playback_scroll_zones_description)
+        } else {
+            inputLabels.getValue(input)
+        },
+        options = DesktopPlayerZoneInput.entries.map { SettingsChoiceOption(it, inputLabels.getValue(it)) },
+        selectedValue = input,
+        isTablet = isTablet,
+        modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.searchKey("scroll-zones")),
+        onSelected = PlayerSettingsRepository::setDesktopPlayerZoneInput,
+    )
+    if (input == DesktopPlayerZoneInput.Off) return
+    val actionLabels = mapOf(
+        DesktopPlayerZoneAction.None to stringResource(Res.string.settings_playback_zone_action_none),
+        DesktopPlayerZoneAction.Speed to stringResource(Res.string.settings_playback_zone_action_speed),
+        DesktopPlayerZoneAction.Seek to stringResource(Res.string.settings_playback_zone_action_seek),
+        DesktopPlayerZoneAction.Volume to stringResource(Res.string.settings_playback_zone_action_volume),
+        DesktopPlayerZoneAction.FastForward to stringResource(Res.string.settings_playback_zone_action_fast_forward),
+    )
+    val options = DesktopPlayerZoneAction.entries
+        .filter { it.availableFor(input) }
+        .map { SettingsChoiceOption(it, actionLabels.getValue(it)) }
+    val zones = listOf(
+        Res.string.settings_playback_zone_left to actions.left,
+        Res.string.settings_playback_zone_middle to actions.middle,
+        Res.string.settings_playback_zone_right to actions.right,
+    )
+    zones.forEachIndexed { index, (titleRes, stored) ->
+        // Fast-forward kept from the drag input reads as nothing under the wheel, as the HUD treats it.
+        val action = if (stored.availableFor(input)) stored else DesktopPlayerZoneAction.None
+        SettingsGroupDivider(isTablet = isTablet)
+        SettingsChoiceRow(
+            title = stringResource(titleRes),
+            description = actionLabels.getValue(action),
+            options = options,
+            selectedValue = action,
+            isTablet = isTablet,
+            onSelected = { picked ->
+                PlayerSettingsRepository.setDesktopPlayerZoneActions(
+                    when (index) {
+                        0 -> actions.copy(left = picked)
+                        1 -> actions.copy(middle = picked)
+                        else -> actions.copy(right = picked)
+                    },
+                )
+            },
+        )
+    }
+}
 
 @Composable
 private fun SubtitleColorDropdownRow(
@@ -1003,6 +1077,37 @@ private fun PlaybackSettingsSection(
                         onCheckedChange = PlayerSettingsRepository::setShowLoadingOverlay,
                     )
                     SettingsGroupDivider(isTablet = isTablet)
+                    // fork:pip-browse - PiP as a corner box over the app instead of a shrunken window.
+                    if (isDesktop) {
+                        val browsePipEnabled by com.nuvio.app.features.player.PlayerBrowsePip.enabled.collectAsStateWithLifecycle()
+                        SettingsSwitchRow(
+                            title = stringResource(Res.string.settings_playback_pip_browse),
+                            description = stringResource(Res.string.settings_playback_pip_browse_description),
+                            checked = browsePipEnabled,
+                            isTablet = isTablet,
+                            onCheckedChange = com.nuvio.app.features.player.PlayerBrowsePip::setEnabled,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        val doubleClickAction by com.nuvio.app.features.player.PlayerDoubleClick.action.collectAsStateWithLifecycle()
+                        SettingsChoiceRow(
+                            title = stringResource(Res.string.settings_playback_double_click),
+                            description = stringResource(Res.string.settings_playback_double_click_description),
+                            options = listOf(
+                                SettingsChoiceOption(
+                                    com.nuvio.app.features.player.PlayerDoubleClickAction.PictureInPicture,
+                                    stringResource(Res.string.settings_playback_double_click_pip),
+                                ),
+                                SettingsChoiceOption(
+                                    com.nuvio.app.features.player.PlayerDoubleClickAction.Fullscreen,
+                                    stringResource(Res.string.settings_playback_double_click_fullscreen),
+                                ),
+                            ),
+                            selectedValue = doubleClickAction,
+                            isTablet = isTablet,
+                            onSelected = com.nuvio.app.features.player.PlayerDoubleClick::setAction,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                    }
                     // Player preference picker: Internal / External
                     SettingsChoiceRow(
                         title = stringResource(Res.string.settings_playback_player_preference),
@@ -1074,6 +1179,12 @@ private fun PlaybackSettingsSection(
                             checked = autoPlayPlayerSettings.desktopPlaybackSpeedFineIncrementsEnabled,
                             isTablet = isTablet,
                             onCheckedChange = PlayerSettingsRepository::setDesktopPlaybackSpeedFineIncrementsEnabled,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        DesktopPlayerZoneRows(
+                            input = autoPlayPlayerSettings.desktopPlayerZoneInput,
+                            actions = autoPlayPlayerSettings.desktopPlayerZoneActions,
+                            isTablet = isTablet,
                         )
                         SettingsGroupDivider(isTablet = isTablet)
                         SettingsRangeSliderRow(
@@ -1200,6 +1311,17 @@ private fun PlaybackSettingsSection(
                                 checked = autoPlayPlayerSettings.desktopMinimalHudPillsEnabled,
                                 isTablet = isTablet,
                                 onCheckedChange = PlayerSettingsRepository::setDesktopMinimalHudPillsEnabled,
+                            )
+                            SettingsGroupDivider(isTablet = isTablet)
+                            // Needs the pills: the panel takes the tool pill's width and joins it.
+                            SettingsSwitchRow(
+                                title = stringResource(Res.string.settings_playback_hud_dock_from_bar),
+                                description = stringResource(Res.string.settings_playback_hud_dock_from_bar_description),
+                                checked = autoPlayPlayerSettings.desktopDockPanelFromBarEnabled &&
+                                    autoPlayPlayerSettings.desktopMinimalHudPillsEnabled,
+                                enabled = autoPlayPlayerSettings.desktopMinimalHudPillsEnabled,
+                                isTablet = isTablet,
+                                onCheckedChange = PlayerSettingsRepository::setDesktopDockPanelFromBarEnabled,
                             )
                         }
                         SettingsGroupDivider(isTablet = isTablet)
@@ -1463,6 +1585,20 @@ private fun PlaybackSettingsSection(
                                 )
                             },
                         )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
+                            title = stringResource(Res.string.settings_playback_desktop_headphone_surround),
+                            description = stringResource(Res.string.settings_playback_desktop_headphone_surround_desc),
+                            checked = mpvOverrides[DESKTOP_HEADPHONE_SURROUND_OVERRIDE_KEY] == DESKTOP_HEADPHONE_SURROUND_ON,
+                            isTablet = isTablet,
+                            modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.searchKey("desktop-headphone-surround")),
+                            onCheckedChange = { enabled ->
+                                PlayerSettingsRepository.setDesktopMpvPropertyOverride(
+                                    key = DESKTOP_HEADPHONE_SURROUND_OVERRIDE_KEY,
+                                    value = DESKTOP_HEADPHONE_SURROUND_ON.takeIf { enabled },
+                                )
+                            },
+                        )
                     }
                 }
             }
@@ -1537,26 +1673,37 @@ private fun PlaybackSettingsSection(
                                 modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.AnimeSkipUltraHd),
                                 onCheckedChange = PlayerSettingsRepository::setDesktopAnimeSkipUltraHdEnabled,
                             )
+                        }
+                        // SVP runs on detected anime whatever the shader choice, so it stays
+                        // reachable with the anime shaders off.
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
+                            title = stringResource(Res.string.settings_playback_desktop_anime_svp),
+                            description = stringResource(Res.string.settings_playback_desktop_anime_svp_desc),
+                            checked = autoPlayPlayerSettings.desktopAnimeSvpEnabled,
+                            isTablet = isTablet,
+                            modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.AnimeSvp),
+                            onCheckedChange = PlayerSettingsRepository::setDesktopAnimeSvpEnabled,
+                        )
+                        if (autoPlayPlayerSettings.desktopAnimeSvpEnabled) {
                             SettingsGroupDivider(isTablet = isTablet)
                             SettingsSwitchRow(
-                                title = stringResource(Res.string.settings_playback_desktop_anime_svp),
-                                description = stringResource(Res.string.settings_playback_desktop_anime_svp_desc),
-                                checked = autoPlayPlayerSettings.desktopAnimeSvpEnabled,
+                                title = stringResource(Res.string.settings_playback_desktop_svp_all_content),
+                                description = stringResource(Res.string.settings_playback_desktop_svp_all_content_desc),
+                                checked = autoPlayPlayerSettings.desktopSvpAllContentEnabled,
                                 isTablet = isTablet,
-                                modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.AnimeSvp),
-                                onCheckedChange = PlayerSettingsRepository::setDesktopAnimeSvpEnabled,
+                                modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.SvpAllContent),
+                                onCheckedChange = PlayerSettingsRepository::setDesktopSvpAllContentEnabled,
                             )
-                            if (autoPlayPlayerSettings.desktopAnimeSvpEnabled) {
-                                SettingsGroupDivider(isTablet = isTablet)
-                                SettingsSwitchRow(
-                                    title = stringResource(Res.string.settings_playback_desktop_anime_svp_overlay),
-                                    description = stringResource(Res.string.settings_playback_desktop_anime_svp_overlay_desc),
-                                    checked = autoPlayPlayerSettings.desktopAnimeSvpDebugOverlayEnabled,
-                                    isTablet = isTablet,
-                                    modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.AnimeSvpOverlay),
-                                    onCheckedChange = PlayerSettingsRepository::setDesktopAnimeSvpDebugOverlayEnabled,
-                                )
-                            }
+                            SettingsGroupDivider(isTablet = isTablet)
+                            SettingsSwitchRow(
+                                title = stringResource(Res.string.settings_playback_desktop_anime_svp_overlay),
+                                description = stringResource(Res.string.settings_playback_desktop_anime_svp_overlay_desc),
+                                checked = autoPlayPlayerSettings.desktopAnimeSvpDebugOverlayEnabled,
+                                isTablet = isTablet,
+                                modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.AnimeSvpOverlay),
+                                onCheckedChange = PlayerSettingsRepository::setDesktopAnimeSvpDebugOverlayEnabled,
+                            )
                         }
                         SettingsGroupDivider(isTablet = isTablet)
                         SettingsNavigationRow(

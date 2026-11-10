@@ -46,7 +46,7 @@ Then launch **Nuvio HTPC** from your app menu, or run `nuvio-htpc` (Arch package
 
 * Mouse, keyboard or controller friendly TV Mode with full-screen navigation, adaptive hero, row-jump navigation, cast and award information. This applies across all panels, not just home.
 * Game Mode for browsing and launching your game library alongside your media.
-* IPTV from your own provider (Xtream Codes or M3U) with a programme guide, favourites and an in-player channel switcher, based on Slokker's GoatTV (used with Permission).
+* IPTV from your own provider (Xtream Codes, Stalker portal or M3U) with a programme guide, favourites and an in-player channel switcher, based on Slokker's GoatTV (used with Permission).
 * Automatic control of smart lights based on playback state for a theater like experience.
 * Automatic dim and shutdown for OLED displays.
 * Audio pass-through features for a receiver.
@@ -99,8 +99,15 @@ Then launch **Nuvio HTPC** from your app menu, or run `nuvio-htpc` (Arch package
 * Display expected quality in the hero via QualiCache.
 * Application and player UI scaling sliders.
 * Change the font of the application to any installed font.
+* Music tab that can play lossless albums from an Eclipse Music addon such as Nebula (Eclipse's addon protocol, used with Permission).
 
-The design of Nuvio HTPC is partly inspired by Nuvio TV and Stremio Kai. 
+The design of Nuvio HTPC is partly inspired by Nuvio TV and Stremio Kai.
+
+# Contributors
+
+* Deigue, for pull requests and testing.
+* Slokker, for GoatTV (Live TV), translations, pull requests and the [Linux port](https://github.com/iamSlokker/NuvioDesktop-Linux).
+* Spyder, for many pull requests, mostly the Music tab, and YouTube features. 
 
 ## Custom Hero Discovery Config & Badges
 

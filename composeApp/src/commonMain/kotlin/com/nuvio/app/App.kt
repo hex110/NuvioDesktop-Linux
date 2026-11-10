@@ -51,6 +51,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.MusicNote // fork:music
+import androidx.compose.material.icons.rounded.SmartDisplay // fork:youtube-mode
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -99,6 +101,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import com.nuvio.app.core.ui.PosterZoomOverlayAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.LaunchedEffect
@@ -446,6 +449,7 @@ import com.nuvio.app.features.watchprogress.nextUpDismissKey
 import com.nuvio.app.features.watchprogress.opensDetails
 import com.nuvio.app.features.watchprogress.toContinueWatchingItem
 import com.nuvio.app.features.watching.application.WatchingActions
+import com.nuvio.app.features.watching.application.canMarkWatched
 import com.nuvio.app.features.watching.application.WatchingState
 import io.ktor.http.Url
 import kotlinx.coroutines.CancellationException
@@ -456,6 +460,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -668,6 +673,7 @@ enum class AppScreenTab {
     /** IPTV channels; only in the navigation while a playlist exists (see rememberLiveTvTabVisible). */
     LiveTv,
     Music, // fork:music - its own screen, like LiveTv (see MusicTabHost)
+    YouTube, // fork:youtube-mode - its own screen, like LiveTv (see YouTubeTabScreen)
     Settings,
 }
 
@@ -680,12 +686,9 @@ internal fun rootTabHistoryAfterNavigation(
     return (history + current).takeLast(16)
 }
 
-// Width of the floating top bar pill *and* the picker panel that hangs off its bottom edge — the
-// two must stay identical or the panel's rounded top corners stop lining up with the bar. Sized so
-// the five nav quadrants keep the 80.dp rhythm they had when there were four. Quadrants divide the
-// bar by weight, so hiding Discover subtracts one quadrant instead of stretching the other four.
-private val FloatingTopBarQuadrantWidth = 64.dp
-private val FloatingTopBarWidth = 384.dp // fork:music (320.dp + one quadrant for Music)
+// The floating top bar pill and the picker panel that hangs off its bottom edge share one width
+// (topBarWidth, from navBarSlotWidth) or the panel's rounded top corners stop lining up with the bar.
+// Quadrants divide the bar by weight, so hiding an entry takes its slot away instead of stretching the rest.
 
 // The sidebar's nav glyphs sit alone in a wide rail rather than in a dense pill, so they carry
 // 15% more than the standard 20.dp icon step to stop them reading as undersized.
@@ -702,6 +705,7 @@ private fun AppScreenTab.toNativeNavigationTab(): NativeNavigationTab = when (th
     AppScreenTab.Discover -> NativeNavigationTab.Home
     AppScreenTab.LiveTv -> NativeNavigationTab.Home
     AppScreenTab.Music -> NativeNavigationTab.Home // fork:music - no slot on the native tab bar
+    AppScreenTab.YouTube -> NativeNavigationTab.Home // fork:youtube-mode
     AppScreenTab.Library -> NativeNavigationTab.Library
     AppScreenTab.Settings -> NativeNavigationTab.Settings
 }
@@ -1433,9 +1437,12 @@ private fun MainAppContent(
         val hapticFeedback = LocalHapticFeedback.current
         val coroutineScope = rememberCoroutineScope()
         var selectedTab by rememberSaveable { mutableStateOf(AppScreenTab.Home) }
-        // fork:music-navbar - where the Music bar's swap button returns to.
+        // fork:music-navbar - where the Music and YouTube bars' swap button returns to: the last tab that
+        // shows the main bar, so going from one of them to the other and back still lands on the tabs.
         var lastTabBeforeMusic by rememberSaveable { mutableStateOf(AppScreenTab.Home) }
-        LaunchedEffect(selectedTab) { if (selectedTab != AppScreenTab.Music) lastTabBeforeMusic = selectedTab }
+        LaunchedEffect(selectedTab) {
+            if (selectedTab != AppScreenTab.Music && selectedTab != AppScreenTab.YouTube) lastTabBeforeMusic = selectedTab
+        }
         var rootTabBackStack by remember { mutableStateOf<List<AppScreenTab>>(emptyList()) }
         var searchFocusRequestCount by remember { mutableStateOf(0) }
         var navigateToContentCount by remember { mutableStateOf(0) }
@@ -1518,6 +1525,36 @@ private fun MainAppContent(
             previousDestinationWasTabs = destinationIsTabs
         }
         var lastPlayerExitBackMark by remember { mutableStateOf<TimeMark?>(null) }
+        // fork:pip-browse - the player drawn outside the navigation graph (PlayerHostLayer), which can
+        // outlive its route in the corner box while the app is used around it.
+        var hostedPlayer by remember { mutableStateOf<com.nuvio.app.features.player.HostedPlayer?>(null) }
+        // A video handed over to from one in the corner box (the YouTube queue, a related pick): its
+        // route opens the player straight into the box and goes again, the app staying on screen.
+        var pendingBoxLaunchId by remember { mutableStateOf<Long?>(null) }
+        val endDetachedPlayer: (com.nuvio.app.features.player.HostedPlayer) -> Unit = remember {
+            { player ->
+                if (player.detached) {
+                    lastPlayerExitBackMark = TimeSource.Monotonic.markNow()
+                    ResumePromptRepository.markPlayerExitedNormally()
+                    PlayerLaunchStore.remove(player.launchId)
+                }
+                if (hostedPlayer === player) hostedPlayer = null
+                com.nuvio.app.features.player.PlayerBrowsePip.setActive(false)
+            }
+        }
+        // The corner box's exit button: the same launch's route again, which picks the running player up.
+        LaunchedEffect(navController) {
+            com.nuvio.app.features.player.PlayerBrowsePip.expandRequests.drop(1).collect {
+                val player = hostedPlayer?.takeIf { it.detached } ?: return@collect
+                if (PlayerLaunchStore.get(player.launchId) == null) {
+                    endDetachedPlayer(player)
+                    return@collect
+                }
+                if (navController.currentDestination?.hasRoute<PlayerRoute>() == true) return@collect
+                navController.navigate(PlayerRoute(launchId = player.launchId))
+            }
+        }
+        val browsePipActive by com.nuvio.app.features.player.PlayerBrowsePip.active.collectAsStateWithLifecycle()
         BindDiscordBrowsingPresence(
             currentBackStackEntry = currentBackStackEntry,
             selectedTab = selectedTab,
@@ -1530,6 +1567,29 @@ private fun MainAppContent(
             val entry = currentBackStackEntry ?: return@LaunchedEffect
             PerfTelemetry.markScreen(perfScreenName(entry, selectedTab, searchOverlayActive))
         }
+        // fork:youtube-mini-player - diagnostics: what took a YouTube video's player off screen. Nov 4 one
+        // closed on Escape with neither Back nor the route's own pop logged and mpv not at its end, so
+        // the listener (called inside whatever popped it) records the caller.
+        DisposableEffect(navController) {
+            var onYouTubePlayer = false
+            val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+                val nowPlayer = destination.hasRoute<PlayerRoute>()
+                // available is still set here: the player's end() comes with its dispose, after this.
+                if (onYouTubePlayer && !nowPlayer && com.nuvio.app.features.youtube.YouTubeWatchLayout.available.value) {
+                    val caller = Throwable().stackTraceToString().lineSequence()
+                        .map { it.trim().removePrefix("at ") }
+                        .filter { it.startsWith("com.nuvio") && "OnDestinationChangedListener" !in it }
+                        .drop(1).take(10).joinToString(" < ")
+                    co.touchlab.kermit.Logger.withTag("YouTubeMiniPlayer").i {
+                        "player route left (browsing=${com.nuvio.app.features.youtube.YouTubeWatchLayout.browsing.value} " +
+                            "windowed=${com.nuvio.app.features.youtube.YouTubeWatchLayout.windowed.value}) from: $caller"
+                    }
+                }
+                onYouTubePlayer = nowPlayer
+            }
+            navController.addOnDestinationChangedListener(listener)
+            onDispose { navController.removeOnDestinationChangedListener(listener) }
+        }
         LaunchedEffect(navController, selectedTab, rootTabBackStack, searchOverlayActive) {
             DesktopNavigationGestureBridge.backRequests.collect { source ->
                 // Back leaves game mode rather than navigating the app hidden behind it. Read
@@ -1537,6 +1597,25 @@ private fun MainAppContent(
                 if (GameModeController.active.value) {
                     GameModeController.setActive(false)
                     return@collect
+                }
+                // fork:youtube-mini-player - over the tab the mini player draws, Back steps back inside the
+                // tab and never closes the video (the box's X does). From a YouTube tab video's page, Back
+                // goes to the mini player, as the player's own Back does (handleYouTubeMiniPlayerBack).
+                if (navController.currentDestination?.hasRoute<PlayerRoute>() == true) {
+                    val youTubeLayout = com.nuvio.app.features.youtube.YouTubeWatchLayout
+                    if (youTubeLayout.available.value && youTubeLayout.browsing.value) {
+                        com.nuvio.app.core.ui.TabBackInterceptor.handle()
+                        return@collect
+                    }
+                    if (
+                        source == DesktopBackRequestSource.Keyboard &&
+                        youTubeLayout.available.value &&
+                        com.nuvio.app.features.youtube.YouTubeFeedRepository.miniPlayerOnBack.value &&
+                        com.nuvio.app.features.youtube.YouTubeMiniPlayerHost.page != null
+                    ) {
+                        youTubeLayout.startBrowsing()
+                        return@collect
+                    }
                 }
                 if (
                     StreamPickerController.isOpen &&
@@ -1598,6 +1677,13 @@ private fun MainAppContent(
             ThemeSettingsRepository.desktopDiscoverTabVisible
         }.collectAsStateWithLifecycle()
         val liveTvTabVisible = com.nuvio.app.features.iptv.rememberLiveTvTabVisible()
+        val youTubeTabVisible = com.nuvio.app.features.youtube.rememberYouTubeTabVisible() // fork:youtube-mode
+        // fork:youtube-mode - the tab's feeds fetched a little after startup, so opening it shows them at once.
+        LaunchedEffect(youTubeTabVisible) {
+            if (!youTubeTabVisible) return@LaunchedEffect
+            kotlinx.coroutines.delay(8_000)
+            com.nuvio.app.features.youtube.YouTubeFeedRepository.warm()
+        }
         val desktopAppUiScaleAppliesToDetails by remember {
             ThemeSettingsRepository.desktopAppUiScaleAppliesToDetails
         }.collectAsStateWithLifecycle()
@@ -1672,6 +1758,7 @@ private fun MainAppContent(
         // active tab and leave no way back.
         if (tab == AppScreenTab.Discover && !discoverTabVisible) return
         if (tab == AppScreenTab.LiveTv && !liveTvTabVisible) return
+        if (tab == AppScreenTab.YouTube && !youTubeTabVisible) return // fork:youtube-mode
         if (tab != AppScreenTab.Search) {
             searchOverlayActive = false
         }
@@ -1696,7 +1783,32 @@ private fun MainAppContent(
             AppScreenTab.Discover -> discoverScrollToTopRequests.tryEmit(Unit)
             AppScreenTab.LiveTv -> Unit
             AppScreenTab.Music -> Unit // fork:music
+            AppScreenTab.YouTube -> Unit // fork:youtube-mode
             AppScreenTab.Settings -> settingsRootActionRequests.tryEmit(Unit)
+        }
+    }
+
+    /**
+     * Runs the main search for [query], as Enter in the top bar's box does. Results load as usual; if
+     * [confidentQuery] (the query, or the query with a type word from a voice command) can only mean
+     * one title, its details open on top once that is known, so Back lands on the full results.
+     */
+    fun submitSearch(query: String, confidentQuery: String = query) {
+        val trimmed = query.trim()
+        submittedSearchQuery = trimmed
+        searchOverlayActive = false
+        handleRootTabClick(AppScreenTab.Search)
+        navigateToContentCount++
+        confidentSearchJob[0]?.cancel()
+        confidentSearchJob[0] = coroutineScope.launch {
+            val match = com.nuvio.app.features.search.ConfidentSearch.resolve(confidentQuery.trim())
+                ?: return@launch
+            // Not if the user has already opened something or moved on.
+            val onResults = navController.currentBackStackEntry
+                ?.destination?.hasRoute<TabsRoute>() == true
+            if (onResults && selectedTab == AppScreenTab.Search && submittedSearchQuery == trimmed) {
+                navController.navigateIfResumed(DetailRoute(type = match.type, id = match.id))
+            }
         }
     }
 
@@ -1705,6 +1817,13 @@ private fun MainAppContent(
         if (liveTvTabVisible) return@LaunchedEffect
         rootTabBackStack = rootTabBackStack.filterNot { it == AppScreenTab.LiveTv }
         if (selectedTab == AppScreenTab.LiveTv) selectedTab = AppScreenTab.Home
+    }
+
+    // fork:youtube-mode - switched off in Settings: same as the last playlist going.
+    LaunchedEffect(youTubeTabVisible) {
+        if (youTubeTabVisible) return@LaunchedEffect
+        rootTabBackStack = rootTabBackStack.filterNot { it == AppScreenTab.YouTube }
+        if (selectedTab == AppScreenTab.YouTube) selectedTab = AppScreenTab.Home
     }
 
     // Hiding the tab while it is open would leave an active tab with no entry in the bar, and its
@@ -1731,6 +1850,159 @@ private fun MainAppContent(
     // The collector below outlives compositions; the click handler it calls must be the current
     // one, or a tab shown since launch (Discover, Live TV) would still look hidden to it.
     val latestRootTabClick = rememberUpdatedState<(AppScreenTab) -> Unit>(::handleRootTabClick)
+
+    // A bar outside the tab host (the Settings screen's) asking for an entry it has no callback for.
+    // Through latestRootTabClick, so a tab switched on after launch is not refused by a stale check.
+    LaunchedEffect(Unit) {
+        com.nuvio.app.features.navbar.NavBarNavigation.requests.collect { entry ->
+            when (entry) {
+                com.nuvio.app.features.navbar.NavBarEntry.Home -> latestRootTabClick.value(AppScreenTab.Home)
+                com.nuvio.app.features.navbar.NavBarEntry.Search -> latestRootTabClick.value(AppScreenTab.Search)
+                com.nuvio.app.features.navbar.NavBarEntry.Discover -> latestRootTabClick.value(AppScreenTab.Discover)
+                com.nuvio.app.features.navbar.NavBarEntry.Library -> latestRootTabClick.value(AppScreenTab.Library)
+                com.nuvio.app.features.navbar.NavBarEntry.LiveTv -> latestRootTabClick.value(AppScreenTab.LiveTv)
+                com.nuvio.app.features.navbar.NavBarEntry.YouTube -> latestRootTabClick.value(AppScreenTab.YouTube)
+                com.nuvio.app.features.navbar.NavBarEntry.Music -> latestRootTabClick.value(AppScreenTab.Music)
+                com.nuvio.app.features.navbar.NavBarEntry.Games -> com.nuvio.app.features.games.GameModeController.setActive(true)
+            }
+        }
+    }
+    // fork:voice-control - phase 4: carry out each understood command (VoiceCommandRouter decides what).
+    val latestSubmitSearch = rememberUpdatedState<(String, String) -> Unit> { q, confident -> submitSearch(q, confident) }
+    LaunchedEffect(navController) {
+        val voice = com.nuvio.app.features.voice.VoiceControlRepository
+        // Loaded at start, not first on opening its settings page: the wake word listens from launch,
+        // and the model is warm for the first push-to-talk.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { voice.ensureLoaded() }
+        fun carryOut(intent: com.nuvio.app.features.voice.VoiceIntent) {
+            val context = com.nuvio.app.features.voice.VoiceRouteContext(
+                playerActive = navController.currentDestination?.hasRoute<PlayerRoute>() == true,
+                musicLoaded = com.nuvio.app.features.music.MusicPlayback.player.state.value.isActive,
+                youTubeTabEnabled = com.nuvio.app.features.youtube.YouTubeFeedRepository.tabEnabled.value == true,
+                musicTabEnabled = com.nuvio.app.features.music.library.MusicLibraryRepository.state.value.settings.tabEnabled,
+                liveTvShown = com.nuvio.app.features.iptv.IptvRepository.settings.value.tabShown,
+                discoverShown = ThemeSettingsRepository.desktopDiscoverTabVisible.value,
+                detailsShown = com.nuvio.app.features.voice.VoiceScreenTargets.detailsPlay != null &&
+                    navController.currentDestination?.hasRoute<DetailRoute>() == true,
+                // Set only while a source list is drawn (the picker panel, or the full sources screen).
+                sourcesShown = com.nuvio.app.features.voice.VoiceScreenTargets.sources != null,
+            )
+            fun showTabs() {
+                if (navController.currentDestination?.hasRoute<TabsRoute>() != true) {
+                    navController.navigate(TabsRoute) {
+                        popUpTo<TabsRoute> { inclusive = false }
+                        launchSingleTop = true
+                    }
+                }
+            }
+            fun openTab(tab: AppScreenTab) {
+                showTabs()
+                if (selectedTab != tab) latestRootTabClick.value(tab)
+            }
+            when (val action = com.nuvio.app.features.voice.routeVoiceIntent(intent, context)) {
+                is com.nuvio.app.features.voice.VoiceAction.OpenTab -> openTab(
+                    when (action.destination) {
+                        com.nuvio.app.features.voice.VoiceDestination.Home -> AppScreenTab.Home
+                        com.nuvio.app.features.voice.VoiceDestination.Search -> AppScreenTab.Search
+                        com.nuvio.app.features.voice.VoiceDestination.Discover -> AppScreenTab.Discover
+                        com.nuvio.app.features.voice.VoiceDestination.Library -> AppScreenTab.Library
+                        com.nuvio.app.features.voice.VoiceDestination.LiveTv -> AppScreenTab.LiveTv
+                        com.nuvio.app.features.voice.VoiceDestination.Music -> AppScreenTab.Music
+                        com.nuvio.app.features.voice.VoiceDestination.YouTube -> AppScreenTab.YouTube
+                        com.nuvio.app.features.voice.VoiceDestination.Settings -> AppScreenTab.Settings
+                        com.nuvio.app.features.voice.VoiceDestination.Calendar -> AppScreenTab.Home // routed as OpenCalendar
+                    },
+                )
+                com.nuvio.app.features.voice.VoiceAction.OpenCalendar -> navController.navigateIfResumed(CalendarRoute)
+                is com.nuvio.app.features.voice.VoiceAction.SearchVideos -> {
+                    showTabs()
+                    searchQuery = action.query
+                    latestSubmitSearch.value(action.query, action.confidentQuery)
+                }
+                is com.nuvio.app.features.voice.VoiceAction.SearchYouTube -> {
+                    openTab(AppScreenTab.YouTube)
+                    com.nuvio.app.features.youtube.YouTubeTopBarSearch.searchFor(action.query)
+                }
+                is com.nuvio.app.features.voice.VoiceAction.SearchMusic -> {
+                    openTab(AppScreenTab.Music)
+                    com.nuvio.app.features.music.MusicTopBarSearch.searchFor(action.query)
+                }
+                is com.nuvio.app.features.voice.VoiceAction.FocusSearch -> when (action.scope) {
+                    com.nuvio.app.features.voice.VoiceSearchScope.YouTube -> {
+                        openTab(AppScreenTab.YouTube)
+                        com.nuvio.app.features.youtube.YouTubeTopBarSearch.requestFocus()
+                    }
+                    com.nuvio.app.features.voice.VoiceSearchScope.Music -> {
+                        openTab(AppScreenTab.Music)
+                        com.nuvio.app.features.music.MusicTopBarSearch.requestFocus()
+                    }
+                    else -> {
+                        showTabs()
+                        latestRootTabClick.value(AppScreenTab.Search)
+                    }
+                }
+                is com.nuvio.app.features.voice.VoiceAction.Player -> {
+                    val player = com.nuvio.app.features.voice.VoicePlayback.player
+                    if (player == null) voice.showOutcome("The player is not ready")
+                    else player.control(action.command)?.let(voice::showOutcome)
+                }
+                is com.nuvio.app.features.voice.VoiceAction.Music -> {
+                    val music = com.nuvio.app.features.music.MusicPlayback.player
+                    when (action.command) {
+                        com.nuvio.app.features.voice.VoicePlaybackCommand.Play -> music.resume()
+                        com.nuvio.app.features.voice.VoicePlaybackCommand.Pause -> music.pause()
+                        com.nuvio.app.features.voice.VoicePlaybackCommand.Next -> music.next()
+                        is com.nuvio.app.features.voice.VoicePlaybackCommand.Seek ->
+                            music.seekTo((music.state.value.positionMs + action.command.deltaMs).coerceAtLeast(0L))
+                        com.nuvio.app.features.voice.VoicePlaybackCommand.Previous -> music.previous()
+                        is com.nuvio.app.features.voice.VoicePlaybackCommand.SeekTo -> music.seekTo(action.command.positionMs)
+                        is com.nuvio.app.features.voice.VoicePlaybackCommand.VolumeChange ->
+                            music.setVolume(music.state.value.volume + action.command.percent)
+                        is com.nuvio.app.features.voice.VoicePlaybackCommand.VolumeSet -> music.setVolume(action.command.percent)
+                        // Refused by the router: video-only.
+                        is com.nuvio.app.features.voice.VoicePlaybackCommand.Speed,
+                        com.nuvio.app.features.voice.VoicePlaybackCommand.SkipSegment,
+                        is com.nuvio.app.features.voice.VoicePlaybackCommand.Mute,
+                        com.nuvio.app.features.voice.VoicePlaybackCommand.NextSubtitles,
+                        com.nuvio.app.features.voice.VoicePlaybackCommand.NextAudio -> Unit
+                    }
+                }
+                com.nuvio.app.features.voice.VoiceAction.ClosePlayer -> {
+                    val player = com.nuvio.app.features.voice.VoicePlayback.player
+                    if (player != null) player.close() else voice.showOutcome("Nothing is playing")
+                }
+                com.nuvio.app.features.voice.VoiceAction.PlayTitle -> {
+                    val play = com.nuvio.app.features.voice.VoiceScreenTargets.detailsPlay
+                    if (play == null) voice.showOutcome("Open a title first") else play()
+                }
+                is com.nuvio.app.features.voice.VoiceAction.PickSource -> {
+                    val pick = com.nuvio.app.features.voice.VoiceScreenTargets.sources
+                    if (pick == null) voice.showOutcome("The source list is not open") else pick(action.number)?.let(voice::showOutcome)
+                }
+                is com.nuvio.app.features.voice.VoiceAction.PressKey -> {
+                    val press = com.nuvio.app.features.voice.VoiceScreenTargets.pressKey
+                    if (press == null || !press(action.key, action.count)) voice.showOutcome("Bring Nuvio to the front first")
+                }
+                com.nuvio.app.features.voice.VoiceAction.Back -> {
+                    val player = com.nuvio.app.features.voice.VoicePlayback.player.takeIf { context.playerActive }
+                    if (player != null) player.goBack() else com.nuvio.app.core.ui.DesktopNavigationGestureBridge.requestBack()
+                }
+                is com.nuvio.app.features.voice.VoiceAction.Refuse -> voice.showOutcome(action.message)
+            }
+        }
+        voice.intents.collect { intent ->
+            if (intent is com.nuvio.app.features.voice.VoiceIntent.Chain) {
+                // "go right one and select": one step at a time, each routed against the screen as the
+                // step before left it (a press of Play opens the source list the next step picks from).
+                intent.steps.forEachIndexed { index, step ->
+                    if (index > 0) kotlinx.coroutines.delay(com.nuvio.app.features.voice.VOICE_CHAIN_STEP_MS)
+                    carryOut(step)
+                }
+            } else {
+                carryOut(intent)
+            }
+        }
+    }
     LaunchedEffect(navController) {
         AppShortcutBridge.events.collect { action ->
             if (navController.currentDestination?.hasRoute<PlayerRoute>() == true) return@collect
@@ -1739,6 +2011,13 @@ private fun MainAppContent(
                 navController.currentDestination?.hasRoute<TabsRoute>() == true
             ) {
                 com.nuvio.app.features.music.MusicTopBarSearch.requestFocus()
+                return@collect
+            }
+            // fork:youtube-mode - and on the YouTube tab, to its search box.
+            if (action == AppShortcutAction.OpenSearch && selectedTab == AppScreenTab.YouTube &&
+                navController.currentDestination?.hasRoute<TabsRoute>() == true
+            ) {
+                com.nuvio.app.features.youtube.YouTubeTopBarSearch.requestFocus()
                 return@collect
             }
             when (action) {
@@ -1751,14 +2030,23 @@ private fun MainAppContent(
                     }
                     latestRootTabClick.value(if (selectedTab == AppScreenTab.Music) AppScreenTab.Home else AppScreenTab.Music)
                 }
+                AppShortcutAction.OpenYouTube -> {
+                    // Likewise nothing while the YouTube tab is turned off.
+                    if (com.nuvio.app.features.youtube.YouTubeFeedRepository.tabEnabled.value != true) return@collect
+                    navController.navigate(TabsRoute) {
+                        popUpTo<TabsRoute> { inclusive = false }
+                        launchSingleTop = true
+                    }
+                    latestRootTabClick.value(if (selectedTab == AppScreenTab.YouTube) AppScreenTab.Home else AppScreenTab.YouTube)
+                }
                 AppShortcutAction.GoHome,
                 AppShortcutAction.OpenSearch,
                 AppShortcutAction.OpenDiscover,
                 AppShortcutAction.OpenLiveTv,
                 AppShortcutAction.OpenLibrary -> {
-                    // Live TV only exists once a playlist does; the key then does nothing.
+                    // Live TV only while it is in the navigation; the key then does nothing.
                     if (action == AppShortcutAction.OpenLiveTv &&
-                        com.nuvio.app.features.iptv.IptvRepository.settings.value.playlists.isEmpty()
+                        !com.nuvio.app.features.iptv.IptvRepository.settings.value.tabShown
                     ) {
                         return@collect
                     }
@@ -1824,7 +2112,12 @@ private fun MainAppContent(
     val streamPickerOpen by remember {
         StreamPickerController.request.map { it != null }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = StreamPickerController.isOpen)
-    LaunchedEffect(selectedTab, currentBackStackEntry, gameModeActive, startupOverlayVisible, streamPickerOpen) {
+    // And the playlist windows: an open playlist, and the add-to-playlist picker.
+    val playlistAddOpen by remember {
+        com.nuvio.app.features.playlist.PlaylistAddController.target.map { it != null }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
+    val playlistWindowOpen = openPlaylistId != null || playlistAddOpen
+    LaunchedEffect(selectedTab, currentBackStackEntry, gameModeActive, startupOverlayVisible, streamPickerOpen, playlistWindowOpen) {
         val onTabsWithHomeStyleTab = (
             selectedTab == AppScreenTab.Home ||
                 selectedTab == AppScreenTab.Search ||
@@ -1837,7 +2130,7 @@ private fun MainAppContent(
         // that would paint straight over it — so the hero must count as "not home" while it is up.
         HomeHeroTrailerGate.setHomeActive(
             (onTabsWithHomeStyleTab || onFolderDetail) && !gameModeActive && startupOverlayVisible == null &&
-                !streamPickerOpen,
+                !streamPickerOpen && !playlistWindowOpen,
         )
     }
 
@@ -3024,7 +3317,8 @@ private fun MainAppContent(
                 selectedPosterActionTarget != null || selectedContinueWatchingForActions != null,
             )
             // fork:music - a film on screen pauses the music player and takes its bar away.
-            val musicPlayerHidden = currentBackStackEntry?.destination?.hasRoute<PlayerRoute>() == true
+            // fork:pip-browse - and so does the film in its corner box over the app.
+            val musicPlayerHidden = currentBackStackEntry?.destination?.hasRoute<PlayerRoute>() == true || browsePipActive
             val musicBarInset = com.nuvio.app.features.music.rememberMusicBarInset(musicPlayerHidden)
             // The album and artist pages paint under the bar themselves, so the shell must not pad them.
             val musicPageTakesInset = currentBackStackEntry?.destination?.isMusicFullBleedPage() == true
@@ -3053,6 +3347,9 @@ private fun MainAppContent(
                     com.nuvio.app.features.music.LocalMusicBarInset provides
                         (if (musicPageTakesInset) musicBarInset else 0.dp), // fork:music
                 ) {
+                // fork:youtube-mini-player - where the tab the mini player draws was left, kept from one
+                // video's player to the next (each player route has its own saved state, gone with it).
+                val youTubeMiniStateHolder = rememberSaveableStateHolder()
                 NavHost(
                     navController = navController,
                     startDestination = TabsRoute,
@@ -3316,12 +3613,72 @@ private fun MainAppContent(
                         Box(modifier = Modifier.fillMaxSize())
                         return@composable
                     }
-                    DisposableEffect(route.launchId) {
-                        PlayerHandoff.routeEntered()
-                        com.nuvio.app.features.librarypvr.LibraryPvrScheduler.setPlaybackActive(true)
-                        onDispose {
-                            com.nuvio.app.features.librarypvr.LibraryPvrScheduler.setPlaybackActive(false)
-                            PlayerHandoff.routeLeft()
+                    // fork:pip-browse - a video left playing in the corner box ends when another opens:
+                    // closed as its X would (progress saved), before this one (or its pre-show) starts.
+                    val replacingCornerPlayer = hostedPlayer?.let { it.detached && it.launchId != route.launchId } == true
+                    if (replacingCornerPlayer) {
+                        LaunchedEffect(Unit) {
+                            com.nuvio.app.features.player.PlayerBrowsePip.requestClose()
+                            kotlinx.coroutines.delay(1_000)
+                            hostedPlayer?.takeIf { it.detached && it.launchId != route.launchId }?.let(endDetachedPlayer)
+                        }
+                        Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+                        return@composable
+                    }
+                    // fork:pip-browse - with the setting on, the player is drawn outside the graph
+                    // (PlayerHostLayer) so PiP can take this route away and leave it playing. Decided
+                    // once per launch; coming back from the corner box picks the same player up.
+                    val reattachingHostedPlayer = remember(route.launchId) { hostedPlayer?.launchId == route.launchId }
+                    val openInBox = remember(route.launchId) { pendingBoxLaunchId == route.launchId }
+                    val hosted = remember(route.launchId) {
+                        when {
+                            reattachingHostedPlayer -> hostedPlayer
+                            openInBox -> com.nuvio.app.features.player.HostedPlayer(route.launchId).also { it.detached = true }
+                            com.nuvio.app.features.player.PlayerBrowsePip.enabled.value &&
+                                launch.autoPlayMode != PlayerAutoPlayMode.Playlist ->
+                                com.nuvio.app.features.player.HostedPlayer(route.launchId)
+                            else -> null
+                        }
+                    }
+                    if (hosted == null) {
+                        DisposableEffect(route.launchId) {
+                            PlayerHandoff.routeEntered()
+                            com.nuvio.app.features.librarypvr.LibraryPvrScheduler.setPlaybackActive(true)
+                            onDispose {
+                                com.nuvio.app.features.librarypvr.LibraryPvrScheduler.setPlaybackActive(false)
+                                PlayerHandoff.routeLeft()
+                            }
+                        }
+                    } else {
+                        // Back on screen from the corner box: the player fills the window again.
+                        LaunchedEffect(hosted) {
+                            if (reattachingHostedPlayer && hosted.detached) {
+                                hosted.detached = false
+                                com.nuvio.app.features.player.PlayerBrowsePip.setActive(false)
+                            }
+                        }
+                        // Handed over to from the box: published as detached (below), so this route can go at once.
+                        if (openInBox) {
+                            LaunchedEffect(hosted) {
+                                pendingBoxLaunchId = null
+                                com.nuvio.app.features.player.PlayerBrowsePip.endHandoff(stillActive = true)
+                                if (navController.currentBackStackEntry?.id == backStackEntry.id) navController.popBackStack()
+                            }
+                        }
+                        // The player's PiP button: this route goes and the player plays on in the corner.
+                        LaunchedEffect(hosted) {
+                            com.nuvio.app.features.player.PlayerBrowsePip.enterRequests.drop(1).collect {
+                                if (navController.currentBackStackEntry?.id != backStackEntry.id) return@collect
+                                hosted.detached = true
+                                com.nuvio.app.features.player.PlayerBrowsePip.setActive(true)
+                                navController.popBackStack()
+                            }
+                        }
+                        // Left any other way (Back, the end, a screen pushed over it) the player goes with it.
+                        DisposableEffect(hosted) {
+                            onDispose {
+                                if (!hosted.detached && hostedPlayer === hosted) hostedPlayer = null
+                            }
                         }
                     }
                     LaunchedEffect(launch.videoId) {
@@ -3331,6 +3688,14 @@ private fun MainAppContent(
                         navController = navController,
                         backStackEntry = backStackEntry,
                         beforePop = {
+                            // fork:youtube-mini-player - which path closed a YouTube video (Nov 4: Escape
+                            // sometimes closed it instead of going to the mini player).
+                            if (launch.parentMetaType == com.nuvio.app.features.youtube.YOUTUBE_META_TYPE) {
+                                val caller = Throwable().stackTraceToString().lineSequence()
+                                    .filter { "com.nuvio" in it && "rememberGuardedPopBackStack" !in it }
+                                    .drop(1).take(6).joinToString(" < ") { it.trim().removePrefix("at ") }
+                                co.touchlab.kermit.Logger.withTag("YouTubeMiniPlayer").i { "player closed from: $caller" }
+                            }
                             lastPlayerExitBackMark = TimeSource.Monotonic.markNow()
                             ResumePromptRepository.markPlayerExitedNormally()
                             PlayerLaunchStore.remove(route.launchId)
@@ -3339,10 +3704,62 @@ private fun MainAppContent(
                             }
                         },
                     )
+                    // fork:youtube-mini-player - the YouTube tab the player draws around the video while it
+                    // plays on in its corner box (YouTubeWatchLayout.browsing). A video picked there hands this
+                    // player over to it, behind the same shield as a playlist moving on, and opens it in full;
+                    // the tab's settings button closes the player first (a route pushed over it would end it).
+                    if (launch.parentMetaType == com.nuvio.app.features.youtube.YOUTUBE_META_TYPE) {
+                        val latestOnBackFromPlayer by rememberUpdatedState(onBackFromPlayer)
+                        val miniPlayerPage: @Composable (Modifier) -> Unit = remember(route.launchId) {
+                            { pageModifier ->
+                                youTubeMiniStateHolder.SaveableStateProvider("youtube-mini-player") {
+                                    com.nuvio.app.features.youtube.YouTubeTabScreen(
+                                        onPlay = { next ->
+                                            if (navController.currentBackStackEntry?.id == backStackEntry.id) {
+                                                // The shield first: from the corner box it covers only the video.
+                                                PlayerHandoff.holdShield()
+                                                com.nuvio.app.features.youtube.YouTubeWatchLayout.stopBrowsing()
+                                                lastPlayerExitBackMark = TimeSource.Monotonic.markNow()
+                                                ResumePromptRepository.markPlayerExitedNormally()
+                                                PlayerLaunchStore.remove(route.launchId)
+                                                navController.popBackStack()
+                                                coroutineScope.launch {
+                                                    withTimeoutOrNull(PLAYLIST_HANDOFF_DISPOSE_TIMEOUT_MS) {
+                                                        PlayerHandoff.activeRoutes.first { it == 0 }
+                                                    }
+                                                    navController.navigateToPlayer(next)
+                                                }
+                                            }
+                                        },
+                                        onOpenSettings = {
+                                            com.nuvio.app.features.youtube.YouTubeWatchLayout.closeFromCorner()
+                                            latestOnBackFromPlayer()
+                                            requestedSettingsPageName = "YouTubeAccount"
+                                            handleRootTabClick(AppScreenTab.Settings)
+                                        },
+                                        modifier = pageModifier,
+                                        // The tab back on screen once this player goes opens it, not this one.
+                                        opensQueueNext = false,
+                                    )
+                                }
+                            }
+                        }
+                        DisposableEffect(miniPlayerPage) {
+                            com.nuvio.app.features.youtube.YouTubeMiniPlayerHost.page = miniPlayerPage
+                            onDispose {
+                                if (com.nuvio.app.features.youtube.YouTubeMiniPlayerHost.page === miniPlayerPage) {
+                                    com.nuvio.app.features.youtube.YouTubeMiniPlayerHost.page = null
+                                }
+                            }
+                        }
+                    }
                     // fork:preroll - the pre-show owns the screen until it finishes (module hook, no re-indent).
-                    if (!com.nuvio.app.features.preroll.prerollGateCleared(route.launchId.toString(), launch)) {
+                    // fork:pip-browse - not again for the player coming back from the corner box.
+                    if (!reattachingHostedPlayer && !openInBox && !com.nuvio.app.features.preroll.prerollGateCleared(route.launchId.toString(), launch)) {
                         return@composable
                     }
+                    // fork:pip-browse - drawn here, or handed to PlayerHostLayer (see `hosted` above).
+                    val playerContent: @Composable (Modifier) -> Unit = { playerModifier ->
                     PlayerScreen(
                         title = launch.title,
                         sourceUrl = launch.sourceUrl,
@@ -3392,11 +3809,73 @@ private fun MainAppContent(
                         },
                         onOpenPartyMedia = ::openPartyMedia,
                         stream = launch.stream,
-                        onBack = onBackFromPlayer,
+                        // fork:pip-browse - from the corner box there is no route to pop: the player just ends.
+                        onBack = if (hosted == null) {
+                            onBackFromPlayer
+                        } else {
+                            { if (hosted.detached) endDetachedPlayer(hosted) else onBackFromPlayer() }
+                        },
                         onPlaybackCompleted = completed@{
+                            if (hosted != null && hosted.detached) {
+                                // fork:pip-browse - in the corner box the YouTube queue (or a related pick)
+                                // carries on in the box; anything else just ends there.
+                                val boxYouTubeId = launch.parentMetaId
+                                    .takeIf { launch.parentMetaType == com.nuvio.app.features.youtube.YOUTUBE_META_TYPE }
+                                    ?.removePrefix(com.nuvio.app.features.youtube.YOUTUBE_META_ID_PREFIX)
+                                if (boxYouTubeId == null || !com.nuvio.app.features.youtube.YouTubePlayQueue.followsOn(boxYouTubeId)) {
+                                    endDetachedPlayer(hosted)
+                                    return@completed
+                                }
+                                com.nuvio.app.features.player.PlayerBrowsePip.beginHandoff()
+                                coroutineScope.launch {
+                                    val next = com.nuvio.app.features.youtube.YouTubePlayQueue.handOffNext(boxYouTubeId)
+                                    // Closed from the box meanwhile: nothing to hand over from.
+                                    if (hostedPlayer !== hosted) {
+                                        com.nuvio.app.features.player.PlayerBrowsePip.endHandoff(stillActive = false)
+                                        return@launch
+                                    }
+                                    endDetachedPlayer(hosted)
+                                    if (next == null) {
+                                        com.nuvio.app.features.player.PlayerBrowsePip.endHandoff(stillActive = false)
+                                        return@launch
+                                    }
+                                    withTimeoutOrNull(PLAYLIST_HANDOFF_DISPOSE_TIMEOUT_MS) {
+                                        PlayerHandoff.activeRoutes.first { it == 0 }
+                                    }
+                                    val nextId = PlayerLaunchStore.put(next)
+                                    pendingBoxLaunchId = nextId
+                                    navController.navigate(PlayerRoute(launchId = nextId))
+                                }
+                                return@completed
+                            }
                             lastPlayerExitBackMark = TimeSource.Monotonic.markNow()
                             ResumePromptRepository.markPlayerExitedNormally()
                             PlayerLaunchStore.remove(route.launchId)
+                            // fork:youtube-mode - a YouTube playlist being played through: straight on to
+                            // its next video, the way the app's playlists hand over (see handOffPlaylistEntry),
+                            // its streams resolved before this player goes so a failure just returns to the tab.
+                            val youTubeVideoId = launch.parentMetaId
+                                .takeIf { launch.parentMetaType == com.nuvio.app.features.youtube.YOUTUBE_META_TYPE }
+                                ?.removePrefix(com.nuvio.app.features.youtube.YOUTUBE_META_ID_PREFIX)
+                            if (youTubeVideoId != null && com.nuvio.app.features.youtube.YouTubePlayQueue.followsOn(youTubeVideoId)) {
+                                val entryId = backStackEntry.id
+                                coroutineScope.launch {
+                                    val next = com.nuvio.app.features.youtube.YouTubePlayQueue.handOffNext(youTubeVideoId)
+                                    // Left by Back meanwhile: nothing of this player's to close.
+                                    if (navController.currentBackStackEntry?.id != entryId) return@launch
+                                    if (next == null) {
+                                        navController.popBackStack()
+                                        return@launch
+                                    }
+                                    PlayerHandoff.holdShield()
+                                    navController.popBackStack()
+                                    withTimeoutOrNull(PLAYLIST_HANDOFF_DISPOSE_TIMEOUT_MS) {
+                                        PlayerHandoff.activeRoutes.first { it == 0 }
+                                    }
+                                    navController.navigateToPlayer(next)
+                                }
+                                return@completed
+                            }
                             val playlistPlayback = PlaylistPlaybackSession.current()
                                 ?.takeIf { launch.autoPlayMode == PlayerAutoPlayMode.Playlist }
                             if (playlistPlayback != null) {
@@ -3469,8 +3948,20 @@ private fun MainAppContent(
                                 }
                             }
                         },
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = playerModifier,
                     )
+                    }
+                    if (hosted == null) {
+                        playerContent(Modifier.fillMaxSize())
+                    } else {
+                        // fork:pip-browse - PlayerHostLayer draws it; this route holds the screen behind it.
+                        SideEffect {
+                            hosted.content = playerContent
+                            if (hostedPlayer !== hosted) hostedPlayer = hosted
+                        }
+                        // Opening straight into the box, this route is gone in a frame: nothing to black out.
+                        if (!openInBox) Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+                    }
                 }
                 composable<CatalogRoute> { backStackEntry ->
                     val route = backStackEntry.toRoute<CatalogRoute>()
@@ -3948,6 +4439,11 @@ private fun MainAppContent(
                                                 handleRootTabClick(AppScreenTab.Settings)
                                             },
                                             onMusicNavigate = { navController.navigateIfResumed(it) }, // fork:music
+                                            onPlayYouTube = { navController.navigateToPlayer(it) }, // fork:youtube-mode
+                                            onYouTubeSettingsClick = {
+                                                requestedSettingsPageName = "YouTubeAccount"
+                                                handleRootTabClick(AppScreenTab.Settings)
+                                            },
                                         )
                                     }
 
@@ -3976,6 +4472,7 @@ private fun MainAppContent(
                                             selectedTab = selectedTab,
                                             onTabSelected = ::handleRootTabClick,
                                             onLeaveMusic = { handleRootTabClick(lastTabBeforeMusic) }, // fork:music-navbar
+                                            onLeaveYouTube = { handleRootTabClick(lastTabBeforeMusic) }, // fork:youtube-mode
                                             onProfileSelected = onProfileSelected,
                                             onAddProfileRequested = onSwitchProfile,
                                             // TV mode docks the source picker into the home hero, right where
@@ -3993,6 +4490,7 @@ private fun MainAppContent(
                                                     selectedTab == AppScreenTab.Search ||
                                                     selectedTab == AppScreenTab.LiveTv ||
                                                     selectedTab == AppScreenTab.Music || // fork:music
+                                                    selectedTab == AppScreenTab.YouTube || // fork:youtube-mode
                                                     selectedTab == AppScreenTab.Settings
                                                 ),
                                             searchOverlayActive = searchOverlayActive,
@@ -4001,27 +4499,7 @@ private fun MainAppContent(
                                             searchQuery = searchQuery,
                                             onSearchQueryChange = { searchQuery = it },
                                             searchFocusRequestCount = searchFocusRequestCount,
-                                            onSearchSubmit = { q ->
-                                                val trimmed = q.trim()
-                                                submittedSearchQuery = trimmed
-                                                searchOverlayActive = false
-                                                handleRootTabClick(AppScreenTab.Search)
-                                                navigateToContentCount++
-                                                // Results load as usual; if the query can only mean one
-                                                // title, its details open on top once that's known, so
-                                                // Back lands on the full results.
-                                                confidentSearchJob[0]?.cancel()
-                                                confidentSearchJob[0] = coroutineScope.launch {
-                                                    val match = com.nuvio.app.features.search.ConfidentSearch.resolve(trimmed)
-                                                        ?: return@launch
-                                                    // Not if the user has already opened something or moved on.
-                                                    val onResults = navController.currentBackStackEntry
-                                                        ?.destination?.hasRoute<TabsRoute>() == true
-                                                    if (onResults && selectedTab == AppScreenTab.Search && submittedSearchQuery == trimmed) {
-                                                        navController.navigateIfResumed(DetailRoute(type = match.type, id = match.id))
-                                                    }
-                                                }
-                                            },
+                                            onSearchSubmit = { q -> submitSearch(q) },
                                             onNavigateToContent = { navigateToContentCount++ },
                                         )
                                     }
@@ -4068,6 +4546,17 @@ private fun MainAppContent(
                         }
                     }
                 }
+                // fork:pip-browse - the player drawn outside the graph: over the screens as its route
+                // was, or in its corner box over the app once PiP took the route away.
+                val currentPlayerLaunchId = remember(currentBackStackEntry) {
+                    currentBackStackEntry
+                        ?.takeIf { it.destination.hasRoute<PlayerRoute>() }
+                        ?.let { runCatching { it.toRoute<PlayerRoute>().launchId }.getOrNull() }
+                }
+                com.nuvio.app.features.player.PlayerHostLayer(
+                    hosted = hostedPlayer,
+                    currentPlayerLaunchId = currentPlayerLaunchId,
+                )
                 }
                 }
             }
@@ -4405,6 +4894,9 @@ private fun MainAppContent(
                 onRemove = {
                     selectedContinueWatchingForActions?.let(WatchProgressRepository::dismissContinueWatchingCard)
                 },
+                onMarkWatched = selectedContinueWatchingForActions
+                    ?.takeIf { it.canMarkWatched() }
+                    ?.let { item -> { WatchingActions.markContinueWatchingWatched(item) } },
                 zoomAnchor = selectedContinueWatchingAnchor,
                 zoomHazeState = posterOverlayHazeState,
                 contextMenuPosition = selectedContinueWatchingMenuPosition,
@@ -4478,6 +4970,19 @@ private fun MainAppContent(
                 exit = fadeOut(androidx.compose.animation.core.tween(400)),
             ) {
                 AppLaunchOverlay(modifier = Modifier.fillMaxSize())
+            }
+
+            // fork:voice-control - the push-to-talk pill; a bare Box takes no input, so the screen below stays usable.
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                com.nuvio.app.features.voice.VoiceControlOverlay()
+            }
+
+            // Settings > Advanced > Memory overlay. Draws nothing when off; over the player the HUD
+            // shows it instead, since the video surface covers this layer.
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
+                com.nuvio.app.core.diagnostics.MemoryDiagnosticsOverlay(
+                    modifier = Modifier.padding(top = 16.dp, end = 16.dp),
+                )
             }
 
             NuvioFloatingPrompt(
@@ -4658,6 +5163,7 @@ private fun MainAppContent(
                             responseHeaders = emptyMap(),
                             filename = stream.behaviorHints.filename,
                             videoSize = stream.behaviorHints.videoSize,
+                            videoHash = stream.behaviorHints.videoHash,
                             infoHash = infoHash,
                             fileIdx = stream.p2pFileIdx,
                             sources = stream.sources,
@@ -4783,6 +5289,7 @@ private fun MainAppContent(
                                 behaviorHints = StreamBehaviorHints(
                                     filename = cached.filename,
                                     videoSize = cached.videoSize,
+                                    videoHash = cached.videoHash,
                                     bingeGroup = cached.bingeGroup,
                                 ),
                             )
@@ -4806,6 +5313,7 @@ private fun MainAppContent(
                             behaviorHints = StreamBehaviorHints(
                                 filename = cached.filename,
                                 videoSize = cached.videoSize,
+                                videoHash = cached.videoHash,
                                 bingeGroup = cached.bingeGroup,
                             ),
                         )
@@ -4955,6 +5463,7 @@ private fun MainAppContent(
                             responseHeaders = sanitizePlaybackResponseHeaders(stream.behaviorHints.proxyHeaders?.response),
                             filename = stream.behaviorHints.filename,
                             videoSize = stream.behaviorHints.videoSize,
+                            videoHash = stream.behaviorHints.videoHash,
                             bingeGroup = stream.behaviorHints.bingeGroup,
                             streamType = stream.streamType,
                             sourceIdentityKey = selectedSourceIdentityKey,
@@ -5157,6 +5666,7 @@ private fun MainAppContent(
                             responseHeaders = sanitizePlaybackResponseHeaders(stream.behaviorHints.proxyHeaders?.response),
                             filename = stream.behaviorHints.filename,
                             videoSize = stream.behaviorHints.videoSize,
+                            videoHash = stream.behaviorHints.videoHash,
                             bingeGroup = stream.behaviorHints.bingeGroup,
                             streamType = stream.streamType,
                             sourceIdentityKey = sourceIdentityKey,
@@ -5402,7 +5912,7 @@ private fun MainAppContent(
             // finishes, which during a binge is mid auto-play into the next episode.
             val isPlaybackRouteActive =
                 currentBackStackEntry?.destination?.hasRoute<PlayerRoute>() == true ||
-                    streamPickerRequest != null
+                    streamPickerRequest != null || browsePipActive // fork:pip-browse
             RatingPromptHost(isSuppressed = isPlaybackRouteActive)
 
             // ARI: the local per-episode prompt. Queued behind the provider-backed prompt above so
@@ -5410,7 +5920,7 @@ private fun MainAppContent(
             // than stacking both dialogs at once.
             EpisodeRatingPromptHost(
                 isPlayerOpen = currentBackStackEntry?.destination?.hasRoute<PlayerRoute>() == true,
-                isSuppressed = streamPickerRequest != null ||
+                isSuppressed = streamPickerRequest != null || browsePipActive ||
                     isProviderRatingPromptVisible(isPlaybackRouteActive),
             )
 
@@ -5674,6 +6184,7 @@ private fun tabsDiscordBrowsingActivity(
         selectedTab == AppScreenTab.Discover -> browsingActivity(localizedString(Res.string.discord_presence_browsing_discover))
         selectedTab == AppScreenTab.LiveTv -> browsingActivity(localizedString(Res.string.discord_presence_browsing_live_tv))
         selectedTab == AppScreenTab.Music -> browsingActivity("Browsing Music") // fork:music
+        selectedTab == AppScreenTab.YouTube -> browsingActivity("Browsing YouTube") // fork:youtube-mode
         selectedTab == AppScreenTab.Settings -> settingsBrowsingActivity()
         else -> browsingActivity(localizedString(Res.string.discord_presence_browsing_nuvio))
     }
@@ -5772,6 +6283,8 @@ private fun AppTabHost(
     onNavigateToMusic: (() -> Unit)? = null,
     onLiveTvSettingsClick: () -> Unit = {},
     onMusicNavigate: (Any) -> Unit = {}, // fork:music
+    onPlayYouTube: (PlayerLaunch) -> Unit = {}, // fork:youtube-mode
+    onYouTubeSettingsClick: () -> Unit = {},
 ) {
     val tabStateHolder = rememberSaveableStateHolder()
     // A cloud item can be a folder (a season pack), so a poster click has to ask which file rather
@@ -5783,11 +6296,12 @@ private fun AppTabHost(
         // Live TV is its own screen, built and disposed like Settings, with HomeScreen kept behind it.
         val liveTvSelected = selectedTab == AppScreenTab.LiveTv
         val musicSelected = selectedTab == AppScreenTab.Music // fork:music - its own screen, like Live TV
-        val homeHidden = settingsSelected || liveTvSelected || musicSelected
+        val youTubeSelected = selectedTab == AppScreenTab.YouTube // fork:youtube-mode
+        val homeHidden = settingsSelected || liveTvSelected || musicSelected || youTubeSelected
         // The content tab HomeScreen shows; kept while Settings is up, so the hidden screen does
         // not change mode underneath it.
         var contentTab by remember {
-            mutableStateOf(selectedTab.takeIf { it != AppScreenTab.Settings && it != AppScreenTab.LiveTv && it != AppScreenTab.Music } ?: AppScreenTab.Home)
+            mutableStateOf(selectedTab.takeIf { it != AppScreenTab.Settings && it != AppScreenTab.LiveTv && it != AppScreenTab.Music && it != AppScreenTab.YouTube } ?: AppScreenTab.Home)
         }
         if (!homeHidden) contentTab = selectedTab
         // HomeScreen stays composed (hidden) while Settings is open, so switching back shows it at
@@ -5896,6 +6410,17 @@ private fun AppTabHost(
             } else {
                 // Switched off in Settings while it was the open tab: nothing to show here any more.
                 LaunchedEffect(Unit) { onNavigateToHome?.invoke() }
+            }
+        }
+
+        if (youTubeSelected) { // fork:youtube-mode
+            tabStateHolder.SaveableStateProvider(AppScreenTab.YouTube.name) {
+                com.nuvio.app.features.youtube.YouTubeTabScreen(
+                    onPlay = onPlayYouTube,
+                    onOpenSettings = onYouTubeSettingsClick,
+                    modifier = Modifier.fillMaxSize(),
+                    topChromePadding = topChromePadding,
+                )
             }
         }
 
@@ -6075,90 +6600,122 @@ private fun DesktopHoverSidebar(
                     .fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                DesktopSidebarItem(
-                    label = stringResource(Res.string.compose_nav_home),
-                    selected = selectedTab == AppScreenTab.Home,
-                    expanded = false,
-                    onClick = { selectTab(AppScreenTab.Home) },
-                ) { color ->
-                    Icon(
-                        imageVector = Icons.Filled.Home,
-                        contentDescription = stringResource(Res.string.compose_nav_home),
-                        modifier = Modifier.size(DesktopSidebarIconSize),
-                        tint = color,
-                    )
-                }
-                DesktopSidebarItem(
-                    label = stringResource(Res.string.compose_nav_search),
-                    selected = selectedTab == AppScreenTab.Search,
-                    expanded = false,
-                    onClick = { selectTab(AppScreenTab.Search) },
-                ) { color ->
-                    Icon(
-                        painter = painterResource(Res.drawable.sidebar_search),
-                        contentDescription = stringResource(Res.string.compose_nav_search),
-                        modifier = Modifier.size(DesktopSidebarIconSize),
-                        tint = color,
-                    )
-                }
-                if (discoverTabVisible) {
-                    DesktopSidebarItem(
-                        label = stringResource(Res.string.compose_nav_discover),
-                        selected = selectedTab == AppScreenTab.Discover,
-                        expanded = false,
-                        onClick = { selectTab(AppScreenTab.Discover) },
-                    ) { color ->
-                        Icon(
-                            imageVector = Icons.Rounded.Explore,
-                            contentDescription = stringResource(Res.string.compose_nav_discover),
-                            modifier = Modifier.size(DesktopSidebarIconSize),
-                            tint = color,
-                        )
+                // In the order set under Settings > Appearance > Navigation order (NavBarLayout.kt);
+                // Settings always comes last.
+                com.nuvio.app.features.navbar.rememberNavBarEntries().forEach { entry ->
+                    key(entry) {
+                        when (entry) {
+                            com.nuvio.app.features.navbar.NavBarEntry.Home -> DesktopSidebarItem(
+                                label = stringResource(Res.string.compose_nav_home),
+                                selected = selectedTab == AppScreenTab.Home,
+                                expanded = false,
+                                onClick = { selectTab(AppScreenTab.Home) },
+                            ) { color ->
+                                Icon(
+                                    imageVector = Icons.Filled.Home,
+                                    contentDescription = stringResource(Res.string.compose_nav_home),
+                                    modifier = Modifier.size(DesktopSidebarIconSize),
+                                    tint = color,
+                                )
+                            }
+                            com.nuvio.app.features.navbar.NavBarEntry.Search -> DesktopSidebarItem(
+                                label = stringResource(Res.string.compose_nav_search),
+                                selected = selectedTab == AppScreenTab.Search,
+                                expanded = false,
+                                onClick = { selectTab(AppScreenTab.Search) },
+                            ) { color ->
+                                Icon(
+                                    painter = painterResource(Res.drawable.sidebar_search),
+                                    contentDescription = stringResource(Res.string.compose_nav_search),
+                                    modifier = Modifier.size(DesktopSidebarIconSize),
+                                    tint = color,
+                                )
+                            }
+                            com.nuvio.app.features.navbar.NavBarEntry.Discover -> DesktopSidebarItem(
+                                label = stringResource(Res.string.compose_nav_discover),
+                                selected = selectedTab == AppScreenTab.Discover,
+                                expanded = false,
+                                onClick = { selectTab(AppScreenTab.Discover) },
+                            ) { color ->
+                                Icon(
+                                    imageVector = Icons.Rounded.Explore,
+                                    contentDescription = stringResource(Res.string.compose_nav_discover),
+                                    modifier = Modifier.size(DesktopSidebarIconSize),
+                                    tint = color,
+                                )
+                            }
+                            com.nuvio.app.features.navbar.NavBarEntry.LiveTv -> DesktopSidebarItem(
+                                label = stringResource(Res.string.iptv_settings_page),
+                                selected = selectedTab == AppScreenTab.LiveTv,
+                                expanded = false,
+                                onClick = { selectTab(AppScreenTab.LiveTv) },
+                            ) { color ->
+                                Icon(
+                                    imageVector = Icons.Rounded.LiveTv,
+                                    contentDescription = stringResource(Res.string.iptv_settings_page),
+                                    modifier = Modifier.size(DesktopSidebarIconSize),
+                                    tint = color,
+                                )
+                            }
+                            com.nuvio.app.features.navbar.NavBarEntry.Library ->
+                                LibraryNavigationContextMenu(modifier = Modifier.fillMaxWidth()) { contextModifier ->
+                                    DesktopSidebarItem(
+                                        label = stringResource(Res.string.compose_nav_library),
+                                        selected = selectedTab == AppScreenTab.Library,
+                                        expanded = false,
+                                        onClick = { selectTab(AppScreenTab.Library) },
+                                        modifier = contextModifier,
+                                    ) { color ->
+                                        Icon(
+                                            painter = painterResource(Res.drawable.sidebar_library),
+                                            contentDescription = stringResource(Res.string.compose_nav_library),
+                                            modifier = Modifier.size(DesktopSidebarIconSize),
+                                            tint = color,
+                                        )
+                                    }
+                                }
+                            com.nuvio.app.features.navbar.NavBarEntry.YouTube -> DesktopSidebarItem( // fork:youtube-mode
+                                label = "YouTube",
+                                selected = selectedTab == AppScreenTab.YouTube,
+                                expanded = false,
+                                onClick = { selectTab(AppScreenTab.YouTube) },
+                            ) { color ->
+                                Icon(
+                                    imageVector = Icons.Rounded.SmartDisplay,
+                                    contentDescription = "YouTube",
+                                    modifier = Modifier.size(DesktopSidebarIconSize),
+                                    tint = color,
+                                )
+                            }
+                            com.nuvio.app.features.navbar.NavBarEntry.Music -> DesktopSidebarItem( // fork:music
+                                label = "Music",
+                                selected = selectedTab == AppScreenTab.Music,
+                                expanded = false,
+                                onClick = { selectTab(AppScreenTab.Music) },
+                            ) { color ->
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = "Music",
+                                    modifier = Modifier.size(DesktopSidebarIconSize),
+                                    tint = color,
+                                )
+                            }
+                            // Not a tab: game mode opens over the app (GameModeController).
+                            com.nuvio.app.features.navbar.NavBarEntry.Games -> DesktopSidebarItem(
+                                label = "Games",
+                                selected = false,
+                                expanded = false,
+                                onClick = { com.nuvio.app.features.games.GameModeController.setActive(true) },
+                            ) { color ->
+                                Icon(
+                                    imageVector = Icons.Rounded.SportsEsports,
+                                    contentDescription = "Games",
+                                    modifier = Modifier.size(DesktopSidebarIconSize),
+                                    tint = color,
+                                )
+                            }
+                        }
                     }
-                }
-                if (liveTvTabVisible) {
-                    DesktopSidebarItem(
-                        label = stringResource(Res.string.iptv_settings_page),
-                        selected = selectedTab == AppScreenTab.LiveTv,
-                        expanded = false,
-                        onClick = { selectTab(AppScreenTab.LiveTv) },
-                    ) { color ->
-                        Icon(
-                            imageVector = Icons.Rounded.LiveTv,
-                            contentDescription = stringResource(Res.string.iptv_settings_page),
-                            modifier = Modifier.size(DesktopSidebarIconSize),
-                            tint = color,
-                        )
-                    }
-                }
-                LibraryNavigationContextMenu(modifier = Modifier.fillMaxWidth()) { contextModifier ->
-                    DesktopSidebarItem(
-                        label = stringResource(Res.string.compose_nav_library),
-                        selected = selectedTab == AppScreenTab.Library,
-                        expanded = false,
-                        onClick = { selectTab(AppScreenTab.Library) },
-                        modifier = contextModifier,
-                    ) { color ->
-                        Icon(
-                            painter = painterResource(Res.drawable.sidebar_library),
-                            contentDescription = stringResource(Res.string.compose_nav_library),
-                            modifier = Modifier.size(DesktopSidebarIconSize),
-                            tint = color,
-                        )
-                    }
-                }
-                if (com.nuvio.app.features.music.rememberMusicTabVisible()) DesktopSidebarItem( // fork:music
-                    label = "Music",
-                    selected = selectedTab == AppScreenTab.Music,
-                    expanded = false,
-                    onClick = { selectTab(AppScreenTab.Music) },
-                ) { color ->
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = "Music",
-                        modifier = Modifier.size(DesktopSidebarIconSize),
-                        tint = color,
-                    )
                 }
                 DesktopSidebarItem(
                     label = stringResource(Res.string.compose_settings_page_root),
@@ -6173,8 +6730,41 @@ private fun DesktopHoverSidebar(
                         tint = color,
                     )
                 }
+                DesktopSidebarVoiceItem() // fork:voice-control
             }
         }
+    }
+}
+
+/**
+ * fork:voice-control - push-to-talk from the sidebar, under Settings. Only there while voice control
+ * is on and has a model; lit while it listens. Its first composition is also what loads the voice
+ * settings (off the UI thread), which loads the model for the voice key and the controller too.
+ */
+@Composable
+private fun DesktopSidebarVoiceItem() {
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.nuvio.app.features.voice.VoiceControlRepository.ensureLoaded()
+        }
+    }
+    val voice by com.nuvio.app.features.voice.VoiceControlRepository.uiState.collectAsStateWithLifecycle()
+    if (!voice.ready) return
+    val session by com.nuvio.app.features.voice.VoiceControlRepository.session.collectAsStateWithLifecycle()
+    val active = session is com.nuvio.app.features.voice.VoiceSessionState.Listening ||
+        session is com.nuvio.app.features.voice.VoiceSessionState.Transcribing
+    DesktopSidebarItem(
+        label = "Voice command",
+        selected = active,
+        expanded = false,
+        onClick = com.nuvio.app.features.voice.VoiceControlRepository::toggleListening,
+    ) { color ->
+        Icon(
+            imageVector = Icons.Rounded.Mic,
+            contentDescription = "Voice command",
+            modifier = Modifier.size(DesktopSidebarIconSize),
+            tint = color,
+        )
     }
 }
 
@@ -6327,6 +6917,7 @@ private fun TabletFloatingTopBar(
     onSearchSubmit: (String) -> Unit = {},
     onNavigateToContent: () -> Unit = {},
     onLeaveMusic: () -> Unit = {}, // fork:music-navbar
+    onLeaveYouTube: () -> Unit = {}, // fork:youtube-mode
 ) {
     val tokens = MaterialTheme.nuvio
     val focusManager = LocalFocusManager.current
@@ -6335,15 +6926,19 @@ private fun TabletFloatingTopBar(
     val isSearchActive = searchOverlayActive || selectedTab == AppScreenTab.Search
     // fork:music-navbar - on the Music tab the bar holds the Music search instead of the tabs.
     val musicBarActive = selectedTab == AppScreenTab.Music && !isSearchActive
+    // fork:youtube-mode - and on the YouTube tab, the YouTube search.
+    val youTubeBarActive = selectedTab == AppScreenTab.YouTube && !isSearchActive
     val discoverTabVisible by remember {
         ThemeSettingsRepository.desktopDiscoverTabVisible
     }.collectAsStateWithLifecycle()
     val liveTvTabVisible = com.nuvio.app.features.iptv.rememberLiveTvTabVisible()
     val musicTabVisible = com.nuvio.app.features.music.rememberMusicTabVisible() // fork:music
-    val topBarWidth = FloatingTopBarWidth -
-        (if (discoverTabVisible) 0.dp else FloatingTopBarQuadrantWidth) +
-        (if (liveTvTabVisible) FloatingTopBarQuadrantWidth else 0.dp) -
-        (if (musicTabVisible) 0.dp else FloatingTopBarQuadrantWidth) // fork:music
+    val youTubeTabVisible = com.nuvio.app.features.youtube.rememberYouTubeTabVisible() // fork:youtube-mode
+    val navEntries = com.nuvio.app.features.navbar.rememberNavBarEntries()
+    // One slot per entry plus the profile's, each a little narrower as the bar fills (navBarSlotWidth),
+    // so a bar with every entry on grows more slowly instead of running across the window.
+    val topBarSlots = navEntries.size + 1
+    val topBarWidth = com.nuvio.app.features.navbar.navBarSlotWidth(topBarSlots) * topBarSlots
     // Right-clicking the Library quadrant hangs its quick-access menu off the bar the same way the
     // discover picker does. Only the nav row can open it, so entering search closes it.
     var libraryMenuVisible by remember(isSearchActive) { mutableStateOf(false) }
@@ -6352,7 +6947,7 @@ private fun TabletFloatingTopBar(
         // it and the menu is left floating over nothing.
         targetValue = when {
             hidden -> 0f
-            dimUntilHovered && !isSearchActive && !musicBarActive && !activationZoneHovered && !libraryMenuVisible -> 0f // fork:music-navbar
+            dimUntilHovered && !isSearchActive && !musicBarActive && !youTubeBarActive && !activationZoneHovered && !libraryMenuVisible -> 0f // fork:music-navbar
             else -> 1f
         },
         animationSpec = tween(durationMillis = 200),
@@ -6387,7 +6982,9 @@ private fun TabletFloatingTopBar(
     val pickerItemCount = pickerEntries.size
     // fork:music-navbar - the Music box on the bar offers its recent searches through the same attached panel. The
     // last ones shown are kept so the panel fades out on them rather than switching to the video history.
+    // fork:youtube-mode - and the YouTube box its own, through the same panel.
     val musicSuggestions = com.nuvio.app.features.music.MusicTopBarSearch.suggestions.takeIf { musicBarActive }
+        ?: com.nuvio.app.features.youtube.YouTubeTopBarSearch.suggestions.takeIf { youTubeBarActive }
     var lastMusicSuggestions by remember { mutableStateOf<com.nuvio.app.features.music.MusicBarSuggestions?>(null) }
     SideEffect { if (musicSuggestions != null) lastMusicSuggestions = musicSuggestions }
     val panelMusic = musicSuggestions ?: lastMusicSuggestions.takeIf { !isSearchActive }
@@ -6600,6 +7197,24 @@ private fun TabletFloatingTopBar(
                             },
                         )
                     }
+                        // Voice search: Windows voice typing types what is said into the field.
+                        com.nuvio.app.core.ui.VoiceSearchCommands(
+                            owner = "app-search",
+                            text = searchQuery,
+                            onTextChange = { text ->
+                                searchFieldState = TextFieldValue(text, TextRange(text.length))
+                                onSearchQueryChange(text)
+                            },
+                            onSubmit = { query -> onSearchSubmit(query) },
+                        )
+                        com.nuvio.app.core.ui.VoiceSearchButton(
+                            owner = "app-search",
+                            voiceScope = com.nuvio.app.features.voice.VoiceSearchScope.All,
+                            focusField = { try { searchBarFocusRequester.requestFocus() } catch (_: Exception) {} },
+                            tint = inactiveIconTint,
+                            size = NuvioTokens.Space.s32,
+                            iconSize = 16.dp,
+                        )
                         // Mirrors the Tab key inside the field: toggles the discover-catalog
                         // picker so discovery mode is reachable by mouse as well.
                         if (discoverTabVisible) {
@@ -6633,82 +7248,111 @@ private fun TabletFloatingTopBar(
                     }
                 } else if (musicBarActive) { // fork:music-navbar
                     com.nuvio.app.features.music.MusicTopBarContent(onLeave = onLeaveMusic, modifier = Modifier.fillMaxSize())
+                } else if (youTubeBarActive) { // fork:youtube-mode
+                    com.nuvio.app.features.youtube.YouTubeTopBarContent(onLeave = onLeaveYouTube, modifier = Modifier.fillMaxSize())
                 } else {
                     Row(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        NavQuadrant(
-                            selected = selectedTab == AppScreenTab.Home,
-                            onClick = { onTabSelected(AppScreenTab.Home) },
-                        ) { iconModifier, iconTint ->
-                            Icon(
-                                imageVector = Icons.Filled.Home,
-                                contentDescription = stringResource(Res.string.compose_nav_home),
-                                modifier = iconModifier,
-                                tint = iconTint,
-                            )
-                        }
-                        NavQuadrant(
-                            selected = isSearchActive,
-                            onClick = onSearchOverlayOpen,
-                        ) { iconModifier, iconTint ->
-                            Icon(
-                                painter = painterResource(Res.drawable.sidebar_search),
-                                contentDescription = stringResource(Res.string.compose_nav_search),
-                                modifier = iconModifier,
-                                tint = iconTint,
-                            )
-                        }
-                        if (discoverTabVisible) {
-                            NavQuadrant(
-                                selected = selectedTab == AppScreenTab.Discover,
-                                onClick = { onTabSelected(AppScreenTab.Discover) },
-                            ) { iconModifier, iconTint ->
-                                Icon(
-                                    imageVector = Icons.Rounded.Explore,
-                                    contentDescription = stringResource(Res.string.compose_nav_discover),
-                                    modifier = iconModifier,
-                                    tint = iconTint,
-                                )
+                        // In the order set under Settings > Appearance > Navigation order (NavBarLayout.kt);
+                        // the profile / Settings slot always comes last.
+                        navEntries.forEach { entry ->
+                            key(entry) {
+                                when (entry) {
+                                    com.nuvio.app.features.navbar.NavBarEntry.Home -> NavQuadrant(
+                                        selected = selectedTab == AppScreenTab.Home,
+                                        onClick = { onTabSelected(AppScreenTab.Home) },
+                                    ) { iconModifier, iconTint ->
+                                        Icon(
+                                            imageVector = Icons.Filled.Home,
+                                            contentDescription = stringResource(Res.string.compose_nav_home),
+                                            modifier = iconModifier,
+                                            tint = iconTint,
+                                        )
+                                    }
+                                    com.nuvio.app.features.navbar.NavBarEntry.Search -> NavQuadrant(
+                                        selected = isSearchActive,
+                                        onClick = onSearchOverlayOpen,
+                                    ) { iconModifier, iconTint ->
+                                        Icon(
+                                            painter = painterResource(Res.drawable.sidebar_search),
+                                            contentDescription = stringResource(Res.string.compose_nav_search),
+                                            modifier = iconModifier,
+                                            tint = iconTint,
+                                        )
+                                    }
+                                    com.nuvio.app.features.navbar.NavBarEntry.Discover -> NavQuadrant(
+                                        selected = selectedTab == AppScreenTab.Discover,
+                                        onClick = { onTabSelected(AppScreenTab.Discover) },
+                                    ) { iconModifier, iconTint ->
+                                        Icon(
+                                            imageVector = Icons.Rounded.Explore,
+                                            contentDescription = stringResource(Res.string.compose_nav_discover),
+                                            modifier = iconModifier,
+                                            tint = iconTint,
+                                        )
+                                    }
+                                    com.nuvio.app.features.navbar.NavBarEntry.LiveTv -> NavQuadrant(
+                                        selected = selectedTab == AppScreenTab.LiveTv,
+                                        onClick = { onTabSelected(AppScreenTab.LiveTv) },
+                                    ) { iconModifier, iconTint ->
+                                        Icon(
+                                            imageVector = Icons.Rounded.LiveTv,
+                                            contentDescription = stringResource(Res.string.iptv_settings_page),
+                                            modifier = iconModifier,
+                                            tint = iconTint,
+                                        )
+                                    }
+                                    com.nuvio.app.features.navbar.NavBarEntry.Library -> NavQuadrant(
+                                        selected = selectedTab == AppScreenTab.Library,
+                                        onClick = { onTabSelected(AppScreenTab.Library) },
+                                        onSecondaryClick = { libraryMenuVisible = true },
+                                    ) { iconModifier, iconTint ->
+                                        Icon(
+                                            painter = painterResource(Res.drawable.sidebar_library),
+                                            contentDescription = stringResource(Res.string.compose_nav_library),
+                                            modifier = iconModifier,
+                                            tint = iconTint,
+                                        )
+                                    }
+                                    com.nuvio.app.features.navbar.NavBarEntry.YouTube -> NavQuadrant( // fork:youtube-mode
+                                        selected = selectedTab == AppScreenTab.YouTube,
+                                        onClick = { onTabSelected(AppScreenTab.YouTube) },
+                                    ) { iconModifier, iconTint ->
+                                        Icon(
+                                            imageVector = Icons.Rounded.SmartDisplay,
+                                            contentDescription = "YouTube",
+                                            modifier = iconModifier,
+                                            tint = iconTint,
+                                        )
+                                    }
+                                    com.nuvio.app.features.navbar.NavBarEntry.Music -> NavQuadrant( // fork:music
+                                        selected = selectedTab == AppScreenTab.Music,
+                                        onClick = { onTabSelected(AppScreenTab.Music) },
+                                    ) { iconModifier, iconTint ->
+                                        Icon(
+                                            imageVector = Icons.Rounded.MusicNote,
+                                            contentDescription = "Music",
+                                            modifier = iconModifier,
+                                            tint = iconTint,
+                                        )
+                                    }
+                                    // Not a tab: game mode opens over the app (GameModeController).
+                                    com.nuvio.app.features.navbar.NavBarEntry.Games -> NavQuadrant(
+                                        selected = false,
+                                        onClick = { com.nuvio.app.features.games.GameModeController.setActive(true) },
+                                    ) { iconModifier, iconTint ->
+                                        Icon(
+                                            imageVector = Icons.Rounded.SportsEsports,
+                                            contentDescription = "Games",
+                                            modifier = iconModifier,
+                                            tint = iconTint,
+                                        )
+                                    }
+                                }
                             }
-                        }
-                        if (liveTvTabVisible) {
-                            NavQuadrant(
-                                selected = selectedTab == AppScreenTab.LiveTv,
-                                onClick = { onTabSelected(AppScreenTab.LiveTv) },
-                            ) { iconModifier, iconTint ->
-                                Icon(
-                                    imageVector = Icons.Rounded.LiveTv,
-                                    contentDescription = stringResource(Res.string.iptv_settings_page),
-                                    modifier = iconModifier,
-                                    tint = iconTint,
-                                )
-                            }
-                        }
-                        NavQuadrant(
-                            selected = selectedTab == AppScreenTab.Library,
-                            onClick = { onTabSelected(AppScreenTab.Library) },
-                            onSecondaryClick = { libraryMenuVisible = true },
-                        ) { iconModifier, iconTint ->
-                            Icon(
-                                painter = painterResource(Res.drawable.sidebar_library),
-                                contentDescription = stringResource(Res.string.compose_nav_library),
-                                modifier = iconModifier,
-                                tint = iconTint,
-                            )
-                        }
-                        if (musicTabVisible) NavQuadrant( // fork:music
-                            selected = selectedTab == AppScreenTab.Music,
-                            onClick = { onTabSelected(AppScreenTab.Music) },
-                        ) { iconModifier, iconTint ->
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = "Music",
-                                modifier = iconModifier,
-                                tint = iconTint,
-                            )
                         }
                         NavQuadrant(
                             selected = selectedTab == AppScreenTab.Settings,
@@ -6827,7 +7471,7 @@ private fun TabletFloatingTopBar(
                                 modifier = Modifier
                                     .clickable {
                                         if (panelMusic != null) {
-                                            com.nuvio.app.features.music.library.MusicSearchHistory.clear()
+                                            panelMusic.onClear()
                                         } else {
                                             com.nuvio.app.features.search.SearchHistoryRepository.clearHistory()
                                             pickerSelectedIndex = -1

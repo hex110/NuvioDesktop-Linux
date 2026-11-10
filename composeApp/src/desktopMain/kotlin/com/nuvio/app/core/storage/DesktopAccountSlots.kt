@@ -30,6 +30,7 @@ internal val MACHINE_STORE_NAMES = setOf(
     "nuvio_hs_err_pid",
     "nuvio_safepoint_pid",
     "nuvio_local_library",
+    "nuvio_diagnostics",
     "nuvio_downloads",
     "nuvio_library_pvr",
     "nuvio_addon_subtitle_download",
@@ -47,6 +48,7 @@ internal val MACHINE_STORE_NAMES = setOf(
     "nuvio_playback_redirect_verdicts_v2",
     "nuvio_library_title_facts",
     "nuvio_binge_group_cache",
+    "nuvio_voice_control", // fork:voice-control - which speech model and microphone this PC uses
 )
 
 /**

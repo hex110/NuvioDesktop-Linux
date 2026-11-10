@@ -855,6 +855,8 @@
   <string name="settings_advanced_section_diagnostics">DIAGNOSTIKA</string>
   <string name="settings_advanced_performance_logging">Protokolování výkonu</string>
   <string name="settings_advanced_performance_logging_description">Zaznamenává do protokolu aplikace, kam se při posouvání ztrácí čas každého snímku. Ve výchozím nastavení vypnuto – zapněte jen na vyžádání protokolu, protože každý snímek se tím mírně zatěžuje.</string>
+  <string name="settings_advanced_memory_overlay">Překryv paměti</string>
+  <string name="settings_advanced_memory_overlay_description">Živě ukazuje, kam jde paměť aplikace, v malém panelu nad aplikací i přehrávačem: co počítá Správce úloh, paměť grafického ovladače, haldu Javy, mezipaměti obrázků a vyrovnávací paměť přehrávače.</string>
   <string name="settings_advanced_section_cache">MEZIPAMĚŤ</string>
   <string name="settings_updates_section">AKTUALIZACE</string>
   <string name="settings_updates_channel">Kanál aktualizací</string>
@@ -1522,6 +1524,14 @@
   <string name="settings_rating_prompt_title">Vyzvat k hodnocení po finále</string>
   <string name="settings_rating_prompt_description">Vyzve vás k ohodnocení ve vámi zvolené službě knihovny.</string>
   <string name="settings_rating_prompt_unavailable">Pro zapnutí hodnocení nastavte Zdroj knihovny na MDBList, SIMKL nebo Floppy a připojte ho.</string>
+  <string name="settings_rating_source_title">Hodnocení ukládat do</string>
+  <string name="settings_rating_source_description">Kam se ukládají hodnocení z detailu a z výzvy po finále.</string>
+  <string name="settings_rating_source_library">Stejně jako knihovna</string>
+  <string name="settings_rating_source_library_active">Podle zdroje knihovny: hodnocení jdou do %1$s.</string>
+  <string name="settings_rating_source_library_unavailable">Zdroj knihovny nepřijímá hodnocení, takže hodnocení je vypnuté. Vyberte SIMKL, MDBList nebo Floppy.</string>
+  <string name="settings_rating_source_not_connected">%1$s není připojen, takže hodnocení je vypnuté, dokud se nepřihlásíte.</string>
+  <string name="settings_rating_prompt_description_source">Požádá o hodnocení ve službě zvolené v Hodnocení ukládat do.</string>
+  <string name="settings_rating_prompt_no_source">Pro zapnutí vyberte připojenou službu v Hodnocení ukládat do.</string>
   <string name="settings_library_source_not_connected">Nepřipojeno - Knihovna používá Nuvio Sync, dokud se nepřihlásíte.</string>
   <string name="settings_calendar_source_section">Kalendář</string>
   <string name="settings_calendar_source_title">Zdroj kalendáře</string>
@@ -1730,6 +1740,8 @@
   <string name="settings_playback_hud_layout_minimal">Minimální</string>
   <string name="settings_playback_hud_layout_pills">Minimální ovládání v bublinách</string>
   <string name="settings_playback_hud_layout_pills_description">Každá skupina ovládacích prvků je na vlastní průsvitné bublině místo přímo na obraze.</string>
+  <string name="settings_playback_hud_dock_from_bar">Panely vyrůstají z bubliny nástrojů</string>
+  <string name="settings_playback_hud_dock_from_bar_description">Panely titulků, zvuku a další panely přehrávače se otevírají z bubliny nástrojů v její šířce a tvoří s ní jeden celek. Vyžaduje minimální ovládání v bublinách.</string>
   <string name="settings_playback_seek_handle">Úchyt posuvníku</string>
   <string name="settings_playback_seek_handle_description">Zobrazí kulatý úchyt na posuvníku přehrávání. Když je vypnuto, zůstane jen barevný ukazatel průběhu.</string>
   <string name="settings_playback_hud_vignette">Vinětace ovládání</string>
@@ -1769,6 +1781,18 @@
   <string name="settings_playback_info_panel_description">Při přehrávání zobrazí souhrn informací o médiu.</string>
   <string name="settings_playback_fine_speed_increments">Jemné kroky rychlosti</string>
   <string name="settings_playback_fine_speed_increments_description">Rychlost se zvyšuje o 0,1 místo přednastavených hodnot.</string>
+  <string name="settings_playback_scroll_zones">Zóny přehrávače</string>
+  <string name="settings_playback_scroll_zones_description">Rozdělí video na třetiny: podržte kurzor v dané třetině, držte tlačítko a posouvejte. Kolečko na YouTube nefunguje.</string>
+  <string name="settings_playback_zone_input_wheel">Kolečko myši</string>
+  <string name="settings_playback_zone_input_drag">Tažení %1$s</string>
+  <string name="settings_playback_zone_left">Levá zóna</string>
+  <string name="settings_playback_zone_middle">Prostřední zóna</string>
+  <string name="settings_playback_zone_right">Pravá zóna</string>
+  <string name="settings_playback_zone_action_none">Nic</string>
+  <string name="settings_playback_zone_action_speed">Rychlost přehrávání</string>
+  <string name="settings_playback_zone_action_seek">Posun ve videu</string>
+  <string name="settings_playback_zone_action_volume">Hlasitost</string>
+  <string name="settings_playback_zone_action_fast_forward">Podržením zrychlit</string>
   <string name="settings_playback_speed_toggle">Rozsah přepínání rychlosti</string>
   <string name="settings_playback_speed_toggle_description">Stisknutím R přepnete mezi těmito rychlostmi.</string>
   <string name="settings_playback_desktop_verbose_mpv_logging">Podrobné protokolování MPV</string>
@@ -1814,6 +1838,8 @@
   <string name="settings_playback_desktop_anime_skip_uhd_desc">Nepoužívat automaticky Anime4K ani vlastní shader u zdrojů, které už jsou ve 4K. Tyto shadery zvětšují obraz, takže 4K zdroj získá jen málo a může to GPU zahltit. Ruční vynucení (F10) se stále použije.</string>
   <string name="settings_playback_desktop_anime_svp">Anime SVP (interpolace)</string>
   <string name="settings_playback_desktop_anime_svp_desc">Využívá VapourSynth k interpolaci pohybu pro plynulejší zážitek.</string>
+  <string name="settings_playback_desktop_svp_all_content">SVP pro všechna videa</string>
+  <string name="settings_playback_desktop_svp_all_content_desc">Vyhlazuje také filmy a seriály s laděním pro hrané záběry; anime si ponechá vlastní ladění. Více zatěžuje CPU a RTX Video Super Resolution zůstává při běhu SVP vypnuté.</string>
   <string name="settings_playback_desktop_anime_svp_overlay">Ladicí překryv SVP</string>
   <string name="settings_playback_desktop_anime_svp_overlay_desc">Vykreslí na video aktivní metodu interpolace a snímkovou frekvenci zdroje/výstupu. Projeví se od dalšího spuštění přehrávání.</string>
   <string name="settings_playback_desktop_custom_shader_paths">Knihovna shaderů</string>
@@ -1833,6 +1859,8 @@
   <string name="settings_playback_desktop_audio_channels_desc">Stereo sloučí prostorové stopy do dvou kanálů přímo v přehrávači. Zkuste to, pokud se na televizi nebo soundbaru dialogy neustále zesilují a zeslabují. Automaticky použije rozložení nastavené pro zvukové zařízení ve Windows.</string>
   <string name="settings_playback_desktop_audio_dialogue_boost">Zesílení dialogů (downmix)</string>
   <string name="settings_playback_desktop_audio_dialogue_boost_desc">Zesílí středový (dialogový) kanál, když se prostorová stopa slučuje do menšího počtu kanálů, například při nastavení Zvukových kanálů na Stereo.</string>
+    <string name="settings_playback_desktop_headphone_surround">Prostorový zvuk do sluchátek</string>
+    <string name="settings_playback_desktop_headphone_surround_desc">Pro sluchátka a pecky: prostorové stopy zní, jako by hrály z reproduktorů kolem vás, místo aby se ploše smíchaly do levého a pravého kanálu. Stereo zdroje hrají o něco tišeji. Při průchodu zvuku (passthrough) nemá vliv.</string>
   <string name="settings_playback_desktop_custom_mpv_options">Možnosti MPV</string>
   <string name="settings_playback_desktop_custom_mpv_options_desc">Jedna možnost na řádek ve tvaru klíč=hodnota. Použijí se nad výchozími hodnotami Nuvia; neplatné možnosti se ignorují.</string>
   <string name="settings_playback_desktop_custom_mpv_options_hint">např.\nprofile=gpu-hq\ndeband=no</string>
@@ -1949,6 +1977,12 @@
   <string name="settings_playback_selected_count">%1$d vybráno</string>
   <string name="settings_playback_show_loading_overlay">Načítací obrazovka</string>
   <string name="settings_playback_show_loading_overlay_description">Zobrazovat načítací obrazovku, dokud se neobjeví první snímek videa.</string>
+  <string name="settings_playback_pip_browse">Procházet během obrazu v obraze</string>
+  <string name="settings_playback_pip_browse_description">Obraz v obraze dostane tlačítko, které vrátí aplikaci s videem v jejím rohu, takže můžete procházet, zatímco video hraje. Upoutávky mezitím zůstanou vypnuté. Platí od dalšího videa.</string>
+  <string name="settings_playback_double_click">Dvojklik na video</string>
+  <string name="settings_playback_double_click_description">Co udělá dvojklik na přehrávané video. V režimu obraz v obraze video vždy vrátí zpět.</string>
+  <string name="settings_playback_double_click_pip">Obraz v obraze</string>
+  <string name="settings_playback_double_click_fullscreen">Celá obrazovka / okno</string>
   <string name="settings_playback_subtitle_background_color">Barva pozadí</string>
   <string name="settings_playback_subtitle_blur">Rozmazání</string>
   <string name="settings_playback_subtitle_bold">Tučné</string>
@@ -2844,6 +2878,20 @@
   <string name="details_season_view_text">Text</string>
   <string name="details_show_details">Podrobnosti o seriálu</string>
   <string name="details_status">Stav</string>
+  <string name="details_status_airing">Vysílá se</string>
+  <string name="details_status_ended">Ukončeno</string>
+  <string name="details_status_cancelled">Zrušeno</string>
+  <string name="details_status_upcoming">Připravuje se</string>
+  <string name="details_form_series_from">Seriál (%1$s)</string>
+  <string name="details_form_limited_series_from">Minisérie (%1$s)</string>
+  <string name="details_form_limited_series">Minisérie</string>
+  <string name="details_form_film_from">Film (%1$s)</string>
+  <plurals name="details_status_cancelled_after_seasons">
+    <item quantity="one">Zrušeno po %1$d řadě</item>
+    <item quantity="few">Zrušeno po %1$d řadách</item>
+    <item quantity="many">Zrušeno po %1$d řadách</item>
+    <item quantity="other">Zrušeno po %1$d řadách</item>
+  </plurals>
   <string name="details_videos">Videa</string>
   <string name="details_episode_badge_file">SOUBOR</string>
   <string name="downloads_enqueue_insufficient_space">Pro toto stažení není dostatek volného místa na disku</string>
@@ -3878,7 +3926,7 @@
   <string name="iptv_settings_section_playback">Přehrávání</string>
   <string name="iptv_settings_intro">Nuvio neobsahuje žádné kanály. Přidejte údaje, které vám poskytl váš poskytovatel IPTV.</string>
   <string name="iptv_settings_add_playlist">Přidat playlist</string>
-  <string name="iptv_settings_add_playlist_description">Přihlášení Xtream Codes nebo odkaz M3U.</string>
+  <string name="iptv_settings_add_playlist_description">Přihlášení Xtream Codes, portál Stalker nebo odkaz M3U.</string>
   <string name="iptv_settings_refresh_interval">Obnovit kanály a průvodce</string>
   <string name="iptv_settings_refresh_interval_description">Jak často znovu stahovat seznam kanálů a programového průvodce. Obojí se uchovává mezi spuštěními.</string>
   <string name="iptv_settings_refresh_every_launch">Při každém spuštění</string>
@@ -3892,6 +3940,7 @@
   <string name="iptv_settings_format_hls">HLS</string>
   <string name="iptv_playlist_type_xtream">Xtream</string>
   <string name="iptv_playlist_type_m3u">Odkaz M3U</string>
+  <string name="iptv_playlist_type_stalker">Portál Stalker</string>
   <string name="iptv_playlist_summary_channels">%1$s · %2$d kanálů</string>
   <string name="iptv_playlist_summary_not_loaded">%1$s · zatím nenačteno</string>
   <string name="iptv_playlist_summary_loading">%1$s · aktualizace…</string>
@@ -3906,6 +3955,15 @@
   <string name="iptv_playlist_password">Heslo</string>
   <string name="iptv_playlist_url">URL playlistu</string>
   <string name="iptv_playlist_url_description">Odkaz na soubor .m3u nebo .m3u8.</string>
+  <string name="iptv_playlist_portal">URL portálu</string>
+  <string name="iptv_playlist_portal_description">Adresa, kterou vám poskytovatel dal, např. http://example.com:8080/c/</string>
+  <string name="iptv_playlist_mac">Adresa MAC</string>
+  <string name="iptv_playlist_mac_description">Adresa MAC, kterou poskytovatel pro tuto linku zaregistroval. Bez registrace portál nezobrazí žádné kanály. Nuvio skutečnou adresu MAC tohoto počítače nečte ani neodesílá.</string>
+  <string name="iptv_playlist_serial">Sériové číslo (volitelné)</string>
+  <string name="iptv_playlist_identity_description">Vyplňte jen tehdy, když vám je poskytovatel dal. Pokud je necháte prázdné, Nuvio je odvodí z adresy MAC.</string>
+  <string name="iptv_playlist_device_id">ID zařízení (volitelné)</string>
+  <string name="iptv_playlist_device_id2">ID zařízení 2 (volitelné)</string>
+  <string name="iptv_playlist_signature">Podpis (volitelné)</string>
   <string name="iptv_playlist_epg_url">URL průvodce (volitelné)</string>
   <string name="iptv_playlist_epg_url_description">Průvodce XMLTV (.xml nebo .xml.gz). Nechte prázdné, chcete-li použít průvodce od poskytovatele.</string>
   <string name="iptv_playlist_test">Test</string>
@@ -3913,6 +3971,7 @@
   <string name="iptv_playlist_delete_confirm">Smazat natrvalo?</string>
   <string name="iptv_playlist_missing_fields">Vyplňte server, uživatelské jméno a heslo.</string>
   <string name="iptv_playlist_missing_url">Zadejte URL playlistu.</string>
+  <string name="iptv_playlist_missing_stalker">Zadejte URL portálu a adresu MAC, např. 00:1A:79:12:34:56.</string>
   <string name="iptv_test_ok_channels">Připojeno. Nalezeno kanálů: %1$d.</string>
   <string name="iptv_test_ok_account">Připojeno. Účet %1$s, až %2$d připojení.</string>
   <string name="iptv_test_ok_account_expires">Připojeno. Účet %1$s, až %2$d připojení, vyprší %3$s.</string>
@@ -3920,6 +3979,7 @@
   <string name="iptv_error_no_url">Chybí adresa.</string>
   <string name="iptv_error_bad_url">Adresa nevypadá správně. Zkontrolujte, že začíná na http:// nebo https://.</string>
   <string name="iptv_error_bad_login">Poskytovatel odmítl uživatelské jméno nebo heslo.</string>
+  <string name="iptv_error_stalker_mac">Portál tuto adresu MAC odmítl. Ověřte, že je u poskytovatele zaregistrovaná.</string>
   <string name="iptv_error_inactive">Poskytovatel hlásí, že tento účet je %1$s.</string>
   <string name="iptv_error_http">Poskytovatel odpověděl chybou %1$d.</string>
   <string name="iptv_error_bad_response">Poskytovatel poslal něco, co není playlist. Zkontrolujte adresu.</string>
@@ -4440,9 +4500,11 @@
   <string name="player_hud_less_bass">Méně basů</string>
   <string name="player_hud_audio_channels">Zvukové kanály</string>
   <string name="player_hud_dialogue_boost_downmix">Zesílení dialogů (downmix)</string>
+    <string name="player_hud_headphone_surround">Prostorový zvuk do sluchátek</string>
   <string name="player_hud_on_off_during_audio_passthrough">Zapnuto (při předávání zvuku vypnuto)</string>
   <string name="player_hud_on_off_while_svp_runs">Zapnuto (při běhu SVP vypnuto)</string>
   <string name="player_hud_anime_svp">Anime SVP</string>
+  <string name="player_hud_cinema_svp">SVP pro filmy</string>
   <string name="player_hud_rtx_super_resolution">RTX Super Resolution</string>
   <string name="player_hud_rtx_true_hdr">RTX True HDR</string>
   <string name="player_hud_on_off_in_the_nvidia_app">Zapnuto (v aplikaci NVIDIA vypnuto)</string>
@@ -4519,6 +4581,9 @@
   <string name="player_hud_p2p_streaming_consent">Souhlas se streamováním P2P</string>
   <string name="player_hud_pause">Pozastavit</string>
   <string name="player_hud_exit_picture_in_picture">Ukončit obraz v obraze</string>
+  <string name="player_hud_back_to_video">Zpět na video</string>
+  <string name="player_hud_pip_browse">Procházet aplikaci</string>
+  <string name="player_hud_pip_pop_out">Vysunout nad Windows</string>
   <string name="player_hud_contrast">Kontrast</string>
   <string name="player_hud_brightness">Jas</string>
   <string name="player_hud_saturation">Sytost</string>

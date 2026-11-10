@@ -2,6 +2,7 @@ package com.nuvio.app.features.home.components
 
 import com.nuvio.app.core.i18n.localizedString
 import com.nuvio.app.core.ui.LocalScreenCovered
+import com.nuvio.app.core.ui.PosterZoomOverlayCoordinator
 import androidx.compose.ui.layout.onSizeChanged
 import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
@@ -638,6 +639,10 @@ fun HomeHeroSection(
                     immersiveFullBackdrop = immersiveFullBackdrop,
                     adaptiveHeroMode = adaptiveHeroMode,
                     pagedHero = pagedHero && focusedItem == null,
+                    // Several pages are laid out whenever no item is focused (a TV-mode hero with its
+                    // CW preview dismissed too, not only Basic's carousel), and a swipe across them
+                    // must keep each title in its own layer.
+                    pagesKeyed = focusedItem == null,
                     ambientBackground = ambientBackground,
                     ambientUnderlay = ambientUnderlay,
                     viewportHeight = viewportHeight,
@@ -1227,6 +1232,7 @@ private fun DesktopHomeHeroFrame(
     immersiveFullBackdrop: Boolean = false,
     adaptiveHeroMode: Boolean = false,
     pagedHero: Boolean = false,
+    pagesKeyed: Boolean = pagedHero,
     ambientBackground: Boolean = false,
     ambientUnderlay: (@Composable () -> Unit)? = null,
     viewportHeight: Dp? = null,
@@ -1422,9 +1428,41 @@ private fun DesktopHomeHeroFrame(
     val heroTrailerCovered = LocalScreenCovered.current
     // The after-playback rating prompt is drawn above every screen, so Home only hears of it through this flag.
     val ratingPromptShowing by RatingPromptRepository.isShowing.collectAsState()
+    // The poster zoom overlay (long-press / right-click on a card) is Compose, so the heavyweight
+    // trailer surface would paint straight over the zoomed poster. Opening it dismisses the trailer
+    // for this item, the same as the toggle does: it does not start again when the overlay closes.
+    val posterZoomOverlayOpen = PosterZoomOverlayCoordinator.isVisible
+    LaunchedEffect(posterZoomOverlayOpen) {
+        if (!posterZoomOverlayOpen) return@LaunchedEffect
+        if (heroTrailerFinished && heroTrailerSource == null) return@LaunchedEffect
+        heroTrailerLog.i { "trailer dismissed by poster zoom overlay for $heroTrailerFocusKey" }
+        heroTrailerSurfaceReady = false
+        heroTrailerPlaybackRequested = false
+        heroTrailerFinished = true
+        heroTrailerSource = null
+    }
+    // fork:music - the enlarged music player (the full-window lyric view, or a fullscreen music video) covers the
+    // hero, and the trailer's native surface would paint over it and play its sound on top of the music. Enlarging
+    // it stops the trailer for this item, as the poster zoom does.
+    val musicState by com.nuvio.app.features.music.MusicPlayback.player.state.collectAsState()
+    val musicNowPlayingOpen by com.nuvio.app.features.music.MusicPlayback.nowPlayingOpen.collectAsState()
+    val musicVideoView by com.nuvio.app.features.music.MusicPlayback.videoView.collectAsState()
+    val musicPlayerEnlarged = musicState.isActive &&
+        (musicNowPlayingOpen || musicVideoView == com.nuvio.app.features.music.MusicVideoView.Fullscreen)
+    LaunchedEffect(musicPlayerEnlarged) {
+        if (!musicPlayerEnlarged) return@LaunchedEffect
+        if (heroTrailerFinished && heroTrailerSource == null) return@LaunchedEffect
+        heroTrailerLog.i { "trailer dismissed by enlarged music player for $heroTrailerFocusKey" }
+        heroTrailerSurfaceReady = false
+        heroTrailerPlaybackRequested = false
+        heroTrailerFinished = true
+        heroTrailerSource = null
+    }
     val heroTrailerMounted = tvHeroActive &&
         !heroTrailerCovered &&
         !ratingPromptShowing &&
+        !posterZoomOverlayOpen &&
+        !musicPlayerEnlarged &&
         heroTrailerSource != null &&
         !heroTrailerFinished
     val heroTrailerVisible = heroTrailerMounted && heroTrailerPlaybackRequested
@@ -1586,7 +1624,7 @@ private fun DesktopHomeHeroFrame(
                         onItemClick?.invoke(currentItem)
                     },
             ) {
-                visiblePages.forEachPage(keyedByPage = pagedHero) { layer ->
+                visiblePages.forEachPage(keyedByPage = pagesKeyed) { layer ->
                     Box(
                         modifier = Modifier
                             .matchParentSize()
@@ -1613,7 +1651,7 @@ private fun DesktopHomeHeroFrame(
                                         Modifier
                                     },
                                 ),
-                            crossfade = !pagedHero,
+                            crossfade = !pagesKeyed,
                             alignment = when {
                                 immersiveMode -> ImmersiveHeroBackdropAlignment
                                 adaptiveHeroMode -> BiasAlignment(horizontalBias = 0f, verticalBias = adaptiveHeroVerticalBias)
@@ -1785,7 +1823,7 @@ private fun DesktopHomeHeroFrame(
                     .widthIn(max = 600.dp),
                 contentAlignment = Alignment.TopStart,
             ) {
-                visiblePages.forEachPage(keyedByPage = pagedHero) { layer ->
+                visiblePages.forEachPage(keyedByPage = pagesKeyed) { layer ->
                     val item = items[layer.page]
                     val cast = heroDisplayCast(item, maxCount = immersivePeopleMaxCount)
                     val production = productionCache["${item.type}:${item.id}"].orEmpty()
@@ -1844,7 +1882,7 @@ private fun DesktopHomeHeroFrame(
                     ),
                 contentAlignment = Alignment.TopStart,
             ) {
-                visiblePages.forEachPage(keyedByPage = pagedHero) { layer ->
+                visiblePages.forEachPage(keyedByPage = pagesKeyed) { layer ->
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1896,7 +1934,7 @@ private fun DesktopHomeHeroFrame(
                 ).graphicsLayer { alpha = 1f - heroFrost },
                 contentAlignment = heroBadgePlacement.heroDiscoveryMedalAlignment(),
             ) {
-                visiblePages.forEachPage(keyedByPage = pagedHero) { layer ->
+                visiblePages.forEachPage(keyedByPage = pagesKeyed) { layer ->
                     val itemKey = "${items[layer.page].type}:${items[layer.page].id}"
                     val discoveryKey = "$itemKey:heroDiscoveryV${HeroDiscoveryMetadataService.CACHE_VERSION}"
                     val facts = discoveryCache[discoveryKey].orEmpty()

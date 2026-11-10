@@ -29,6 +29,53 @@ const isChromelessSurface = (() => {
 })();
 
 const root = document.getElementById("playerRoot");
+// fork:youtube-mini-player - the YouTube corner player wears PiP's controls (play, seek, move and
+// resize; see the pip-ui class). Its exit button goes back up to the video and its X closes it; any
+// other click on the picture does nothing, as in PiP, so a drag never also starts something.
+root.addEventListener("click", event => {
+  // fork:pip-browse - classic PiP's X closes the video straight away, without filling the screen first.
+  if (state.pictureInPictureActive && event.target.closest("#miniPlayerCloseButton")) {
+    event.preventDefault();
+    event.stopPropagation();
+    send("pictureInPictureClose", 0);
+    return;
+  }
+  // fork:pip-browse - classic PiP's Browse button: the window back to its size, the video in its corner.
+  if (state.pictureInPictureActive && event.target.closest("#pictureInPictureBrowseButton")) {
+    event.preventDefault();
+    event.stopPropagation();
+    send("pictureInPictureBrowse", 0);
+    return;
+  }
+  if (!state.miniPlayer || state.pictureInPictureActive) return;
+  if (event.target.closest("#pictureInPictureExitButton")) {
+    event.preventDefault();
+    event.stopPropagation();
+    send("miniPlayerClick", 0);
+    return;
+  }
+  if (event.target.closest("#miniPlayerCloseButton")) {
+    event.preventDefault();
+    event.stopPropagation();
+    send("miniPlayerClose", 0);
+    return;
+  }
+  // fork:pip-browse - the corner box over the app: Pop out goes back to PiP over Windows.
+  if (event.target.closest("#miniPlayerPopOutButton")) {
+    event.preventDefault();
+    event.stopPropagation();
+    send("miniPlayerPopOut", 0);
+    return;
+  }
+  if (event.target.closest("button,input")) return;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+
+/** The YouTube corner player (not in PiP): PiP's controls, its gestures moving the box instead of the window. */
+const isMiniPlayerUi = () => Boolean(state.miniPlayer) && !state.pictureInPictureActive;
+/** PiP or the YouTube corner player: the small video with PiP's controls. */
+const isCompactPlayerUi = () => Boolean(state.pictureInPictureActive) || isMiniPlayerUi();
 const contextMenu = document.getElementById("contextMenu");
 const seek = document.getElementById("seek");
 const pipSeek = document.getElementById("pipSeek");
@@ -105,6 +152,7 @@ const videoSettingsButton = document.getElementById("videoSettingsButton");
 const pictureInPictureButton = document.getElementById("pictureInPictureButton");
 const pictureInPictureExitButton = document.getElementById("pictureInPictureExitButton");
 const pictureInPicturePlayButton = document.getElementById("pictureInPicturePlayButton");
+const pictureInPictureExitButtonElement = document.getElementById("pictureInPictureExitButton");
 const pictureInPictureToggleIcon = document.getElementById("pictureInPictureToggleIcon");
 const pictureInPictureResizeHandles = document.querySelectorAll("[data-pip-resize]");
 const backButton = document.getElementById("backButton");
@@ -174,7 +222,6 @@ const sourceNotch = document.getElementById("sourceNotch");
 const lockedLabel = document.getElementById("lockedLabel");
 const audioModal = document.getElementById("audioModal");
 const subtitleModal = document.getElementById("subtitleModal");
-const audioPanel = audioModal ? audioModal.querySelector(".track-panel") : null;
 const audioTrackList = document.getElementById("audioTrackList");
 const subtitleTrackList = document.getElementById("subtitleTrackList");
 const subtitlePanelTitle = document.getElementById("subtitlePanelTitle");
@@ -367,6 +414,8 @@ let state = {
   resizeModeLabel: "Fit",
   playbackSpeedLabel: "1x",
   playbackSpeedFineIncrementsEnabled: false,
+  zoneInput: "off",
+  zoneActions: "speed,seek,volume",
   playbackSpeedToggleLow: 1,
   playbackSpeedToggleHigh: 2,
   subtitlesLabel: "Subs",
@@ -393,6 +442,7 @@ let state = {
   seekThumbnailsLocalSource: false,
   seekrVttUrl: "",
   seekrScale: 1,
+  storyboardUrl: "",
   seekStepSeconds: 10,
   tapToUnlockLabel: "Tap to unlock",
   playbackErrorTitle: "Playback error",
@@ -485,6 +535,7 @@ let state = {
   playbackInfoPanelEnabled: false,
   activeSubtitleLabel: "",
   appFullscreenKeyCode: 122,
+  voiceKeyCode: 0,
   playerShortcutKeyCodes: {},
   uiScalePercent: 0,
   controlIconScalePercent: 0,
@@ -530,6 +581,7 @@ let state = {
   durationMs: 0,
   positionMs: 0,
   chapters: [],
+  seekSegments: [],
   audioTracks: [],
   subtitleTracks: [],
   sourceIsLoading: false,
@@ -769,13 +821,18 @@ function updateViewportUiScale() {
     : layoutWidth < 1500 ? "medium"
     : "full";
 
-  const signature = `${combined}|${panelScale}|${sourcePanelScale}|${feedbackScale}|${tier}`;
+  // PiP's and the YouTube corner player's controls: the windowed player's floor (what the corner
+  // player's small box comes to), not PiP's raw 0.5, so both are the same size on any display.
+  const pipUiScale = userScale * Math.min(1, 0.5 * hostDisplayScale);
+
+  const signature = `${combined}|${panelScale}|${sourcePanelScale}|${feedbackScale}|${tier}|${pipUiScale}`;
   if (signature === appliedScaleSignature) return;
   appliedScaleSignature = signature;
   appliedCombinedUserScale = combined;
 
   const rootStyle = document.documentElement.style;
   rootStyle.setProperty("--user-scale", String(combined));
+  rootStyle.setProperty("--pip-ui-scale", String(pipUiScale));
   rootStyle.setProperty("--panel-scale", String(panelScale));
   rootStyle.setProperty("--source-panel-scale", String(sourcePanelScale));
   rootStyle.setProperty("--feedback-scale", String(feedbackScale));
@@ -1241,6 +1298,13 @@ const setProgress = (positionMs, durationMs) => {
 // fill, buffered and unplayed as lighter and darker see-through white) and a highlight band across
 // the top half. Kept in the background rather than a mask so the thumb is never sliced by a gap.
 let seekChapterPercents = [];
+// SponsorBlock's marked stretches of a YouTube video, as { from, to, colour } in percent: painted
+// over the bar in its own colour whether played or not, as SponsorBlock's extension does.
+let seekSegmentRanges = [];
+const SEEK_SEGMENT_COLOURS = {
+  sponsor: "rgba(0, 212, 0, .9)",
+  selfpromo: "rgba(255, 221, 0, .9)",
+};
 let seekTrackProgress = 0;
 let seekTrackBuffered = 0;
 
@@ -1270,6 +1334,10 @@ const applySeekTrack = (progress, buffered) => {
     events.push({ at, offset: -1, kind: "gapStart" });
     events.push({ at, offset: 1, kind: "gapEnd" });
   });
+  seekSegmentRanges.forEach((range, index) => {
+    events.push({ at: range.from, offset: 0, kind: "segStart", index });
+    events.push({ at: range.to, offset: 0, kind: "segEnd", index });
+  });
   events.push({ at: 100, offset: 0, kind: "end" });
   events.sort((a, b) => a.at - b.at || a.offset - b.offset);
 
@@ -1278,17 +1346,24 @@ const applySeekTrack = (progress, buffered) => {
   let from = seekStop(0, 0);
   let fromAt = 0;
   let inGap = 0;
+  const openSegments = [];
   events.forEach(event => {
     const to = seekStop(event.at, event.offset);
     // The segment's colour is decided by where it sits against played/buffered, by its middle.
     const middle = (fromAt + event.at) / 2;
     const played = middle < progress;
-    const colour = inGap > 0 ? "transparent" : played ? SEEK_PLAYED : middle < buffered ? SEEK_BUFFERED : SEEK_UNPLAYED;
+    const marked = openSegments.length ? seekSegmentRanges[openSegments[openSegments.length - 1]].colour : null;
+    const colour = inGap > 0 ? "transparent" : marked ? marked : played ? SEEK_PLAYED : middle < buffered ? SEEK_BUFFERED : SEEK_UNPLAYED;
     const shine = inGap > 0 ? "transparent" : played ? SEEK_SHEEN_PLAYED : SEEK_SHEEN_REST;
     colours.push(`${colour} ${from} ${to}`);
     sheen.push(`${shine} ${from} ${to}`);
     if (event.kind === "gapStart") inGap += 1;
     if (event.kind === "gapEnd") inGap = Math.max(0, inGap - 1);
+    if (event.kind === "segStart") openSegments.push(event.index);
+    if (event.kind === "segEnd") {
+      const open = openSegments.indexOf(event.index);
+      if (open >= 0) openSegments.splice(open, 1);
+    }
     from = to;
     fromAt = event.at;
   });
@@ -1312,12 +1387,26 @@ const displayChapters = () => {
   return chapters.length > 1 ? chapters : [];
 };
 
+const normalizedSeekSegments = () => (Array.isArray(state.seekSegments) ? state.seekSegments : [])
+  .map(segment => ({
+    start: Number(segment?.start),
+    end: Number(segment?.end),
+    colour: SEEK_SEGMENT_COLOURS[String(segment?.kind || "")],
+  }))
+  .filter(segment => Number.isFinite(segment.start) && Number.isFinite(segment.end) && segment.end > segment.start && segment.colour);
+
 const renderChapterMarkers = durationMs => {
   const chapters = normalizedChapters();
-  const signature = `${Math.round(durationMs)}:${chapters.map(chapter => `${chapter.startTime}:${chapter.title}`).join("|")}`;
+  const segments = normalizedSeekSegments();
+  const signature = `${Math.round(durationMs)}:${chapters.map(chapter => `${chapter.startTime}:${chapter.title}`).join("|")}` +
+    `#${segments.map(segment => `${segment.start}-${segment.end}:${segment.colour}`).join("|")}`;
   if (signature === chapterMarkersSignature) return;
   chapterMarkersSignature = signature;
   chapterMarkers.textContent = "";
+  const toPercent = seconds => Math.max(0, Math.min(100, seconds * 1000 / durationMs * 100));
+  seekSegmentRanges = durationMs <= 0 ? [] : segments
+    .map(segment => ({ from: toPercent(segment.start), to: toPercent(segment.end), colour: segment.colour }))
+    .filter(range => range.to > range.from);
   // The same chapter starts, as gaps cut into the seek track.
   seekChapterPercents = durationMs <= 0 ? [] : chapters
     .filter(chapter => chapter.startTime > 0 && chapter.startTime * 1000 < durationMs)
@@ -1392,8 +1481,33 @@ const syncSeekrTrack = () => {
   });
 };
 
+// A YouTube video's storyboard: one grid of frames per sheet, frame k on sheet k / (columns x rows).
+// Kotlin sends only the layout; the tile is worked out here, in the shape Seekr's cues take.
+const storyboardCueAt = positionMs => {
+  const url = String(state.storyboardUrl || "");
+  const count = Number(state.storyboardCount) || 0;
+  const interval = Number(state.storyboardIntervalMs) || 0;
+  const columns = Number(state.storyboardColumns) || 0;
+  const rows = Number(state.storyboardRows) || 0;
+  const width = Number(state.storyboardWidth) || 0;
+  const height = Number(state.storyboardHeight) || 0;
+  if (!url || count <= 0 || interval <= 0 || columns <= 0 || rows <= 0 || width <= 0 || height <= 0) return null;
+  const frame = Math.max(0, Math.min(count - 1, Math.floor(positionMs / interval)));
+  const perSheet = columns * rows;
+  const cell = frame % perSheet;
+  return {
+    start: frame * interval,
+    end: (frame + 1) * interval,
+    src: url.replace("$M", String(Math.floor(frame / perSheet))),
+    x: (cell % columns) * width,
+    y: Math.floor(cell / columns) * height,
+    w: width,
+    h: height,
+  };
+};
+
 const seekrCueAt = clientPositionMs => {
-  if (!seekrTrack) return null;
+  if (!seekrTrack) return storyboardCueAt(clientPositionMs);
   const scale = Number(state.seekrScale) > 0 ? Number(state.seekrScale) : 1;
   const sourceMs = clientPositionMs / scale;
   let low = 0;
@@ -2464,6 +2578,272 @@ streamInfoCloseButton.addEventListener("click", event => {
   closePlayerModal();
 });
 
+// The docked panels: subtitles (tracks, addon subtitles and style as three entries), audio, stream
+// info, submit intro and the watch party open as one black glass panel standing on the control
+// row. The rail down its inner side switches between them in place; the panel keeps its spot and
+// size. It always opens in the same place: over the right end of the controls, or the left end
+// for the Official Nuvio layout (its tools sit on the left), and on Minimal with pills it grows
+// out of the tool pill itself. The user can drag its inner edges to resize it (kept per HUD
+// profile in localStorage). The layer under it takes no clicks, so the control row stays usable
+// while it is open, and a click on the bare video closes it (the pointerdown listener further down).
+const subtitleTabIndex = { BuiltIn: 0, Addons: 1, Style: 2 };
+const subtitleTabTitle = tab => {
+  const title = state.subtitlesPanelTitle || hudText("player_hud_subtitles", "Subtitles");
+  if (tab === "Addons") return `${title} · ${state.subtitleAddonsTabLabel || hudText("player_hud_addons", "Addons")}`;
+  if (tab === "Style") return `${title} · ${state.subtitleStyleTabLabel || hudText("player_hud_style", "Style")}`;
+  return title;
+};
+const dockRailEntries = [
+  { id: "subtitles", modal: "subtitles", tab: "BuiltIn", icon: "#icon-subs", label: () => subtitleTabTitle("BuiltIn") },
+  { id: "subtitleAddons", modal: "subtitles", tab: "Addons", icon: "#icon-download", label: () => subtitleTabTitle("Addons") },
+  { id: "subtitleStyle", modal: "subtitles", tab: "Style", icon: "#icon-color-profile", label: () => subtitleTabTitle("Style") },
+  { id: "audio", modal: "audio", icon: "#icon-audio", label: () => hudText("player_hud_audio_tracks", "Audio tracks") },
+  { id: "streamInfo", modal: "streamInfo", icon: "#icon-info", label: () => streamInfoTitle.textContent || "Stream info" },
+  {
+    id: "submitIntro",
+    modal: "submitIntro",
+    icon: "#icon-flag",
+    label: () => state.submitIntroLabel || hudText("player_hud_submit_intro", "Submit intro"),
+    available: () => Boolean(state.showSubmitIntro),
+  },
+  {
+    id: "party",
+    modal: "party",
+    icon: "#icon-party",
+    label: () => hudText("player_hud_watch_party", "Watch party"),
+    available: () => !partyButton.hidden,
+  },
+];
+const dockModalNames = [...new Set(dockRailEntries.map(entry => entry.modal))];
+const isDockModal = name => Boolean(name) && dockModalNames.includes(name);
+const selectedDockEntryId = () => {
+  if (activeModal !== "subtitles") return activeModal;
+  const tab = state.subtitleActiveTab || "BuiltIn";
+  const entry = dockRailEntries.find(item => item.modal === "subtitles" && item.tab === tab);
+  return entry ? entry.id : "subtitles";
+};
+let dockRailSignature = "";
+let consumeDockDismissClick = false;
+
+const renderDockRails = () => {
+  if (!isDockModal(activeModal)) return;
+  const selectedId = selectedDockEntryId();
+  const entries = dockRailEntries.filter(entry => !entry.available || entry.available() || entry.id === selectedId);
+  const signature = `${selectedId}#${entries.map(entry => `${entry.id}:${entry.label()}`).join("|")}`;
+  if (signature === dockRailSignature) return;
+  dockRailSignature = signature;
+  document.querySelectorAll(".dock-rail").forEach(rail => {
+    rail.textContent = "";
+    entries.forEach(entry => {
+      const selected = entry.id === selectedId;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = selected ? "dock-rail-button selected" : "dock-rail-button";
+      button.dataset.dockTarget = entry.id;
+      const label = entry.label();
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      button.setAttribute("aria-pressed", String(selected));
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+      use.setAttribute("href", entry.icon);
+      svg.appendChild(use);
+      button.appendChild(svg);
+      rail.appendChild(button);
+    });
+  });
+};
+
+const currentPanelScale = () => {
+  const raw = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--panel-scale"));
+  return Number.isFinite(raw) && raw > 0 ? raw : 1;
+};
+
+// Panel size, in the panel's own (unzoomed) pixels.
+const DockPanelDefaultSize = { width: 680, height: 460 };
+const DockPanelMinSize = { width: 400, height: 260 };
+const DockPanelSizeStorageKey = "nuvioDockPanelSize";
+const readStoredDockPanelSize = () => {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(DockPanelSizeStorageKey) || "null");
+    if (raw && Number(raw.width) > 0 && Number(raw.height) > 0) {
+      return { width: Number(raw.width), height: Number(raw.height) };
+    }
+  } catch (_) {
+    // Unreadable or unavailable: the default size.
+  }
+  return null;
+};
+let dockPanelSize = readStoredDockPanelSize();
+const storeDockPanelSize = size => {
+  try {
+    if (size) window.localStorage.setItem(DockPanelSizeStorageKey, JSON.stringify({
+      width: Math.round(size.width),
+      height: Math.round(size.height),
+    }));
+    else window.localStorage.removeItem(DockPanelSizeStorageKey);
+  } catch (_) {
+    // Storage unavailable: the size still applies for this session.
+  }
+};
+// The room above the controls, in panel pixels (measured by positionDockPanel).
+let dockMaxSize = { width: 1200, height: 800 };
+let dockFixedWidth = null;
+const applyDockPanelSize = () => {
+  const size = dockPanelSize || DockPanelDefaultSize;
+  const width = dockFixedWidth != null ? dockFixedWidth : Math.min(dockMaxSize.width, Math.max(Math.min(DockPanelMinSize.width, dockMaxSize.width), size.width));
+  const height = Math.min(dockMaxSize.height, Math.max(Math.min(DockPanelMinSize.height, dockMaxSize.height), size.height));
+  const rootStyle = document.documentElement.style;
+  // Grown from the pill, the width is the pill's to the sub-pixel: rounded in the panel's zoomed
+  // pixels it came back up to a pixel or two off the pill's edges once zoomed.
+  rootStyle.setProperty("--dock-w", dockFixedWidth != null ? `${width.toFixed(3)}px` : `${Math.round(width)}px`);
+  rootStyle.setProperty("--dock-h", `${Math.round(height)}px`);
+};
+
+// Pins the open docked panel to its side of the controls. The frame around the zoomed panel is
+// not zoomed, so its offsets are screen pixels; the size limits go to the panel in its own pixels.
+const positionDockPanel = () => {
+  if (!isDockModal(activeModal)) return;
+  const rootStyle = document.documentElement.style;
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const scale = currentPanelScale();
+  const leftSide = root.classList.contains("official-hud");
+  const pills = root.classList.contains("minimal-hud") && root.classList.contains("minimal-pills")
+    && Boolean(state.dockPanelFromBarEnabled);
+  const toolPill = pills ? root.querySelector(".desktop-control-row .action-row") : null;
+  const toolRect = toolPill ? toolPill.getBoundingClientRect() : null;
+  const integrated = Boolean(toolRect && toolRect.width > 0 && toolRect.height > 0);
+  root.classList.toggle("dock-side-left", leftSide && !integrated);
+  root.classList.toggle("dock-integrated", integrated);
+  let anchorRect;
+  let gap;
+  if (integrated) {
+    anchorRect = toolRect;
+    gap = 0;
+  } else {
+    const progress = root.querySelector(".progress");
+    const progressRect = progress ? progress.getBoundingClientRect() : null;
+    anchorRect = progressRect && progressRect.height > 0
+      ? progressRect
+      : { top: viewportHeight - 140, left: 24, right: viewportWidth - 24 };
+    gap = 10;
+  }
+  const top = anchorRect.top - gap;
+  // Grown from the pill, the panel's foot and right side sit exactly on the pill's (fractional) edges.
+  const px = value => integrated ? `${value.toFixed(3)}px` : `${Math.round(value)}px`;
+  rootStyle.setProperty("--dock-bottom", px(Math.max(0, viewportHeight - top)));
+  if (leftSide && !integrated) {
+    rootStyle.setProperty("--dock-left", `${Math.round(Math.max(8, anchorRect.left))}px`);
+    rootStyle.setProperty("--dock-right", "auto");
+  } else {
+    rootStyle.setProperty("--dock-left", "auto");
+    rootStyle.setProperty("--dock-right", px(Math.max(integrated ? 0 : 8, viewportWidth - anchorRect.right)));
+  }
+  dockMaxSize = {
+    width: Math.max(300, (viewportWidth - 24) / scale),
+    height: Math.max(200, (top - 16) / scale),
+  };
+  // Grown from the pill, the panel is exactly the pill's width (only its height drags).
+  dockFixedWidth = integrated ? toolRect.width / scale : null;
+  applyDockPanelSize();
+};
+
+// Opens a docked panel (by rail entry id) the way its action-row button does.
+const openDockModal = id => {
+  const entry = dockRailEntries.find(item => item.id === id);
+  if (!entry) return;
+  if (entry.tab) {
+    if ((state.subtitleActiveTab || "BuiltIn") !== entry.tab) selectSubtitleTab(entry.tab, subtitleTabIndex[entry.tab]);
+    if (activeModal !== "subtitles") openPlayerModal("subtitles");
+    else renderDockRails();
+    return;
+  }
+  if (entry.modal === "streamInfo") {
+    streamInfoSignature = "";
+    openPlayerModal("streamInfo");
+    send("streamInfoOpened", 0);
+    return;
+  }
+  if (entry.modal === "party") {
+    openPartyModal(partyUnreadText() ? "chat" : "party");
+    return;
+  }
+  openPlayerModal(entry.modal);
+};
+
+// Drag-to-resize: the panel is pinned by its bottom and outer side, so the top edge, the inner
+// edge and the corner between them move. Pointer travel is screen pixels; the size is panel pixels.
+let dockResize = null;
+const beginDockResize = (event, axis) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const size = dockPanelSize || DockPanelDefaultSize;
+  dockResize = {
+    pointerId: event.pointerId,
+    axis,
+    x: event.clientX,
+    y: event.clientY,
+    width: Math.min(dockMaxSize.width, size.width),
+    height: Math.min(dockMaxSize.height, size.height),
+    leftSide: root.classList.contains("dock-side-left"),
+  };
+  try {
+    event.currentTarget.setPointerCapture(event.pointerId);
+  } catch (_) {
+    // No live pointer to capture (a synthetic event): the moves still arrive on the handle.
+  }
+  root.classList.add("dock-resizing");
+};
+const moveDockResize = event => {
+  if (!dockResize || event.pointerId !== dockResize.pointerId) return;
+  const scale = currentPanelScale();
+  const dx = (dockResize.leftSide ? event.clientX - dockResize.x : dockResize.x - event.clientX) / scale;
+  const dy = (dockResize.y - event.clientY) / scale;
+  dockPanelSize = {
+    width: dockResize.axis === "y" ? dockResize.width : dockResize.width + dx,
+    height: dockResize.axis === "x" ? dockResize.height : dockResize.height + dy,
+  };
+  applyDockPanelSize();
+};
+const endDockResize = event => {
+  if (!dockResize || (event && event.pointerId !== dockResize.pointerId)) return;
+  dockResize = null;
+  root.classList.remove("dock-resizing");
+  if (dockPanelSize) {
+    dockPanelSize = {
+      width: Math.min(dockMaxSize.width, Math.max(DockPanelMinSize.width, dockPanelSize.width)),
+      height: Math.min(dockMaxSize.height, Math.max(DockPanelMinSize.height, dockPanelSize.height)),
+    };
+    storeDockPanelSize(dockPanelSize);
+  }
+  // The click that ends the drag may land outside the panel; it must not pause or close anything.
+  consumeDockDismissClick = true;
+  window.setTimeout(() => { consumeDockDismissClick = false; }, 0);
+};
+document.querySelectorAll(".dock-frame").forEach(frame => {
+  ["x", "y", "xy"].forEach(axis => {
+    const handle = document.createElement("div");
+    handle.className = `dock-resize dock-resize-${axis}`;
+    handle.setAttribute("aria-hidden", "true");
+    handle.title = "Drag to resize. Double-click to reset.";
+    handle.addEventListener("pointerdown", event => beginDockResize(event, axis));
+    handle.addEventListener("pointermove", moveDockResize);
+    handle.addEventListener("pointerup", endDockResize);
+    handle.addEventListener("pointercancel", endDockResize);
+    handle.addEventListener("lostpointercapture", endDockResize);
+    handle.addEventListener("click", event => event.stopPropagation());
+    handle.addEventListener("dblclick", event => {
+      event.stopPropagation();
+      dockPanelSize = null;
+      storeDockPanelSize(null);
+      applyDockPanelSize();
+    });
+    frame.appendChild(handle);
+  });
+});
+
 const modalByName = {
   streamInfo: streamInfoModal,
   audio: audioModal,
@@ -2515,13 +2895,9 @@ const setModalVisibility = (modal, visible, animated = true) => {
   modalCloseTimers.set(modal, timer);
 };
 
-const closePlayerModal = (notifyDismiss = false, animated = true) => {
-  closeSubtitleHexPrompt();
-  const closingModal = activeModal;
-  activeModal = "";
-  modalElements.forEach(modal => {
-    setModalVisibility(modal, false, animated);
-  });
+// What Kotlin has to hear when a panel goes away, whether it was closed or another panel took its
+// place (the docked panels switch between each other without closing).
+const notifyModalClosed = (closingModal, notifyDismiss) => {
   if (notifyDismiss && closingModal === "p2pConsent") {
     send("cancelP2pForPlayerControls", 0);
   }
@@ -2543,6 +2919,17 @@ const closePlayerModal = (notifyDismiss = false, animated = true) => {
     if (document.activeElement === iptvSearchInput) focusShortcutRoot();
     send("iptvPanelOpen", 0);
   }
+};
+
+const closePlayerModal = (notifyDismiss = false, animated = true) => {
+  closeSubtitleHexPrompt();
+  closeStyleDropdown();
+  const closingModal = activeModal;
+  activeModal = "";
+  modalElements.forEach(modal => {
+    setModalVisibility(modal, false, animated);
+  });
+  notifyModalClosed(closingModal, notifyDismiss);
   if (keyboardPanelMode && closingModal === keyboardPanelMode) {
     keyboardPanelMode = "";
     send("keyboardPanelClosed", 0);
@@ -2561,6 +2948,12 @@ const openPlayerModal = modal => {
     send("keyboardPanelClosed", 0);
   }
   const openingSources = modal === "sources" && activeModal !== "sources";
+  const previousModal = activeModal;
+  const dockSwitch = isDockModal(previousModal) && isDockModal(modal) && previousModal !== modal;
+  if (previousModal && previousModal !== modal) {
+    if (previousModal === "subtitles") closeSubtitleHexPrompt();
+    notifyModalClosed(previousModal, false);
+  }
   activeModal = modal;
   // Every opening of the Sources sheet starts at the top, whatever it was scrolled to last time.
   if (openingSources) {
@@ -2579,9 +2972,18 @@ const openPlayerModal = modal => {
     };
   }
   renderActiveModal();
+  // One docked panel replacing another is a tab change inside the same panel: no fade, no slide.
+  if (dockSwitch) {
+    targetModal.classList.add("dock-switching");
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+      targetModal.classList.remove("dock-switching");
+    }));
+  }
   modalElements.forEach(modalElement => {
-    setModalVisibility(modalElement, modalElement === targetModal);
+    const visible = modalElement === targetModal;
+    setModalVisibility(modalElement, visible, visible || !dockSwitch);
   });
+  if (isDockModal(modal)) positionDockPanel();
   // Set again once visible: a scrollTop written while the sheet was still hidden is dropped.
   if (openingSources) {
     sourceList.scrollTop = 0;
@@ -2671,15 +3073,15 @@ const contextMenuItems = [
       { label: "Seek back 10 seconds", textKey: "player_hud_seek_back_10_seconds", labelKey: "seekBack", action: "send:seekBack", shortcut: "←" },
       { label: "Seek forward 10 seconds", textKey: "player_hud_seek_forward_10_seconds", labelKey: "seekForward", action: "send:seekForward", shortcut: "→" },
       { label: "Playback speed", textKey: "player_hud_playback_speed", children: playbackSpeedMenuItems },
-      { label: "Previous episode", textKey: "player_hud_previous_episode", action: "send:previousEpisode" },
-      { label: "Next episode", textKey: "player_hud_next_episode", action: "send:nextEpisode" },
+      { label: "Previous episode", textKey: "player_hud_previous_episode", action: "send:previousEpisode", youTube: false },
+      { label: "Next episode", textKey: "player_hud_next_episode", action: "send:nextEpisode", youTube: false },
       { label: "Picture in picture", textKey: "player_hud_picture_in_picture", action: "send:pictureInPicture" },
     ],
   },
   {
     label: "Subtitles", textKey: "player_hud_subtitles",
     children: [
-      { label: "Built-in", textKey: "player_hud_built_in", dynamicKey: "subtitleTracks", children: [] },
+      { label: "Built-in", textKey: "player_hud_built_in", dynamicKey: "subtitleTracks", children: [], youTube: false },
       { label: "Addon", textKey: "player_hud_addon", dynamicKey: "addonSubtitles", children: [] },
       {
         label: "Style", textKey: "player_hud_style",
@@ -2776,7 +3178,7 @@ const contextMenuItems = [
         { label: "Adjust custom color…", textKey: "player_hud_adjust_custom_color", action: "colorGradePanel" },
       ] },
       { label: "Anime shader", textKey: "player_hud_anime_shader", dynamicKey: "animeShaders", children: [] },
-      { label: "SVP interpolation", textKey: "player_hud_svp_interpolation", action: "send:keyboardCycleAnimeSvp", toggleKey: "desktopAnimeSvpEnabled" },
+      { label: "SVP interpolation", textKey: "player_hud_svp_interpolation", action: "send:keyboardCycleAnimeSvp", toggleKey: "svpInChain" },
       // This session only; the saved defaults stay in Settings > Playback. Neither runs with SVP.
       { label: "RTX Super Resolution", textKey: "player_hud_rtx_super_resolution", action: "send:toggleRtxVsr", toggleKey: "rtxVsrEnabled" },
       { label: "RTX True HDR", textKey: "player_hud_rtx_true_hdr", action: "send:toggleRtxTrueHdr", toggleKey: "rtxTrueHdrEnabled" },
@@ -2790,7 +3192,7 @@ const contextMenuItems = [
     children: [
       { label: "Sources", textKey: "player_hud_sources", action: "modal:sources" },
       { label: "Episodes", textKey: "player_hud_episodes", action: "modal:episodes" },
-      { label: "Submit intro / outro", textKey: "player_hud_submit_intro_outro", action: "modal:submitIntro" },
+      { label: "Submit intro / outro", textKey: "player_hud_submit_intro_outro", action: "modal:submitIntro", youTube: false },
     ],
   },
   {
@@ -2801,7 +3203,7 @@ const contextMenuItems = [
     ],
   },
   { label: "Copy stream link", textKey: "player_hud_copy_stream_link", action: "copyStreamUrl" },
-  { label: "Stream failover", textKey: "player_hud_stream_failover", action: "toggleStreamFailover", toggleKey: "streamFailoverEnabled" },
+  { label: "Stream failover", textKey: "player_hud_stream_failover", action: "toggleStreamFailover", toggleKey: "streamFailoverEnabled", youTube: false },
   { label: "MPV diagnostics", textKey: "player_hud_mpv_diagnostics", action: "toggleMpvDiagnostics", toggleKey: "mpvDiagnosticsEnabled" },
   { label: "Close menu after selecting", textKey: "player_hud_close_menu_after_selecting", action: "toggleCloseOnSelect", toggleKey: "closeMenuOnSelect" },
 ];
@@ -2847,10 +3249,19 @@ const setCloseMenuOnSelect = value => {
   }
 };
 
+// What the video-profile pass last pushed (nuvioSetPlaybackInfo, with the playback info panel
+// further down). Declared here, not beside that panel: the context menu is built and its toggles
+// read (svpInChain) while the script is still running top to bottom, and reading a `let` before
+// its line throws, which stopped the whole HUD script before it could take updates or clicks.
+let playbackInfo = { session: "", hdr: "", svp: false, svpInChain: false, video: "", shader: "", quality: "" };
+
 const contextMenuValue = key => {
   if (key === "localMuted") return localMuted;
   if (key === "mpvDiagnosticsEnabled") return mpvDiagnosticsEnabled;
   if (key === "closeMenuOnSelect") return closeMenuOnSelect;
+  // Whether SVP is running on this video, from the video-profile pass. Not desktopAnimeSvpEnabled:
+  // that saved setting is on for live action too, where SVP only runs when forced or set to all videos.
+  if (key === "svpInChain") return playbackInfo.svpInChain;
   if (key === "uiScalePercentValue") return String(Number(state.uiScalePercent) || 0);
   if (key === "hudLayoutValue") return currentHudLayoutValue();
   if (key === "playbackSpeedValue") return parsedPlaybackSpeed().toFixed(1);
@@ -2872,6 +3283,8 @@ const applyOptimisticContextSelection = button => {
   if (!toggleKey || toggleKey === "closeMenuOnSelect") return;
   if (toggleKey === "localMuted") {
     localMuted = !localMuted;
+  } else if (toggleKey === "svpInChain") {
+    playbackInfo = { ...playbackInfo, svpInChain: !playbackInfo.svpInChain };
   } else if (toggleKey === "outlineEnabled" || toggleKey === "shadowEnabled" || toggleKey === "bold" || toggleKey === "italic") {
     const style = { ...(state.subtitleStyle || {}) };
     style[toggleKey] = !style[toggleKey];
@@ -3330,6 +3743,9 @@ const buildContextMenu = (items, parent) => {
   items.forEach(item => {
     const group = document.createElement("div");
     group.className = "context-menu-group";
+    // Rows that do nothing for a YouTube tab video (no episodes, other sources or embedded subtitles):
+    // hidden while one plays (.youtube-video in controls.css).
+    if (item.youTube === false) group.dataset.youtubeHidden = "true";
     const button = document.createElement("button");
     button.type = "button";
     button.className = "context-menu-item";
@@ -3545,7 +3961,7 @@ const refreshSubtitleStyleContextSubmenus = () => {
 };
 
 const openContextMenu = event => {
-  if (state.pictureInPictureActive) {
+  if (isCompactPlayerUi()) {
     event.preventDefault();
     event.stopPropagation();
     closeContextMenu();
@@ -3753,19 +4169,6 @@ const appendEmptyTrackState = (container, label) => {
 const renderAudioTrackList = () => {
   audioTrackList.textContent = "";
   const tracks = visibleAudioTracks();
-  if (audioPanel) {
-    const canvas = renderAudioTrackList.canvas || (renderAudioTrackList.canvas = document.createElement("canvas"));
-    const context = canvas.getContext("2d");
-    if (context) {
-      context.font = `700 15px ${uiFontStack}`;
-      const widest = tracks.reduce((width, track, index) => {
-        const label = track.label || track.language || hudFormat("player_hud_track_1_s", "Track %1$s", Number(track.index || index) + 1);
-        return Math.max(width, context.measureText(String(label)).width);
-      }, context.measureText(hudText("player_hud_audio_tracks", "Audio tracks")).width);
-      const viewportLimit = Math.max(320, window.innerWidth * .70);
-      audioPanel.style.width = `${Math.round(Math.min(viewportLimit, Math.max(360, (widest + 104) * 1.15)))}px`;
-    }
-  }
   if (tracks.length === 0) {
     appendEmptyTrackState(audioTrackList, hudText("player_hud_no_audio_tracks_available", "No audio tracks available"));
     return;
@@ -4192,11 +4595,15 @@ const renderSubtitleStylePanel = () => {
   outlineLabel.textContent = state.outlineLabel || "Outline";
   setStyleSwitch(outlineToggle, Boolean(style.outlineEnabled));
   if (subtitleOutlineGroup) subtitleOutlineGroup.classList.toggle("style-group-off", !style.outlineEnabled);
+  const outlineColorRow = document.getElementById("outlineColorRow");
+  if (outlineColorRow) outlineColorRow.classList.toggle("style-row-inert", !style.outlineEnabled);
   outlineWidthLabel.textContent = state.outlineWidthLabel || "Outline Width";
   outlineWidthValue.textContent = String(Number(style.outlineWidth) || 0);
   shadowLabel.textContent = state.shadowLabel || "Shadow";
   setStyleSwitch(shadowToggle, Boolean(style.shadowEnabled));
   if (subtitleShadowGroup) subtitleShadowGroup.classList.toggle("style-group-off", !style.shadowEnabled);
+  const shadowColorRow = document.getElementById("shadowColorRow");
+  if (shadowColorRow) shadowColorRow.classList.toggle("style-row-inert", !style.shadowEnabled);
   shadowOffsetLabel.textContent = state.shadowOffsetLabel || "Shadow Offset";
   shadowOffsetValue.textContent = (Number(style.shadowOffset) / 10).toFixed(1);
   shadowIntensityLabel.textContent = state.shadowIntensityLabel || "Shadow Intensity";
@@ -4238,7 +4645,7 @@ const renderSubtitleStylePanel = () => {
 
 const renderSubtitleModal = () => {
   const tab = state.subtitleActiveTab || "BuiltIn";
-  subtitlePanelTitle.textContent = state.subtitlesPanelTitle || "Subtitles";
+  subtitlePanelTitle.textContent = subtitleTabTitle(tab);
   subtitleBuiltInTab.textContent = state.subtitleBuiltInTabLabel || "Built-in";
   subtitleAddonsTab.textContent = state.subtitleAddonsTabLabel || "Addons";
   subtitleStyleTab.textContent = state.subtitleStyleTabLabel || "Style";
@@ -4251,7 +4658,135 @@ const renderSubtitleModal = () => {
   if (tab === "BuiltIn") renderSubtitleTrackList();
   if (tab === "Addons") renderAddonSubtitleList();
   if (tab === "Style") renderSubtitleStylePanel();
+  if (tab !== "Style") closeStyleDropdown();
+  syncStyleDropdowns();
 };
+
+// The style sheet's dropdowns. A native <select> popup is drawn by the OS from the unzoomed field,
+// so inside the zoomed panel it opened wider than its field and off to one side. Each select is
+// kept (it holds the value and fires the change the rest of the code listens for) but hidden, and
+// a field in the sheet's own style opens a list of its options exactly under it, at its width.
+const styleDropdowns = [];
+let openStyleDropdown = null;
+const styleDropdownFont = (select, option) => {
+  if (!select.dataset.fontPreview || !option || option.value === "0") return "";
+  return `"${String(option.textContent).replace(/["\\]/g, "")}", ${uiFontStack}`;
+};
+const closeStyleDropdown = () => {
+  if (!openStyleDropdown) return;
+  openStyleDropdown.menu.remove();
+  openStyleDropdown.button.classList.remove("open");
+  openStyleDropdown.button.setAttribute("aria-expanded", "false");
+  openStyleDropdown = null;
+};
+const syncStyleDropdowns = () => {
+  styleDropdowns.forEach(({ select, label }) => {
+    const option = select.options[select.selectedIndex];
+    const text = option ? option.textContent : "";
+    if (label.textContent !== text) label.textContent = text;
+    label.style.fontFamily = styleDropdownFont(select, option);
+  });
+};
+const openStyleDropdownFor = entry => {
+  closeStyleDropdown();
+  const { select, button } = entry;
+  const panel = select.closest(".track-panel");
+  if (!panel) return;
+  const menu = document.createElement("div");
+  menu.className = "style-dropdown-menu";
+  menu.setAttribute("role", "listbox");
+  Array.from(select.options).forEach((option, index) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = index === select.selectedIndex ? "style-dropdown-item selected" : "style-dropdown-item";
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", String(index === select.selectedIndex));
+    item.dataset.index = String(index);
+    item.textContent = option.textContent;
+    item.style.fontFamily = styleDropdownFont(select, option);
+    menu.appendChild(item);
+  });
+  menu.addEventListener("click", event => {
+    event.stopPropagation();
+    const item = event.target.closest(".style-dropdown-item");
+    if (!item) return;
+    const index = Number(item.dataset.index);
+    closeStyleDropdown();
+    if (index === select.selectedIndex) return;
+    select.selectedIndex = index;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    syncStyleDropdowns();
+  });
+  panel.appendChild(menu);
+  // Placed in the panel's own pixels from the field's offsets, which neither the panel's zoom nor
+  // its open animation's transform distort. The list opens below the field, or above it when there
+  // is more room there, and never past the panel's edge.
+  let x = 0;
+  let y = 0;
+  let node = button;
+  while (node && node !== panel) {
+    x += node.offsetLeft;
+    y += node.offsetTop;
+    node = node.offsetParent;
+  }
+  for (let parent = button.parentElement; parent && parent !== panel; parent = parent.parentElement) {
+    x -= parent.scrollLeft;
+    y -= parent.scrollTop;
+  }
+  const fieldHeight = button.offsetHeight;
+  const below = panel.clientHeight - (y + fieldHeight) - 10;
+  const above = y - 10;
+  menu.style.left = `${x}px`;
+  menu.style.width = `${button.offsetWidth}px`;
+  if (below >= 200 || below >= above) {
+    menu.style.top = `${y + fieldHeight + 4}px`;
+    menu.style.maxHeight = `${Math.max(80, below)}px`;
+  } else {
+    menu.style.bottom = `${panel.clientHeight - y + 4}px`;
+    menu.style.maxHeight = `${Math.max(80, above)}px`;
+  }
+  const selected = menu.querySelector(".style-dropdown-item.selected");
+  if (selected) menu.scrollTop = Math.max(0, selected.offsetTop - (menu.clientHeight - selected.offsetHeight) / 2);
+  button.classList.add("open");
+  button.setAttribute("aria-expanded", "true");
+  openStyleDropdown = { ...entry, menu };
+};
+document.querySelectorAll("#subtitleStylePanel select.style-select").forEach(select => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "style-dropdown";
+  button.setAttribute("aria-haspopup", "listbox");
+  button.setAttribute("aria-expanded", "false");
+  const labelledBy = select.closest(".style-row") && select.closest(".style-row").querySelector(".style-label");
+  if (labelledBy && labelledBy.id) button.setAttribute("aria-labelledby", labelledBy.id);
+  const label = document.createElement("span");
+  label.className = "style-dropdown-label";
+  button.appendChild(label);
+  select.classList.add("style-select-native");
+  select.tabIndex = -1;
+  select.setAttribute("aria-hidden", "true");
+  select.after(button);
+  const entry = { select, button, label };
+  styleDropdowns.push(entry);
+  button.addEventListener("click", event => {
+    event.stopPropagation();
+    if (openStyleDropdown && openStyleDropdown.select === select) closeStyleDropdown();
+    else openStyleDropdownFor(entry);
+  });
+});
+document.addEventListener("pointerdown", event => {
+  if (!openStyleDropdown) return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (target && (target.closest(".style-dropdown-menu") || target.closest(".style-dropdown"))) return;
+  closeStyleDropdown();
+}, true);
+document.addEventListener("keydown", event => {
+  if (!openStyleDropdown || event.key !== "Escape") return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  closeStyleDropdown();
+}, true);
+subtitleStylePanel.addEventListener("scroll", closeStyleDropdown, { passive: true });
 
 const normalizeItems = items =>
   Array.isArray(items) ? items.filter(item => item && typeof item === "object") : [];
@@ -5107,6 +5642,7 @@ const renderP2pConsentModal = () => {
 };
 
 const renderActiveModal = () => {
+  renderDockRails();
   if (activeModal === "audio") renderAudioTrackList();
   if (activeModal === "subtitles") renderSubtitleModal();
   if (activeModal === "sources") renderSourceModal();
@@ -5125,6 +5661,7 @@ window.nuvioNativeViewportChanged = () => {
     root.classList.remove("native-resizing");
   }, 180);
   if (activeModal) renderActiveModal();
+  positionDockPanel();
 };
 
 const trackListSignature = tracks =>
@@ -5956,9 +6493,16 @@ const renderChrome = () => {
     updateViewportUiScale();
   }
   root.classList.toggle("locked", Boolean(state.isLocked));
+  root.classList.toggle("mini-player", Boolean(state.miniPlayer));
+  root.classList.toggle("pip-ui", pictureInPictureActive || Boolean(state.miniPlayer));
+  // fork:pip-browse - PiP has the X too (it closes the video; see the click handler at the top).
+  root.classList.toggle("mini-player-closable", (isMiniPlayerUi() && Boolean(state.miniPlayerClosable)) || pictureInPictureActive);
+  root.classList.toggle("pip-browse-available", pictureInPictureActive && Boolean(state.pipBrowseAvailable));
+  root.classList.toggle("pip-browse-box", isMiniPlayerUi() && Boolean(state.pipBrowseBox));
   root.classList.toggle("episode-panel-open", activeModal === "episodes");
   root.classList.toggle("source-panel-open", activeModal === "sources");
   root.classList.toggle("iptv-panel-open", activeModal === "iptvChannels");
+  root.classList.toggle("dock-open", isDockModal(activeModal));
   // The layouts are exclusive; the repository never sets two at once, but the HUD must not depend
   // on it, and a stale payload mid-switch would otherwise stack two rule sets for a frame.
   const officialHud = Boolean(state.officialHudEnabled);
@@ -5975,6 +6519,12 @@ const renderChrome = () => {
   root.classList.toggle("seek-handle-hidden", state.seekHandleEnabled === false);
   root.classList.toggle("vignette-hidden", state.hudVignetteEnabled === false);
   applyHiddenHudButtons(state.hiddenHudButtons);
+  // The YouTube watch page hides the comments and related panels it shows itself: their edge notches too.
+  const pageHiddenPanels = state.watchPage
+    ? new Set(String(state.hiddenHudButtons || "").split(",").map(part => part.trim()))
+    : null;
+  document.querySelectorAll(".episode-notch[data-command], .source-notch[data-command]")
+    .forEach(notch => notch.classList.toggle("user-hidden", Boolean(pageHiddenPanels && pageHiddenPanels.has(notch.dataset.command))));
   applyHudButtonOrder(state.hudButtonOrder);
   // The official bar also reads the time as one "position / duration" readout, right-aligned.
   applyMinimalHudTimeLayout(minimalHud || officialHud);
@@ -6023,6 +6573,8 @@ const renderChrome = () => {
   audioLabel.textContent = state.audioLabel || "Audio";
   sourcesLabel.textContent = state.sourcesLabel || "Sources";
   episodesLabel.textContent = state.episodesLabel || "Episodes";
+  // A YouTube video's Sources panel holds its comments: their text gets more than a stream's two lines.
+  root.classList.toggle("youtube-video", Boolean(state.isYouTubeVideo));
   episodeNotchLabel.textContent = state.episodesLabel || "Episodes";
   lockedLabel.textContent = state.tapToUnlockLabel || "Tap to unlock";
   // The Sources sheet leaves the picture uncovered and stays open across a swap, so buffering
@@ -6079,6 +6631,13 @@ const renderChrome = () => {
   pictureInPictureButton.setAttribute("aria-label", pictureInPictureLabel);
   pictureInPictureButton.setAttribute("title", pictureInPictureLabel);
   pictureInPictureButton.classList.toggle("selected", Boolean(state.pictureInPictureActive));
+  if (pictureInPictureExitButtonElement) {
+    const exitLabel = isMiniPlayerUi()
+      ? hudText("player_hud_back_to_video", "Back to the video")
+      : hudText("player_hud_exit_picture_in_picture", "Exit picture in picture");
+    pictureInPictureExitButtonElement.setAttribute("aria-label", exitLabel);
+    pictureInPictureExitButtonElement.setAttribute("title", exitLabel);
+  }
   pictureInPictureExitButton.setAttribute("aria-label", hudText("player_hud_exit_picture_in_picture", "Exit picture in picture"));
   const pictureInPicturePlaybackLabel = isPlaying ? (state.pauseLabel || "Pause") : (state.playLabel || "Play");
   pictureInPicturePlayButton.setAttribute("aria-label", pictureInPicturePlaybackLabel);
@@ -6113,7 +6672,9 @@ const updatePlayerClock = () => {
   const speed = Number.isFinite(parsedSpeed) && parsedSpeed > 0 ? parsedSpeed : 1;
   const remainingWallMs = Math.max(0, durationMs - positionMs) / speed;
   const endTime = new Date(now.getTime() + remainingWallMs);
-  const contentLabel = String(state.episodeText || "").trim() ? hudText("player_hud_episode", "Episode") : hudText("player_hud_movie", "Movie");
+  const contentLabel = String(state.episodeText || "").trim()
+    ? hudText("player_hud_episode", "Episode")
+    : state.isYouTubeVideo ? hudText("player_hud_video", "Video") : hudText("player_hud_movie", "Movie");
   // Live TV never ends; the same spot (and its click, "back") is the way out.
   playerEndTime.textContent = state.iptv
     ? (state.iptv.exitLabel || state.closeLabel || "Exit")
@@ -6574,6 +7135,59 @@ window.nuvioSyncMute = muted => {
   syncPlayerVolumeControl();
 };
 
+// The native player loaded the next source into this same page instead of a new one (a binge
+// advance, or a source picked from the panel). Drop what a freshly loaded page would not have:
+// an open panel and the previous file's seek previews.
+window.nuvioSourceReplaced = () => {
+  if (activeModal) closePlayerModal();
+  window.clearTimeout(seekThumbnailRequestTimer);
+  seekThumbnailRequestTimer = 0;
+  pendingSeekThumbnailPosition = -1;
+  seekThumbnailCache.clear();
+  seekThumbnailImage.removeAttribute("src");
+  hideSeekThumbnail();
+};
+
+// Memory overlay (Settings > Advanced) ---------------------------------------
+// The app's live memory breakdown, pushed once a second as [label, value] rows by
+// MemoryDiagnosticsOverlay; null removes it. The app draws the same panel in Compose, but the
+// video surface covers that layer, so over the player it is drawn here. Never on a hero trailer.
+let memoryOverlayPanel = null;
+window.nuvioSetMemoryOverlay = rows => {
+  if (isHeroTrailerSurface) return;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    if (memoryOverlayPanel) {
+      memoryOverlayPanel.remove();
+      memoryOverlayPanel = null;
+    }
+    return;
+  }
+  if (!memoryOverlayPanel) {
+    memoryOverlayPanel = document.createElement("div");
+    memoryOverlayPanel.style.cssText = [
+      "position:fixed", "top:64px", "right:16px", "z-index:2147483000", "pointer-events:none",
+      "background:rgba(16,16,20,0.9)", "border-radius:10px", "padding:10px 14px", "color:#fff",
+      "font:500 12px/1.5 'Nuvio JetBrains Sans',system-ui,sans-serif", "min-width:260px",
+    ].join(";");
+    document.body.appendChild(memoryOverlayPanel);
+  }
+  const heading = document.createElement("div");
+  heading.textContent = "Memory";
+  heading.style.cssText = "font-weight:600;font-size:13px;margin-bottom:2px";
+  const lines = rows.map(row => {
+    const line = document.createElement("div");
+    line.style.cssText = "display:flex;gap:8px";
+    const label = document.createElement("span");
+    label.textContent = String(row[0]);
+    label.style.cssText = "color:#b8b8c0;width:170px;flex:none";
+    const value = document.createElement("span");
+    value.textContent = String(row[1]);
+    line.append(label, value);
+    return line;
+  });
+  memoryOverlayPanel.replaceChildren(heading, ...lines);
+};
+
 // Playback info panel ------------------------------------------------------
 // Two halves meet here: the pipeline rows (HDR / SVP / shader-or-preset) are pushed from the
 // desktop video-profile pass via nuvioSetPlaybackInfo, because only that pass knows what mpv
@@ -6582,7 +7196,7 @@ window.nuvioSyncMute = muted => {
 const playbackInfoPanel = document.getElementById("playbackInfoPanel");
 const playbackInfoRows = document.getElementById("playbackInfoRows");
 const PLAYBACK_INFO_HOLD_MS = 6500;
-let playbackInfo = { session: "", hdr: "", svp: false, video: "", shader: "", quality: "" };
+// playbackInfo itself is declared above contextMenuValue: the context menu reads it while it is built.
 // The session this panel has already been shown for. Showing is per playback attempt: a new file
 // (next episode, source switch) is a new start of playback and earns the panel again, while a
 // settings change that merely re-pushes the same session must not pop it back up.
@@ -6663,12 +7277,14 @@ window.nuvioSetPlaybackInfo = payload => {
     session: String(next.session == null ? "" : next.session),
     hdr: String(next.hdr == null ? "" : next.hdr),
     svp: Boolean(next.svp),
+    svpInChain: Boolean(next.svpInChain),
     video: String(next.video == null ? "" : next.video),
     shader: String(next.shader == null ? "" : next.shader),
     quality: String(next.quality == null ? "" : next.quality),
   };
   renderPlaybackInfoPanel();
   renderTitleBadges();
+  refreshContextMenuIndicators();
 };
 
 // Badges beside the title: the decoded quality (from the video-profile pass, so it is what mpv
@@ -7148,8 +7764,13 @@ document.querySelectorAll("[data-command]").forEach(button => {
     event.stopPropagation();
     noteChromeActivity(true);
     const command = button.dataset.command;
-    if (command === "audio") {
-      openPlayerModal("audio");
+    // The docked panels: their button opens the panel standing over itself, and closes it again.
+    if (isDockModal(command)) {
+      if (activeModal === command) {
+        closePlayerModal(true);
+        return;
+      }
+      openDockModal(command);
       return;
     }
     if (command === "speed") {
@@ -7158,10 +7779,6 @@ document.querySelectorAll("[data-command]").forEach(button => {
     }
     if (command === "resize") {
       cycleAspectFromControls();
-      return;
-    }
-    if (command === "subtitles") {
-      openPlayerModal("subtitles");
       return;
     }
     if (command === "iptvChannels") {
@@ -7205,20 +7822,6 @@ document.querySelectorAll("[data-command]").forEach(button => {
       send("episodes", 0);
       return;
     }
-    if (command === "submitIntro") {
-      openPlayerModal("submitIntro");
-      return;
-    }
-    if (command === "streamInfo") {
-      streamInfoSignature = "";
-      openPlayerModal("streamInfo");
-      send("streamInfoOpened", 0);
-      return;
-    }
-    if (command === "party") {
-      openPartyModal(partyUnreadText() ? "chat" : "party");
-      return;
-    }
     send(command, 0);
   });
 });
@@ -7228,6 +7831,39 @@ openingOverlay.addEventListener("click", event => {
   if (!event.target.closest("button,input")) {
     toggleChrome();
   }
+});
+
+document.querySelectorAll(".dock-rail").forEach(rail => {
+  rail.addEventListener("click", event => {
+    const target = event.target.closest("[data-dock-target]");
+    if (!target) return;
+    event.stopPropagation();
+    noteChromeActivity(true);
+    if (target.dataset.dockTarget !== selectedDockEntryId()) openDockModal(target.dataset.dockTarget);
+  });
+});
+
+// The docked panel has no scrim, so a press on the bare video lands on the player. It closes the
+// panel instead, and the click it makes is eaten so it doesn't also pause or show/hide the HUD.
+// Presses on the HUD's own controls go through: they can switch panels with the dock open.
+document.addEventListener("pointerdown", event => {
+  consumeDockDismissClick = false;
+  if (!isDockModal(activeModal) || event.button !== 0 || contextMenuOpen) return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target || target.closest(".dock-frame, #subtitleHexModal, #contextMenu, #actionOverflowMenu")) return;
+  if (isChromeInteractionTarget(target)) return;
+  event.stopPropagation();
+  consumeDockDismissClick = true;
+  closePlayerModal(true);
+}, true);
+document.addEventListener("click", event => {
+  if (!consumeDockDismissClick) return;
+  consumeDockDismissClick = false;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+window.addEventListener("resize", () => {
+  if (isDockModal(activeModal)) positionDockPanel();
 });
 
 modalElements.forEach(modal => {
@@ -7843,6 +8479,69 @@ playerVolumeSlider.addEventListener("pointerdown", () => {
 }));
 
 timeline.addEventListener("pointerenter", warmSeekThumbnailDecoder);
+
+// Wiggle room for the volume bar: it is a few pixels tall, so a press a little above or below it
+// (or just past either end) counts as a press on it and drags from there, as a press on the bar does.
+// Caught before anything else sees it, so the near miss does not also pause or show the chrome.
+const VOLUME_SLOP_PX = 10;
+let suppressClickAfterVolumeSlop = false;
+const volumeValueAt = clientX => {
+  const rect = playerVolumeSlider.getBoundingClientRect();
+  const scale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--user-scale")) || 1;
+  // The thumb's centre travels from half a thumb in from each end, as the range input itself maps it.
+  const thumb = Math.min(rect.width / 4, 13 * scale);
+  const fraction = (clientX - rect.left - thumb / 2) / Math.max(1, rect.width - thumb);
+  return Math.round(Math.max(0, Math.min(1, fraction)) * Number(playerVolumeSlider.max || 200));
+};
+const setVolumeFromPointer = clientX => {
+  const value = String(volumeValueAt(clientX));
+  if (playerVolumeSlider.value === value) return;
+  playerVolumeSlider.value = value;
+  playerVolumeSlider.dispatchEvent(new Event("input", { bubbles: true }));
+};
+document.addEventListener("pointerdown", event => {
+  if (event.button !== 0 || event.target === playerVolumeSlider) return;
+  if (!(event.target instanceof Element) || event.target.closest("button, input, select, textarea, [role='menu']")) return;
+  const rect = playerVolumeSlider.getBoundingClientRect();
+  // Only while the bar is on screen: not with the chrome faded out (a click there shows it), nor in the
+  // minimal layout before the control's hover has opened the slider.
+  if (root.classList.contains("chrome-hidden") || activeModal || contextMenuOpen) return;
+  const sliderStyle = getComputedStyle(playerVolumeSlider);
+  if (rect.width <= 0 || rect.height <= 0 || sliderStyle.visibility === "hidden" ||
+      sliderStyle.pointerEvents === "none" || Number(sliderStyle.opacity) < 0.5) return;
+  const middle = rect.top + rect.height / 2;
+  const reach = rect.height / 2 + VOLUME_SLOP_PX;
+  if (event.clientX < rect.left - VOLUME_SLOP_PX || event.clientX > rect.right + VOLUME_SLOP_PX) return;
+  if (Math.abs(event.clientY - middle) > reach) return;
+  event.preventDefault();
+  event.stopPropagation();
+  suppressClickAfterVolumeSlop = true;
+  playerVolumeControl?.classList.add("dragging");
+  setVolumeFromPointer(event.clientX);
+  const move = moveEvent => {
+    moveEvent.preventDefault();
+    moveEvent.stopPropagation();
+    setVolumeFromPointer(moveEvent.clientX);
+  };
+  const end = () => {
+    window.removeEventListener("pointermove", move, true);
+    window.removeEventListener("pointerup", end, true);
+    window.removeEventListener("pointercancel", end, true);
+    playerVolumeControl?.classList.remove("dragging");
+    // The click that follows the release is part of this press, not a click on what lies under it.
+    window.setTimeout(() => { suppressClickAfterVolumeSlop = false; }, 0);
+  };
+  window.addEventListener("pointermove", move, true);
+  window.addEventListener("pointerup", end, true);
+  window.addEventListener("pointercancel", end, true);
+}, true);
+document.addEventListener("click", event => {
+  if (!suppressClickAfterVolumeSlop) return;
+  suppressClickAfterVolumeSlop = false;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+
 timeline.addEventListener("pointermove", showSeekThumbnailAt);
 timeline.addEventListener("pointerleave", () => {
   hideChapterTooltip();
@@ -7956,14 +8655,14 @@ const beginPipPointerInteraction = (event, mode) => {
     // Pointer capture can fail if WebView has already cancelled the pointer. The native side
     // still receives the initial interaction and any subsequent events that remain in-view.
   }
-  send("beginPictureInPictureInteraction", mode);
+  send(isMiniPlayerUi() ? "beginMiniPlayerInteraction" : "beginPictureInPictureInteraction", mode);
 };
 
 const endPipPointerInteraction = event => {
   if (activePipPointerId === null || (event && event.pointerId !== activePipPointerId)) return;
   const pointerId = activePipPointerId;
   activePipPointerId = null;
-  send("endPictureInPictureInteraction", 0);
+  send(isMiniPlayerUi() ? "endMiniPlayerInteraction" : "endPictureInPictureInteraction", 0);
   try {
     if (root.hasPointerCapture(pointerId)) root.releasePointerCapture(pointerId);
   } catch (_) {}
@@ -7972,24 +8671,54 @@ const endPipPointerInteraction = event => {
 root.addEventListener("pointermove", event => {
   if (event.pointerId !== activePipPointerId) return;
   event.preventDefault();
-  send("updatePictureInPictureInteraction", 0);
+  send(isMiniPlayerUi() ? "updateMiniPlayerInteraction" : "updatePictureInPictureInteraction", 0);
 }, true);
 
 root.addEventListener("pointerup", endPipPointerInteraction, true);
 root.addEventListener("pointercancel", endPipPointerInteraction, true);
 root.addEventListener("lostpointercapture", endPipPointerInteraction, true);
 
+// Every press on the PiP picture (or the corner box) starts moving it. A double-click - back to the
+// mode PiP was entered from, or the corner box back to filling the window - is spotted by Kotlin from
+// two of these presses in a row (NativePlayerController.compactDoublePress), against the OS's own
+// double-click time and the pointer's real position, so it does not depend on this page's timestamps.
+// A press that comes up where it went down is a click: play/pause, as the full player's click is. Held
+// back a moment, as there, so the second press of a double-click (Kotlin's) cancels it.
+const PipClickSlopPx = 5;
+const PipClickMaxMs = 400;
+const PipClickDelayMs = 260;
+let pipPress = null;
+let pipTapTimer = 0;
+// When the last press on the compact player came: the browser's own dblclick follows the second
+// release, by which time PiP may already have been left; it must not count as one on the full video.
+let lastCompactPressAt = -Infinity;
+
 root.addEventListener("pointerdown", event => {
-  if (!state.pictureInPictureActive || event.button !== 0) return;
+  if (!isCompactPlayerUi() || event.button !== 0) return;
   if (event.target.closest("button,input,.pip-resize-handle")) return;
   event.preventDefault();
   event.stopImmediatePropagation();
+  window.clearTimeout(pipTapTimer);
+  lastCompactPressAt = event.timeStamp;
+  pipPress = { pointerId: event.pointerId, x: event.screenX, y: event.screenY, time: event.timeStamp };
   beginPipPointerInteraction(event, 1);
+}, true);
+
+root.addEventListener("pointerup", event => {
+  const press = pipPress;
+  if (!press || event.pointerId !== press.pointerId) return;
+  pipPress = null;
+  const moved = Math.hypot(event.screenX - press.x, event.screenY - press.y) >= PipClickSlopPx;
+  if (moved || event.timeStamp - press.time > PipClickMaxMs || !isCompactPlayerUi()) return;
+  pipTapTimer = window.setTimeout(() => {
+    if (!isCompactPlayerUi()) return;
+    send("toggle", 0);
+  }, PipClickDelayMs);
 }, true);
 
 pictureInPictureResizeHandles.forEach(handleElement => {
   handleElement.addEventListener("pointerdown", event => {
-    if (!state.pictureInPictureActive || event.button !== 0) return;
+    if (!isCompactPlayerUi() || event.button !== 0) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     beginPipPointerInteraction(event, (Number(handleElement.dataset.pipResize) || 0) + 1);
@@ -8005,28 +8734,73 @@ const HoldSpeedValue = 2;
 let holdSpeedTimer = 0;
 let holdSpeedPointerId = null;
 let holdSpeedRestoreValue = null;
+let holdSpeedButton = -1;
 let consumeHoldSpeedClick = false;
+let consumeZoneContextMenu = false;
 
-const endHoldSpeed = () => {
+// Player zones can be driven by a drag with the left (drag), right (rmb) or a side button (xb1 /
+// xb2): the zone input's event.button, or -1 for the wheel and off.
+const ZONE_INPUT_BUTTONS = { drag: 0, rmb: 2, xb1: 3, xb2: 4 };
+const zoneButton = () => ZONE_INPUT_BUTTONS[state.zoneInput] ?? -1;
+// event.buttons bit for an event.button: left 1, middle 4, right 2, back 8, forward 16.
+const mouseButtonMask = button => [1, 4, 2, 8, 16][button] ?? 0;
+
+// A press of a zone button that did something (a drag, a 2x hold) must not also do the button's own
+// job when it comes up: the left button's click (pause), the right button's context menu.
+const swallowZoneButtonRelease = button => {
+  if (button === 0) {
+    consumeHoldSpeedClick = true;
+    window.setTimeout(() => { consumeHoldSpeedClick = false; }, 500);
+  } else if (button === 2) {
+    consumeZoneContextMenu = true;
+    window.setTimeout(() => { consumeZoneContextMenu = false; }, 500);
+  }
+};
+
+// The other half: a zone press that came up unused does the button's own job after all. Only Back
+// needs this; it normally acts on press, so while it drives the zones it waits for the release.
+const zoneButtonReleasedUnused = button => {
+  if (button === 3) handleMouseBack();
+};
+
+// Capture phase on window, so it runs before the context menu's own listener on root.
+window.addEventListener("contextmenu", event => {
+  if (!consumeZoneContextMenu) return;
+  consumeZoneContextMenu = false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
+
+const endHoldSpeed = (released = false) => {
   window.clearTimeout(holdSpeedTimer);
   holdSpeedTimer = 0;
   holdSpeedPointerId = null;
-  if (holdSpeedRestoreValue === null) return;
+  const button = holdSpeedButton;
+  holdSpeedButton = -1;
+  if (holdSpeedRestoreValue === null) {
+    if (released) zoneButtonReleasedUnused(button);
+    return;
+  }
   const restore = holdSpeedRestoreValue;
   holdSpeedRestoreValue = null;
-  consumeHoldSpeedClick = true;
-  window.setTimeout(() => { consumeHoldSpeedClick = false; }, 500);
+  swallowZoneButtonRelease(button);
   send("setPlaybackSpeed", restore);
   window.nuvioShowPresetPill(hudText("player_hud_playback_speed", "Playback speed"), `${restore.toFixed(2).replace(/\.?0+$/, "")}x`);
 };
 
 root.addEventListener("pointerdown", event => {
-  if (event.button !== 0 || event.pointerType === "touch") return;
-  if (isHeroTrailerSurface || state.heroTrailerMode || state.pictureInPictureActive) return;
+  if (event.pointerType === "touch") return;
+  // A fast-forward zone gives the hold to the zone button, whichever it is. With left-button zones
+  // the left hold belongs to the zones, so a press that rests before it starts dragging can't also
+  // switch to 2x; with any other zone input the left button keeps its usual hold.
+  const zoneHold = event.button === zoneButton() && zoneActionAt(event.clientX) === "fastforward";
+  if (!zoneHold && (event.button !== 0 || state.zoneInput === "drag")) return;
+  if (isHeroTrailerSurface || state.heroTrailerMode || isCompactPlayerUi()) return;
   if (state.isLocked || !state.isPlaying || contextMenuOpen || activeModal || playbackErrorText()) return;
   if (event.target.closest("button,input") || isChromeInteractionTarget(event.target)) return;
   endHoldSpeed();
   holdSpeedPointerId = event.pointerId;
+  holdSpeedButton = event.button;
   holdSpeedTimer = window.setTimeout(() => {
     holdSpeedTimer = 0;
     // Re-check: the press may have outlived playback (end of file, pause from a key).
@@ -8039,10 +8813,10 @@ root.addEventListener("pointerdown", event => {
 });
 ["pointerup", "pointercancel"].forEach(type => window.addEventListener(type, event => {
   if (holdSpeedPointerId === null || event.pointerId !== holdSpeedPointerId) return;
-  endHoldSpeed();
+  endHoldSpeed(type === "pointerup");
 }, true));
 // Losing focus mid-hold (alt-tab, a native dialog) never delivers the pointerup.
-window.addEventListener("blur", endHoldSpeed);
+window.addEventListener("blur", () => endHoldSpeed());
 
 root.addEventListener("click", event => {
   if (consumeHoldSpeedClick) {
@@ -8060,7 +8834,9 @@ root.addEventListener("click", event => {
     window.clearTimeout(tapTimer);
     return;
   }
-  if (state.pictureInPictureActive) return;
+  // fork:pip-browse - a click that began on PiP or the corner box (they pause on their own release),
+  // landing after a double-click took the video back to full size.
+  if (isCompactPlayerUi() || event.timeStamp - lastCompactPressAt < 1000) return;
   if (playbackErrorText()) return;
   if (event.target.closest("button,input")) return;
   const onVideoSurface = !isChromeInteractionTarget(event.target);
@@ -8089,36 +8865,255 @@ root.addEventListener("click", event => {
   }, 220);
 });
 
-root.addEventListener("wheel", event => {
-  if (state.pictureInPictureActive) return;
-  if (playbackErrorText()) return;
-  if (state.isLocked) return;
-  if (isChromeInteractionTarget(event.target)) return;
-  event.preventDefault();
+// The nearest element from [target] up that scrolls with the wheel (a list or panel body with overflow).
+const wheelScrollableAncestor = target => {
+  for (let el = target instanceof Element ? target : null; el && el !== root && el !== document.body; el = el.parentElement) {
+    if (el.scrollHeight <= el.clientHeight + 1) continue;
+    const overflow = getComputedStyle(el).overflowY;
+    if (overflow === "auto" || overflow === "scroll") return el;
+  }
+  return null;
+};
+
+// An open panel's main list: the largest element in it that scrolls, down or (the Episodes rail) across.
+const panelWheelScroller = panel => {
+  let best = null;
+  let bestArea = 0;
+  for (const el of panel.querySelectorAll("*")) {
+    const vertical = el.scrollHeight > el.clientHeight + 1;
+    const horizontal = el.scrollWidth > el.clientWidth + 1;
+    if (!vertical && !horizontal) continue;
+    const style = getComputedStyle(el);
+    const scrolls = (vertical && (style.overflowY === "auto" || style.overflowY === "scroll"))
+      || (horizontal && (style.overflowX === "auto" || style.overflowX === "scroll"));
+    if (!scrolls) continue;
+    const area = el.clientWidth * el.clientHeight;
+    if (area > bestArea) {
+      best = el;
+      bestArea = area;
+    }
+  }
+  return best;
+};
+
+const stepVolumeFromWheel = event => {
   const direction = event.deltaY > 0 ? -1 : event.deltaY < 0 ? 1 : 0;
   if (direction === 0) return;
   adjustLocalVolume(direction * 5);
   send("volumeDelta", direction * 0.05);
+};
+
+// Player zones: the third of the window under the pointer picks the action, each third's set in
+// Settings (zoneActions, left to right: none / speed / seek / volume / fastforward).
+const zoneActionAt = clientX => {
+  const bounds = root.getBoundingClientRect();
+  const fraction = bounds.width > 0 ? (clientX - bounds.left) / bounds.width : 0.5;
+  const index = fraction < 1 / 3 ? 0 : fraction < 2 / 3 ? 1 : 2;
+  return String(state.zoneActions || "").split(",")[index]?.trim().toLowerCase() || "none";
+};
+
+// One step of a zone action, +1 up / faster / forward. volumeStep is the percent per step: a wheel
+// notch moves 5, a drag step (a few pixels) less, so dragging feels continuous.
+const applyZoneStep = (action, direction, volumeStep) => {
+  if (action === "volume") {
+    adjustLocalVolume(direction * volumeStep);
+    send("volumeDelta", direction * volumeStep / 100);
+    return;
+  }
+  // Live TV arrives in real time, so a faster speed would only run out of buffer.
+  if (action === "speed") {
+    if (!state.iptv) stepPlaybackSpeed(direction);
+    return;
+  }
+  if (action === "seek") {
+    // The seek buttons are hidden while a title opens; a stray step must not move its start point.
+    if (root.classList.contains("opening-active")) return;
+    revealChromeForPlaybackInteraction();
+    send(direction > 0 ? "seekForward" : "seekBack", 0);
+  }
+};
+
+// A mouse notch reads 120 / page zoom in wheelDeltaY, and the native side sets that zoom to
+// (192 / dpi) * UI scale, so a notch can be anything from 40 to several hundred and this page can't
+// tell which. The threshold sits just under the smallest, so every notch is exactly one step, while
+// a touchpad's smaller deltas add up first. Partial travel is dropped when the pointer changes
+// zone, the direction flips, or the wheel rests, so leftovers can't fire a step later.
+const WHEEL_UNITS_PER_STEP = 36;
+const WHEEL_REST_MS = 300;
+const createWheelStepCounter = () => {
+  let zone = "";
+  let units = 0;
+  let lastAt = 0;
+  return (nextZone, wheelUnits, now) => {
+    if (nextZone !== zone || now - lastAt > WHEEL_REST_MS || units * wheelUnits < 0) units = 0;
+    zone = nextZone;
+    lastAt = now;
+    units += wheelUnits;
+    if (Math.abs(units) < WHEEL_UNITS_PER_STEP) return 0;
+    const direction = Math.sign(units);
+    units = 0;
+    return direction;
+  };
+};
+const countWheelSteps = createWheelStepCounter();
+
+// Panels and text fields keep the wheel for themselves. Every other control follows its zone, so
+// the seek reveal can't put a dead spot under the pointer between two notches.
+const scrollZoneExcludedSelector = [
+  ".modal-layer",
+  ".locked-overlay",
+  "#actionOverflowMenu",
+  "#playlistPeek",
+  "input:not([type='range'])",
+  "textarea",
+  "select",
+  "[contenteditable='true']",
+].join(",");
+
+const handleScrollZoneWheel = event => {
+  if (activeModal || contextMenuOpen) return;
+  if (event.target.closest(scrollZoneExcludedSelector) || wheelScrollableAncestor(event.target)) return;
+  event.preventDefault();
+  const zone = event.target.closest("#playerVolumeControl") ? "volume" : zoneActionAt(event.clientX);
+  if (zone === "volume") {
+    stepVolumeFromWheel(event);
+    return;
+  }
+  // Nothing, or the drag-only fast-forward: the wheel does nothing here.
+  if (zone !== "speed" && zone !== "seek") return;
+  const direction = countWheelSteps(zone, event.wheelDeltaY, event.timeStamp);
+  if (direction !== 0) applyZoneStep(zone, direction, 5);
+};
+
+// Drag input: hold the zone button (left, right or a side button) on the bare video and move up or down. Up is louder / faster /
+// forward. A press that never travels ZONE_DRAG_START_PX stays an ordinary click (pause), and one
+// that does swallows that click. The wheel is left alone, so this works on the YouTube watch page,
+// where the wheel scrolls the page. Fast-forward zones are the hold-for-2x gesture further down.
+const ZONE_DRAG_START_PX = 8;
+const ZONE_DRAG_STEP_PX = { volume: 6, seek: 28, speed: 40 };
+const ZONE_DRAG_VOLUME_STEP = 2;
+let zoneDrag = null;
+
+const zoneDragEligible = event =>
+  event.button === zoneButton() && event.pointerType !== "touch" &&
+  !isHeroTrailerSurface && !state.heroTrailerMode && !isCompactPlayerUi() && !state.pictureInPictureActive &&
+  !state.isLocked && !contextMenuOpen && !activeModal && !playbackErrorText() &&
+  !event.target.closest("button,input") && !isChromeInteractionTarget(event.target);
+
+const endZoneDrag = (released = false) => {
+  if (!zoneDrag) return;
+  const { pointerId, active, button } = zoneDrag;
+  zoneDrag = null;
+  try {
+    if (root.hasPointerCapture(pointerId)) root.releasePointerCapture(pointerId);
+  } catch (_) {}
+  if (active) {
+    swallowZoneButtonRelease(button);
+  } else if (released) {
+    zoneButtonReleasedUnused(button);
+  }
+};
+
+root.addEventListener("pointerdown", event => {
+  if (!zoneDragEligible(event)) return;
+  const action = zoneActionAt(event.clientX);
+  if (action !== "speed" && action !== "seek" && action !== "volume") return;
+  endZoneDrag();
+  zoneDrag = {
+    pointerId: event.pointerId,
+    button: event.button,
+    action,
+    startY: event.clientY,
+    anchorY: event.clientY,
+    active: false,
+  };
+});
+
+window.addEventListener("pointermove", event => {
+  if (!zoneDrag || event.pointerId !== zoneDrag.pointerId) return;
+  // The button came up somewhere this page never heard about.
+  if ((event.buttons & mouseButtonMask(zoneDrag.button)) === 0) {
+    endZoneDrag();
+    return;
+  }
+  if (!zoneDrag.active) {
+    if (Math.abs(event.clientY - zoneDrag.startY) < ZONE_DRAG_START_PX) return;
+    zoneDrag.active = true;
+    zoneDrag.anchorY = event.clientY;
+    window.clearTimeout(tapTimer);
+    try { root.setPointerCapture(event.pointerId); } catch (_) {}
+  }
+  event.preventDefault();
+  const stepPx = ZONE_DRAG_STEP_PX[zoneDrag.action];
+  while (Math.abs(zoneDrag.anchorY - event.clientY) >= stepPx) {
+    const direction = event.clientY < zoneDrag.anchorY ? 1 : -1;
+    zoneDrag.anchorY -= direction * stepPx;
+    applyZoneStep(zoneDrag.action, direction, ZONE_DRAG_VOLUME_STEP);
+  }
+}, true);
+["pointerup", "pointercancel"].forEach(type => window.addEventListener(type, event => {
+  if (zoneDrag && event.pointerId === zoneDrag.pointerId) endZoneDrag(type === "pointerup");
+}, true));
+window.addEventListener("blur", () => endZoneDrag());
+
+root.addEventListener("wheel", event => {
+  if (state.pictureInPictureActive) return;
+  // The YouTube watch page: the wheel scrolls the page around the video (volume stays on the controls).
+  // An open panel or menu has it instead: over a list it scrolls that list as anywhere else, and over
+  // the rest of the video it scrolls the open panel's list, so the page never moves under a panel.
+  if (state.watchPage) {
+    if (event.defaultPrevented) return; // a list's own handler (the Episodes rail) took it
+    if (wheelScrollableAncestor(event.target)) return;
+    const panel = activeModal ? modalByName[activeModal] : null;
+    if (panel || contextMenuOpen) {
+      event.preventDefault();
+      const scroller = panel ? panelWheelScroller(panel) : null;
+      if (!scroller) return;
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (scroller.scrollHeight > scroller.clientHeight + 1) scroller.scrollTop += delta;
+      else scroller.scrollLeft += Math.sign(delta) * 240;
+      return;
+    }
+    event.preventDefault();
+    if (event.deltaY !== 0) send("watchPageScroll", event.deltaY);
+    return;
+  }
+  if (playbackErrorText()) return;
+  if (state.isLocked) return;
+  if (state.zoneInput === "wheel" && !isHeroTrailerSurface && !state.heroTrailerMode) {
+    handleScrollZoneWheel(event);
+    return;
+  }
+  if (isChromeInteractionTarget(event.target)) return;
+  event.preventDefault();
+  stepVolumeFromWheel(event);
 }, { passive: false });
 
 root.addEventListener("dblclick", event => {
   if (playbackErrorText()) return;
   if (event.target.closest("button,input")) return;
-  // Only the bare video surface toggles fullscreen — double-clicking the control bar or the top
-  // navbar band shouldn't fling in/out of fullscreen.
+  // Only the bare video surface takes a double-click — double-clicking the control bar or the top
+  // navbar band shouldn't fling the window about.
   if (isChromeInteractionTarget(event.target)) return;
   event.preventDefault();
   window.clearTimeout(tapTimer);
-  send("toggleFullscreen", 0);
+  if (isHeroTrailerSurface || state.heroTrailerMode) {
+    send("toggleFullscreen", 0);
+    return;
+  }
+  // PiP's and the corner box's double-clicks are spotted by Kotlin from their presses. This dblclick
+  // comes after the second release, often once PiP has already been left: still theirs, not the video's.
+  if (isCompactPlayerUi() || event.timeStamp - lastCompactPressAt < 1000) return;
+  // As on most video sites: the YouTube watch page goes to theater, anything else to PiP (Kotlin decides).
+  send("videoDoubleClick", 0);
 });
 
 // Mouse "Back" side button (X1 / button 3) closes the player, mirroring Esc. WebView2 mouse events
 // don't reach the app-level AWT listener that handles Back on every other screen, so the button is
 // wired here in the HUD instead. (Button 4 / Forward is intentionally left alone.)
-document.addEventListener("mousedown", event => {
-  if (isHeroTrailerSurface || state.heroTrailerMode) return;
-  if (event.button !== 3) return;
-  event.preventDefault();
+// When Back drives the player zones, a press on the video belongs to them (pointerdown, which runs
+// first, has claimed it), and Back runs on a release that neither dragged nor held.
+function handleMouseBack() {
   if (contextMenuOpen) {
     closeContextMenu();
     return;
@@ -8129,6 +9124,14 @@ document.addEventListener("mousedown", event => {
     return;
   }
   send("back", 0);
+}
+
+document.addEventListener("mousedown", event => {
+  if (isHeroTrailerSurface || state.heroTrailerMode) return;
+  if (event.button !== 3) return;
+  event.preventDefault();
+  if (zoneDrag?.button === 3 || (holdSpeedPointerId !== null && holdSpeedButton === 3)) return;
+  handleMouseBack();
 });
 
 document.addEventListener("keydown", event => {
@@ -8203,6 +9206,15 @@ document.addEventListener("keydown", event => {
     event.preventDefault();
     focusShortcutRoot();
     send("toggleFullscreen", 0);
+    return;
+  }
+  // Voice control's push-to-talk key. Once the HUD is clicked it holds the keyboard and the app's own
+  // key handler never sees the key, so it is forwarded here (Kotlin sends 0 when a player action
+  // owns that key). Not while typing in a box, and not for auto-repeat: a held key is one press.
+  const voiceKey = Math.max(0, Number(state.voiceKeyCode) || 0);
+  if (voiceKey > 0 && awtKeyCodeForEvent(event) === voiceKey && !isTextEntryTarget(event.target)) {
+    event.preventDefault();
+    if (!event.repeat) send("voiceCommand", 0);
     return;
   }
   // In the channel search box Left/Right move the caret; Up/Down/Enter still walk the list.

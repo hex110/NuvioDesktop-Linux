@@ -164,6 +164,7 @@ object AppShortcutsRepository {
         AppShortcutAction.OpenCalendar to KeyEvent.VK_C,
         AppShortcutAction.OpenLiveTv to KeyEvent.VK_V,
         AppShortcutAction.OpenMusic to KeyEvent.VK_U,
+        AppShortcutAction.OpenYouTube to KeyEvent.VK_Y,
         AppShortcutAction.FocusMusicPlayer to KeyEvent.VK_B,
         AppShortcutAction.ToggleTrailer to KeyEvent.VK_T,
         AppShortcutAction.ToggleTrailerMute to KeyEvent.VK_M,
@@ -173,6 +174,8 @@ object AppShortcutsRepository {
         AppShortcutAction.SelectFocused to KeyEvent.VK_ENTER,
         AppShortcutAction.GoBack to KeyEvent.VK_BACK_SPACE,
         AppShortcutAction.DismissOverlay to KeyEvent.VK_ESCAPE,
+        // fork:voice-control - free in the app and in the player (K is the player's alternate play/pause).
+        AppShortcutAction.VoiceCommand to KeyEvent.VK_N,
     )
     private val store = DesktopStorage.store("nuvio_app_shortcuts")
     @Volatile private var bindings: Map<AppShortcutAction, Int> = defaults

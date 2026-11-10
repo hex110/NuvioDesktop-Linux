@@ -855,6 +855,8 @@
   <string name="settings_advanced_section_diagnostics">DIAGNOSTIKK</string>
   <string name="settings_advanced_performance_logging">Ytelseslogging</string>
   <string name="settings_advanced_performance_logging_description">Registrerer hvor tiden for hver ramme går mens du ruller, i applogen. Av som standard – slå på bare hvis du blir bedt om en logg, siden det gir litt ekstra arbeid for hver ramme.</string>
+  <string name="settings_advanced_memory_overlay">Minneoverlegg</string>
+  <string name="settings_advanced_memory_overlay_description">Viser direkte hvor appens minne går, i et lite panel over appen og spilleren: det Oppgavebehandling teller, minnet til grafikkdriveren, Java-heapen, bildebuffere og spillerens buffer.</string>
   <string name="settings_advanced_section_cache">BUFFER</string>
   <string name="settings_updates_section">OPPDATERINGER</string>
   <string name="settings_updates_channel">Oppdateringskanal</string>
@@ -1522,6 +1524,14 @@
   <string name="settings_rating_prompt_title">Be meg vurdere etter en finale</string>
   <string name="settings_rating_prompt_description">Ber om en anmeldelse på den valgte bibliotektjenesten.</string>
   <string name="settings_rating_prompt_unavailable">Sett Bibliotekkilde til MDBList, SIMKL eller Floppy og koble til for å aktivere vurderinger.</string>
+  <string name="settings_rating_source_title">Lagre vurderinger på</string>
+  <string name="settings_rating_source_description">Hvor vurderinger fra Detaljer og spørsmålet etter en finale lagres.</string>
+  <string name="settings_rating_source_library">Samme som biblioteket</string>
+  <string name="settings_rating_source_library_active">Følger bibliotekskilden: vurderinger går til %1$s.</string>
+  <string name="settings_rating_source_library_unavailable">Bibliotekskilden tar ikke imot vurderinger, så vurdering er av. Velg SIMKL, MDBList eller Floppy i stedet.</string>
+  <string name="settings_rating_source_not_connected">%1$s er ikke tilkoblet, så vurdering er av til du logger inn.</string>
+  <string name="settings_rating_prompt_description_source">Ber om en vurdering på tjenesten valgt under Lagre vurderinger på.</string>
+  <string name="settings_rating_prompt_no_source">Velg en tilkoblet tjeneste under Lagre vurderinger på for å slå dette på.</string>
   <string name="settings_library_source_not_connected">Ikke tilkoblet – Biblioteket bruker Nuvio Sync til du logger inn.</string>
   <string name="settings_calendar_source_section">Kalender</string>
   <string name="settings_calendar_source_title">Kalenderkilde</string>
@@ -1730,6 +1740,8 @@
   <string name="settings_playback_hud_layout_minimal">Minimal</string>
   <string name="settings_playback_hud_layout_pills">Piller for minimale kontroller</string>
   <string name="settings_playback_hud_layout_pills_description">Legg hver kontrollgruppe på sin egen gjennomsiktige pille i stedet for direkte på bildet.</string>
+  <string name="settings_playback_hud_dock_from_bar">Paneler vokser ut fra verktøypillen</string>
+  <string name="settings_playback_hud_dock_from_bar_description">Undertekst-, lyd- og de andre spillerpanelene åpnes fra verktøypillen i samme bredde, i ett stykke med den. Krever Piller for minimale kontroller.</string>
   <string name="settings_playback_seek_handle">Håndtak på spolelinjen</string>
   <string name="settings_playback_seek_handle_description">Tegn det runde håndtaket på spolelinjen. Av gir bare den fargede fremdriftslinjen.</string>
   <string name="settings_playback_hud_vignette">Vignett for kontroller</string>
@@ -1769,6 +1781,18 @@
   <string name="settings_playback_info_panel_description">Vis en oppsummering av medieinfo under avspilling.</string>
   <string name="settings_playback_fine_speed_increments">Fine hastighetstrinn</string>
   <string name="settings_playback_fine_speed_increments_description">Hastigheten økes med 0,1 i stedet for forhåndsvalg.</string>
+  <string name="settings_playback_scroll_zones">Spillersoner</string>
+  <string name="settings_playback_scroll_zones_description">Deler videoen i tredjedeler: hold pekeren i en tredjedel, hold knappen inne og rull. Hjulet fungerer ikke på YouTube.</string>
+  <string name="settings_playback_zone_input_wheel">Musehjul</string>
+  <string name="settings_playback_zone_input_drag">Dra med %1$s</string>
+  <string name="settings_playback_zone_left">Venstre sone</string>
+  <string name="settings_playback_zone_middle">Midtre sone</string>
+  <string name="settings_playback_zone_right">Høyre sone</string>
+  <string name="settings_playback_zone_action_none">Ingenting</string>
+  <string name="settings_playback_zone_action_speed">Avspillingshastighet</string>
+  <string name="settings_playback_zone_action_seek">Spol</string>
+  <string name="settings_playback_zone_action_volume">Volum</string>
+  <string name="settings_playback_zone_action_fast_forward">Hold for å spole fremover</string>
   <string name="settings_playback_speed_toggle">Område for hastighetsbryter</string>
   <string name="settings_playback_speed_toggle_description">Trykk R for å bytte mellom disse hastighetene.</string>
   <string name="settings_playback_desktop_verbose_mpv_logging">Detaljert MPV-logging</string>
@@ -1814,6 +1838,8 @@
   <string name="settings_playback_desktop_anime_skip_uhd_desc">Ikke bruk Anime4K eller en egendefinert shader automatisk på kilder som allerede er 4K. Disse shaderne oppskalerer, så en 4K-kilde har liten nytte og kan overbelaste GPU-en. En manuell tvang (F10) gjelder fortsatt.</string>
   <string name="settings_playback_desktop_anime_svp">Anime SVP (interpolering)</string>
   <string name="settings_playback_desktop_anime_svp_desc">Bruker VapourSynth til å interpolere bevegelse for en jevnere opplevelse.</string>
+  <string name="settings_playback_desktop_svp_all_content">SVP på alle videoer</string>
+  <string name="settings_playback_desktop_svp_all_content_desc">Glatter også ut filmer og serier med en innstilling laget for spillefilm; anime beholder sin egen. Bruker mer CPU, og RTX Video Super Resolution er av mens SVP kjører.</string>
   <string name="settings_playback_desktop_anime_svp_overlay">SVP-feilsøkingsoverlegg</string>
   <string name="settings_playback_desktop_anime_svp_overlay_desc">Tegner aktiv interpoleringsmetode og bildefrekvens for kilde/utdata på videoen. Gjelder fra neste avspillingsstart.</string>
   <string name="settings_playback_desktop_custom_shader_paths">Shaderbibliotek</string>
@@ -1833,6 +1859,8 @@
   <string name="settings_playback_desktop_audio_channels_desc">Stereo mikser surround-spor ned til to kanaler i avspilleren. Prøv det hvis dialogen stadig blir høyere og lavere på en TV eller lydplanke. Auto bruker oppsettet Windows-lydenheten er satt til.</string>
   <string name="settings_playback_desktop_audio_dialogue_boost">Dialogforsterkning (nedmiks)</string>
   <string name="settings_playback_desktop_audio_dialogue_boost_desc">Hever midtkanalen (dialog) når et surround-spor mikses ned til færre kanaler, for eksempel med Lydkanaler satt til Stereo.</string>
+    <string name="settings_playback_desktop_headphone_surround">Surround for hodetelefoner</string>
+    <string name="settings_playback_desktop_headphone_surround_desc">For hodetelefoner og ørepropper: surroundspor høres ut som om de kommer fra høyttalere rundt deg, i stedet for å mikses flatt til venstre og høyre. Stereokilder spilles litt lavere. Har ingen effekt ved lyd-passthrough.</string>
   <string name="settings_playback_desktop_custom_mpv_options">MPV-alternativer</string>
   <string name="settings_playback_desktop_custom_mpv_options_desc">Ett alternativ per linje som nøkkel=verdi. Brukes oppå Nuvios standarder; ugyldige alternativer ignoreres.</string>
   <string name="settings_playback_desktop_custom_mpv_options_hint">f.eks.\nprofile=gpu-hq\ndeband=no</string>
@@ -1949,6 +1977,12 @@
   <string name="settings_playback_selected_count">%1$d valgt</string>
   <string name="settings_playback_show_loading_overlay">Laste-overlay</string>
   <string name="settings_playback_show_loading_overlay_description">Vis lasts skjerm til første bilde vises.</string>
+  <string name="settings_playback_pip_browse">Bla mens bilde-i-bilde er på</string>
+  <string name="settings_playback_pip_browse_description">Bilde-i-bilde får en knapp som henter appen tilbake med videoen i et hjørne, så du kan bla mens den spilles. Trailere er av så lenge. Gjelder fra neste video.</string>
+  <string name="settings_playback_double_click">Dobbeltklikk på videoen</string>
+  <string name="settings_playback_double_click_description">Hva et dobbeltklikk på videoen som spilles av gjør. I bilde-i-bilde henter det alltid videoen tilbake.</string>
+  <string name="settings_playback_double_click_pip">Bilde i bilde</string>
+  <string name="settings_playback_double_click_fullscreen">Fullskjerm / vindu</string>
   <string name="settings_playback_subtitle_background_color">Bakgrunnsfarge</string>
   <string name="settings_playback_subtitle_blur">Uskarphet</string>
   <string name="settings_playback_subtitle_bold">Fet</string>
@@ -2844,6 +2878,18 @@
   <string name="details_season_view_text">Tekst</string>
   <string name="details_show_details">Seriedetaljer</string>
   <string name="details_status">Status</string>
+  <string name="details_status_airing">Sendes nå</string>
+  <string name="details_status_ended">Avsluttet</string>
+  <string name="details_status_cancelled">Kansellert</string>
+  <string name="details_status_upcoming">Kommer snart</string>
+  <string name="details_form_series_from">Serie fra %1$s</string>
+  <string name="details_form_limited_series_from">Miniserie fra %1$s</string>
+  <string name="details_form_limited_series">Miniserie</string>
+  <string name="details_form_film_from">Film fra %1$s</string>
+  <plurals name="details_status_cancelled_after_seasons">
+    <item quantity="one">Kansellert etter %1$d sesong</item>
+    <item quantity="other">Kansellert etter %1$d sesonger</item>
+  </plurals>
   <string name="details_videos">Videoer</string>
   <string name="details_episode_badge_file">FIL</string>
   <string name="downloads_enqueue_insufficient_space">Ikke nok ledig diskplass til denne nedlastingen</string>
@@ -3870,7 +3916,7 @@
   <string name="iptv_settings_section_playback">Avspilling</string>
   <string name="iptv_settings_intro">Nuvio inneholder ingen kanaler. Legg til opplysningene IPTV-leverandøren din ga deg.</string>
   <string name="iptv_settings_add_playlist">Legg til spilleliste</string>
-  <string name="iptv_settings_add_playlist_description">En Xtream Codes-innlogging eller en M3U-lenke.</string>
+  <string name="iptv_settings_add_playlist_description">En Xtream Codes-innlogging, en Stalker-portal eller en M3U-lenke.</string>
   <string name="iptv_settings_refresh_interval">Oppdater kanaler og guide</string>
   <string name="iptv_settings_refresh_interval_description">Hvor ofte kanallisten og programguiden lastes ned på nytt. Begge beholdes mellom oppstarter.</string>
   <string name="iptv_settings_refresh_every_launch">Ved hver oppstart</string>
@@ -3884,6 +3930,7 @@
   <string name="iptv_settings_format_hls">HLS</string>
   <string name="iptv_playlist_type_xtream">Xtream</string>
   <string name="iptv_playlist_type_m3u">M3U-lenke</string>
+  <string name="iptv_playlist_type_stalker">Stalker-portal</string>
   <string name="iptv_playlist_summary_channels">%1$s · %2$d kanaler</string>
   <string name="iptv_playlist_summary_not_loaded">%1$s · ikke lastet inn ennå</string>
   <string name="iptv_playlist_summary_loading">%1$s · oppdaterer…</string>
@@ -3898,6 +3945,15 @@
   <string name="iptv_playlist_password">Passord</string>
   <string name="iptv_playlist_url">Spilleliste-URL</string>
   <string name="iptv_playlist_url_description">En lenke til en .m3u- eller .m3u8-fil.</string>
+  <string name="iptv_playlist_portal">Portal-URL</string>
+  <string name="iptv_playlist_portal_description">Adressen leverandøren ga deg, f.eks. http://example.com:8080/c/</string>
+  <string name="iptv_playlist_mac">MAC-adresse</string>
+  <string name="iptv_playlist_mac_description">MAC-en leverandøren har registrert for dette abonnementet. Uten registrering viser portalen ingen kanaler. Nuvio verken leser eller sender den ekte MAC-en til denne datamaskinen.</string>
+  <string name="iptv_playlist_serial">Serienummer (valgfritt)</string>
+  <string name="iptv_playlist_identity_description">Bare hvis leverandøren ga deg disse. Står de tomme, regner Nuvio dem ut fra MAC-en.</string>
+  <string name="iptv_playlist_device_id">Enhets-ID (valgfritt)</string>
+  <string name="iptv_playlist_device_id2">Enhets-ID 2 (valgfritt)</string>
+  <string name="iptv_playlist_signature">Signatur (valgfritt)</string>
   <string name="iptv_playlist_epg_url">Guide-URL (valgfritt)</string>
   <string name="iptv_playlist_epg_url_description">En XMLTV-guide (.xml eller .xml.gz). La stå tomt for å bruke den leverandøren oppgir.</string>
   <string name="iptv_playlist_test">Test</string>
@@ -3905,6 +3961,7 @@
   <string name="iptv_playlist_delete_confirm">Slette for godt?</string>
   <string name="iptv_playlist_missing_fields">Fyll ut server, brukernavn og passord.</string>
   <string name="iptv_playlist_missing_url">Skriv inn spilleliste-URL-en.</string>
+  <string name="iptv_playlist_missing_stalker">Skriv inn portal-URL og en MAC som 00:1A:79:12:34:56.</string>
   <string name="iptv_test_ok_channels">Tilkoblet. Fant %1$d kanaler.</string>
   <string name="iptv_test_ok_account">Tilkoblet. Konto %1$s, opptil %2$d tilkoblinger.</string>
   <string name="iptv_test_ok_account_expires">Tilkoblet. Konto %1$s, opptil %2$d tilkoblinger, utløper %3$s.</string>
@@ -3912,6 +3969,7 @@
   <string name="iptv_error_no_url">Adressen mangler.</string>
   <string name="iptv_error_bad_url">Adressen ser ikke riktig ut. Sjekk at den starter med http:// eller https://.</string>
   <string name="iptv_error_bad_login">Leverandøren avviste brukernavnet eller passordet.</string>
+  <string name="iptv_error_stalker_mac">Portalen avviste denne MAC-en. Sjekk at den er registrert hos leverandøren.</string>
   <string name="iptv_error_inactive">Leverandøren sier at denne kontoen er %1$s.</string>
   <string name="iptv_error_http">Leverandøren svarte med feil %1$d.</string>
   <string name="iptv_error_bad_response">Leverandøren sendte noe som ikke er en spilleliste. Sjekk adressen.</string>
@@ -4432,9 +4490,11 @@
   <string name="player_hud_less_bass">Mindre bass</string>
   <string name="player_hud_audio_channels">Lydkanaler</string>
   <string name="player_hud_dialogue_boost_downmix">Dialogforsterkning (nedmiks)</string>
+    <string name="player_hud_headphone_surround">Surround for hodetelefoner</string>
   <string name="player_hud_on_off_during_audio_passthrough">På (av under lyd-passthrough)</string>
   <string name="player_hud_on_off_while_svp_runs">På (av mens SVP kjører)</string>
   <string name="player_hud_anime_svp">Anime SVP</string>
+  <string name="player_hud_cinema_svp">Film-SVP</string>
   <string name="player_hud_rtx_super_resolution">RTX Super Resolution</string>
   <string name="player_hud_rtx_true_hdr">RTX True HDR</string>
   <string name="player_hud_on_off_in_the_nvidia_app">På (av i NVIDIA-appen)</string>
@@ -4511,6 +4571,9 @@
   <string name="player_hud_p2p_streaming_consent">Samtykke til P2P-strømming</string>
   <string name="player_hud_pause">Pause</string>
   <string name="player_hud_exit_picture_in_picture">Avslutt bilde-i-bilde</string>
+  <string name="player_hud_back_to_video">Tilbake til videoen</string>
+  <string name="player_hud_pip_browse">Bla i appen</string>
+  <string name="player_hud_pip_pop_out">Løsne over Windows</string>
   <string name="player_hud_contrast">Kontrast</string>
   <string name="player_hud_brightness">Lysstyrke</string>
   <string name="player_hud_saturation">Metning</string>

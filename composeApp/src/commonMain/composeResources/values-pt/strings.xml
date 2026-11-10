@@ -855,6 +855,8 @@
   <string name="settings_advanced_section_diagnostics">DIAGNÓSTICO</string>
   <string name="settings_advanced_performance_logging">Registo de desempenho</string>
   <string name="settings_advanced_performance_logging_description">Regista no registo da app onde gasta tempo cada fotograma enquanto te deslocas. Desativado por predefinição - ativa apenas se te pedirem um registo, pois acrescenta um pouco de trabalho a cada fotograma.</string>
+  <string name="settings_advanced_memory_overlay">Sobreposição de memória</string>
+  <string name="settings_advanced_memory_overlay_description">Mostra em direto para onde vai a memória da app, num pequeno painel sobre a app e o leitor: o que o Gestor de tarefas conta, a memória do controlador gráfico, o heap Java, as caches de imagens e o buffer do leitor.</string>
   <string name="settings_advanced_section_cache">CACHE</string>
   <string name="settings_updates_section">ATUALIZAÇÕES</string>
   <string name="settings_updates_channel">Canal de Atualização</string>
@@ -1522,6 +1524,14 @@
   <string name="settings_rating_prompt_title">Pedir-me para avaliar após um final</string>
   <string name="settings_rating_prompt_description">Pede para avaliar no serviço de biblioteca escolhido.</string>
   <string name="settings_rating_prompt_unavailable">Define a Fonte da biblioteca como MDBList, SIMKL ou Floppy e liga-a para ativar as avaliações.</string>
+  <string name="settings_rating_source_title">Guardar avaliações em</string>
+  <string name="settings_rating_source_description">Onde são guardadas as avaliações dos Detalhes e do pedido após um final.</string>
+  <string name="settings_rating_source_library">Igual à biblioteca</string>
+  <string name="settings_rating_source_library_active">Segue a fonte da biblioteca: as avaliações vão para %1$s.</string>
+  <string name="settings_rating_source_library_unavailable">A fonte da biblioteca não aceita avaliações, por isso avaliar está desligado. Escolha SIMKL, MDBList ou Floppy.</string>
+  <string name="settings_rating_source_not_connected">%1$s não está ligado, por isso avaliar está desligado até iniciar sessão.</string>
+  <string name="settings_rating_prompt_description_source">Pede uma avaliação no serviço escolhido em Guardar avaliações em.</string>
+  <string name="settings_rating_prompt_no_source">Escolha um serviço ligado em Guardar avaliações em para ativar isto.</string>
   <string name="settings_library_source_not_connected">Não ligado - a Biblioteca usa o Nuvio Sync até iniciares sessão.</string>
   <string name="settings_calendar_source_section">Calendário</string>
   <string name="settings_calendar_source_title">Fonte do calendário</string>
@@ -1730,6 +1740,8 @@
   <string name="settings_playback_hud_layout_minimal">Mínimo</string>
   <string name="settings_playback_hud_layout_pills">Pílulas dos controlos mínimos</string>
   <string name="settings_playback_hud_layout_pills_description">Coloca cada grupo de controlos na sua própria pílula translúcida em vez de diretamente sobre a imagem.</string>
+  <string name="settings_playback_hud_dock_from_bar">Painéis a partir da pílula de ferramentas</string>
+  <string name="settings_playback_hud_dock_from_bar_description">Os painéis de legendas, áudio e os outros painéis do leitor abrem a partir da pílula de ferramentas, com a mesma largura, como uma só peça. Requer Pílulas dos controlos mínimos.</string>
   <string name="settings_playback_seek_handle">Manípulo da barra de progresso</string>
   <string name="settings_playback_seek_handle_description">Desenha o manípulo redondo na barra de progresso. Desativado deixa apenas a barra colorida.</string>
   <string name="settings_playback_hud_vignette">Vinheta dos controlos</string>
@@ -1769,6 +1781,18 @@
   <string name="settings_playback_info_panel_description">Mostra um resumo das informações do conteúdo durante a reprodução.</string>
   <string name="settings_playback_fine_speed_increments">Incrementos de velocidade finos</string>
   <string name="settings_playback_fine_speed_increments_description">A velocidade aumenta 0,1 de cada vez, em vez de usar predefinições.</string>
+  <string name="settings_playback_scroll_zones">Zonas do leitor</string>
+  <string name="settings_playback_scroll_zones_description">Divide o vídeo em terços: mantenha o cursor num terço, mantenha o botão premido e deslize. A roda não funciona no YouTube.</string>
+  <string name="settings_playback_zone_input_wheel">Roda do rato</string>
+  <string name="settings_playback_zone_input_drag">Arrastar %1$s</string>
+  <string name="settings_playback_zone_left">Zona esquerda</string>
+  <string name="settings_playback_zone_middle">Zona central</string>
+  <string name="settings_playback_zone_right">Zona direita</string>
+  <string name="settings_playback_zone_action_none">Nada</string>
+  <string name="settings_playback_zone_action_speed">Velocidade de reprodução</string>
+  <string name="settings_playback_zone_action_seek">Avançar ou recuar</string>
+  <string name="settings_playback_zone_action_volume">Volume</string>
+  <string name="settings_playback_zone_action_fast_forward">Manter para avanço rápido</string>
   <string name="settings_playback_speed_toggle">Intervalo de alternância de velocidade</string>
   <string name="settings_playback_speed_toggle_description">Prime R para alternar entre estas velocidades.</string>
   <string name="settings_playback_desktop_verbose_mpv_logging">Registo detalhado do MPV</string>
@@ -1814,6 +1838,8 @@
   <string name="settings_playback_desktop_anime_skip_uhd_desc">Não aplica automaticamente o Anime4K nem um shader personalizado a fontes que já são 4K. Estes shaders aumentam a resolução, por isso uma fonte 4K ganha pouco e pode sobrecarregar a GPU. Uma aplicação manual forçada (F10) continua a funcionar.</string>
   <string name="settings_playback_desktop_anime_svp">Anime SVP (interpolação)</string>
   <string name="settings_playback_desktop_anime_svp_desc">Usa o VapourSynth para interpolar o movimento e obter uma experiência mais fluida.</string>
+  <string name="settings_playback_desktop_svp_all_content">SVP em todos os vídeos</string>
+  <string name="settings_playback_desktop_svp_all_content_desc">Também suaviza filmes e séries com um ajuste pensado para imagem real; o anime mantém o seu. Usa mais CPU, e o RTX Video Super Resolution fica desligado enquanto o SVP corre.</string>
   <string name="settings_playback_desktop_anime_svp_overlay">Sobreposição de depuração do SVP</string>
   <string name="settings_playback_desktop_anime_svp_overlay_desc">Desenha no vídeo o método de interpolação ativo e a taxa de fotogramas de origem/saída. Aplica-se a partir do próximo início de reprodução.</string>
   <string name="settings_playback_desktop_custom_shader_paths">Biblioteca de shaders</string>
@@ -1833,6 +1859,8 @@
   <string name="settings_playback_desktop_audio_channels_desc">Estéreo reduz as faixas surround para dois canais no leitor. Experimenta se o diálogo ficar constantemente mais alto e mais baixo numa TV ou barra de som. Automático usa a disposição definida no dispositivo de áudio do Windows.</string>
   <string name="settings_playback_desktop_audio_dialogue_boost">Reforço de diálogo (downmix)</string>
   <string name="settings_playback_desktop_audio_dialogue_boost_desc">Aumenta o canal central (diálogo) quando uma faixa surround é misturada para menos canais, por exemplo com os Canais de áudio definidos como Estéreo.</string>
+    <string name="settings_playback_desktop_headphone_surround">Surround para fones de ouvido</string>
+    <string name="settings_playback_desktop_headphone_surround_desc">Para fones de ouvido: faixas surround soam como se viessem de alto-falantes ao seu redor, em vez de serem mixadas de forma plana em esquerda e direita. Fontes estéreo tocam um pouco mais baixo. Sem efeito durante o passthrough de áudio.</string>
   <string name="settings_playback_desktop_custom_mpv_options">Opções do MPV</string>
   <string name="settings_playback_desktop_custom_mpv_options_desc">Uma opção por linha no formato chave=valor. Aplicadas por cima das predefinições do Nuvio; as opções inválidas são ignoradas.</string>
   <string name="settings_playback_desktop_custom_mpv_options_hint">p. ex.\nprofile=gpu-hq\ndeband=no</string>
@@ -1949,6 +1977,12 @@
   <string name="settings_playback_selected_count">%1$d selecionados</string>
   <string name="settings_playback_show_loading_overlay">Sobreposição de carregamento</string>
   <string name="settings_playback_show_loading_overlay_description">Mostra o ecrã de carregamento até que surja o primeiro fotograma do vídeo.</string>
+  <string name="settings_playback_pip_browse">Navegar em imagem em imagem</string>
+  <string name="settings_playback_pip_browse_description">A imagem em imagem ganha um botão que traz de volta a app com o vídeo num canto, para poder navegar enquanto reproduz. Os trailers ficam desligados entretanto. Aplica-se a partir do próximo vídeo.</string>
+  <string name="settings_playback_double_click">Duplo clique no vídeo</string>
+  <string name="settings_playback_double_click_description">O que faz um duplo clique no vídeo em reprodução. Em imagem na imagem, traz sempre o vídeo de volta.</string>
+  <string name="settings_playback_double_click_pip">Imagem na imagem</string>
+  <string name="settings_playback_double_click_fullscreen">Ecrã inteiro / janela</string>
   <string name="settings_playback_subtitle_background_color">Cor de fundo</string>
   <string name="settings_playback_subtitle_blur">Desfoque</string>
   <string name="settings_playback_subtitle_bold">Negrito</string>
@@ -2844,6 +2878,18 @@
   <string name="details_season_view_text">Texto</string>
   <string name="details_show_details">Detalhes da série</string>
   <string name="details_status">Estado</string>
+  <string name="details_status_airing">Em exibição</string>
+  <string name="details_status_ended">Terminada</string>
+  <string name="details_status_cancelled">Cancelada</string>
+  <string name="details_status_upcoming">Em breve</string>
+  <string name="details_form_series_from">Série (%1$s)</string>
+  <string name="details_form_limited_series_from">Minissérie (%1$s)</string>
+  <string name="details_form_limited_series">Minissérie</string>
+  <string name="details_form_film_from">Filme (%1$s)</string>
+  <plurals name="details_status_cancelled_after_seasons">
+    <item quantity="one">Cancelada após %1$d temporada</item>
+    <item quantity="other">Cancelada após %1$d temporadas</item>
+  </plurals>
   <string name="details_videos">Vídeos</string>
   <string name="details_episode_badge_file">FICHEIRO</string>
   <string name="downloads_enqueue_insufficient_space">Não há espaço livre suficiente no disco para esta transferência</string>
@@ -3870,7 +3916,7 @@
   <string name="iptv_settings_section_playback">Reprodução</string>
   <string name="iptv_settings_intro">O Nuvio não inclui quaisquer canais. Adiciona os dados que o teu fornecedor de IPTV te deu.</string>
   <string name="iptv_settings_add_playlist">Adicionar lista de reprodução</string>
-  <string name="iptv_settings_add_playlist_description">Um login Xtream Codes ou um link M3U.</string>
+  <string name="iptv_settings_add_playlist_description">Um login Xtream Codes, um portal Stalker ou um link M3U.</string>
   <string name="iptv_settings_refresh_interval">Atualizar canais e guia</string>
   <string name="iptv_settings_refresh_interval_description">Com que frequência transferir de novo a lista de canais e o guia de programação. Ambos são mantidos entre arranques.</string>
   <string name="iptv_settings_refresh_every_launch">A cada arranque</string>
@@ -3884,6 +3930,7 @@
   <string name="iptv_settings_format_hls">HLS</string>
   <string name="iptv_playlist_type_xtream">Xtream</string>
   <string name="iptv_playlist_type_m3u">Link M3U</string>
+  <string name="iptv_playlist_type_stalker">Portal Stalker</string>
   <string name="iptv_playlist_summary_channels">%1$s · %2$d canais</string>
   <string name="iptv_playlist_summary_not_loaded">%1$s · ainda não carregada</string>
   <string name="iptv_playlist_summary_loading">%1$s · a atualizar…</string>
@@ -3898,6 +3945,15 @@
   <string name="iptv_playlist_password">Palavra-passe</string>
   <string name="iptv_playlist_url">URL da lista de reprodução</string>
   <string name="iptv_playlist_url_description">Um link para um ficheiro .m3u ou .m3u8.</string>
+  <string name="iptv_playlist_portal">URL do portal</string>
+  <string name="iptv_playlist_portal_description">O endereço que o teu fornecedor te deu, p. ex. http://example.com:8080/c/</string>
+  <string name="iptv_playlist_mac">Endereço MAC</string>
+  <string name="iptv_playlist_mac_description">O MAC que o teu fornecedor registou para esta linha. Sem registo, o portal não mostra canais. O Nuvio não lê nem envia o MAC real deste computador.</string>
+  <string name="iptv_playlist_serial">Número de série (opcional)</string>
+  <string name="iptv_playlist_identity_description">Só se o teu fornecedor tos deu. Se ficarem vazios, o Nuvio calcula-os a partir do MAC.</string>
+  <string name="iptv_playlist_device_id">ID do dispositivo (opcional)</string>
+  <string name="iptv_playlist_device_id2">ID do dispositivo 2 (opcional)</string>
+  <string name="iptv_playlist_signature">Assinatura (opcional)</string>
   <string name="iptv_playlist_epg_url">URL do guia (opcional)</string>
   <string name="iptv_playlist_epg_url_description">Um guia XMLTV (.xml ou .xml.gz). Deixa vazio para usar o que o fornecedor disponibiliza.</string>
   <string name="iptv_playlist_test">Testar</string>
@@ -3905,6 +3961,7 @@
   <string name="iptv_playlist_delete_confirm">Eliminar definitivamente?</string>
   <string name="iptv_playlist_missing_fields">Preenche o servidor, o nome de utilizador e a palavra-passe.</string>
   <string name="iptv_playlist_missing_url">Introduz o URL da lista de reprodução.</string>
+  <string name="iptv_playlist_missing_stalker">Preenche o URL do portal e um MAC como 00:1A:79:12:34:56.</string>
   <string name="iptv_test_ok_channels">Ligado. %1$d canais encontrados.</string>
   <string name="iptv_test_ok_account">Ligado. Conta %1$s, até %2$d ligações.</string>
   <string name="iptv_test_ok_account_expires">Ligado. Conta %1$s, até %2$d ligações, expira em %3$s.</string>
@@ -3912,6 +3969,7 @@
   <string name="iptv_error_no_url">Falta o endereço.</string>
   <string name="iptv_error_bad_url">Esse endereço não parece correto. Verifica se começa por http:// ou https://.</string>
   <string name="iptv_error_bad_login">O fornecedor rejeitou o nome de utilizador ou a palavra-passe.</string>
+  <string name="iptv_error_stalker_mac">O portal rejeitou este MAC. Confirma que está registado no teu fornecedor.</string>
   <string name="iptv_error_inactive">O fornecedor indica que esta conta está %1$s.</string>
   <string name="iptv_error_http">O fornecedor respondeu com o erro %1$d.</string>
   <string name="iptv_error_bad_response">O fornecedor enviou algo que não é uma lista de reprodução. Verifica o endereço.</string>
@@ -4432,9 +4490,11 @@
   <string name="player_hud_less_bass">Menos graves</string>
   <string name="player_hud_audio_channels">Canais de áudio</string>
   <string name="player_hud_dialogue_boost_downmix">Reforço de diálogos (downmix)</string>
+    <string name="player_hud_headphone_surround">Surround para fones de ouvido</string>
   <string name="player_hud_on_off_during_audio_passthrough">Ativado (desativado durante o áudio passthrough)</string>
   <string name="player_hud_on_off_while_svp_runs">Ativado (desativado enquanto o SVP está em execução)</string>
   <string name="player_hud_anime_svp">Anime SVP</string>
+  <string name="player_hud_cinema_svp">SVP Cinema</string>
   <string name="player_hud_rtx_super_resolution">RTX Super Resolution</string>
   <string name="player_hud_rtx_true_hdr">RTX True HDR</string>
   <string name="player_hud_on_off_in_the_nvidia_app">Ativado (desativado na NVIDIA App)</string>
@@ -4511,6 +4571,9 @@
   <string name="player_hud_p2p_streaming_consent">Consentimento de streaming P2P</string>
   <string name="player_hud_pause">Pausa</string>
   <string name="player_hud_exit_picture_in_picture">Sair de imagem em imagem</string>
+  <string name="player_hud_back_to_video">Voltar ao vídeo</string>
+  <string name="player_hud_pip_browse">Navegar na app</string>
+  <string name="player_hud_pip_pop_out">Destacar sobre o Windows</string>
   <string name="player_hud_contrast">Contraste</string>
   <string name="player_hud_brightness">Brilho</string>
   <string name="player_hud_saturation">Saturação</string>

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Theaters
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -61,6 +62,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -604,6 +606,12 @@ private fun settingsSearchEntries(
         icon = Icons.Rounded.LiveTv,
     )
     listOf(
+        PlaybackSearchRow(
+            "iptv-in-navigation",
+            "Show in navigation",
+            "A Live TV button in the sidebar and top bar.",
+            "General",
+        ),
         PlaybackSearchRow("iptv-add-playlist", resolve(Res.string.iptv_settings_add_playlist), resolve(Res.string.iptv_settings_add_playlist_description), resolve(Res.string.iptv_settings_section_playlists)),
         PlaybackSearchRow("iptv-refresh-interval", resolve(Res.string.iptv_settings_refresh_interval), resolve(Res.string.iptv_settings_refresh_interval_description), resolve(Res.string.iptv_settings_section_updates)),
         PlaybackSearchRow("iptv-refresh-now", resolve(Res.string.iptv_settings_refresh_now), resolve(Res.string.iptv_settings_refresh_now_description), resolve(Res.string.iptv_settings_section_updates)),
@@ -633,6 +641,16 @@ private fun settingsSearchEntries(
         key = "library-source",
         title = resolve(Res.string.settings_library_source_title),
         description = resolve(Res.string.settings_library_source_description),
+        pageLabel = integrationsPage,
+        section = resolve(Res.string.settings_integrations_sources_section),
+        icon = Icons.Rounded.Link,
+        anchor = SettingsScrollAnchor.searchKey("library-source"),
+    )
+    addRow(
+        page = SettingsPage.Integrations,
+        key = "rating-source",
+        title = resolve(Res.string.settings_rating_source_title),
+        description = resolve(Res.string.settings_rating_source_description),
         pageLabel = integrationsPage,
         section = resolve(Res.string.settings_integrations_sources_section),
         icon = Icons.Rounded.Link,
@@ -820,7 +838,13 @@ private fun settingsSearchEntries(
         icon = Icons.Rounded.Info,
     )
     listOf(
+        PlaybackSearchRow("htpc-contributors", resolve(Res.string.settings_licenses_attributions_htpc_contributors_title), resolve(Res.string.settings_licenses_attributions_htpc_contributors_body)),
         PlaybackSearchRow("nuvio-license", resolve(Res.string.settings_licenses_attributions_nuvio_title), resolve(Res.string.settings_licenses_attributions_nuvio_license)),
+        PlaybackSearchRow("eclipse-attribution", resolve(Res.string.settings_licenses_attributions_eclipse_title), resolve(Res.string.settings_licenses_attributions_eclipse_body)),
+        PlaybackSearchRow("goattv-attribution", resolve(Res.string.settings_licenses_attributions_goattv_title), resolve(Res.string.settings_licenses_attributions_goattv_body)),
+        PlaybackSearchRow("stremio-kai-attribution", resolve(Res.string.settings_licenses_attributions_stremio_kai_title), resolve(Res.string.settings_licenses_attributions_stremio_kai_body)),
+        PlaybackSearchRow("anime4k-attribution", resolve(Res.string.settings_licenses_attributions_anime4k_title), resolve(Res.string.settings_licenses_attributions_anime4k_body)),
+        PlaybackSearchRow("trash-guides-attribution", resolve(Res.string.settings_licenses_attributions_trash_title), resolve(Res.string.settings_licenses_attributions_trash_body)),
         PlaybackSearchRow("tmdb-attribution", resolve(Res.string.settings_licenses_attributions_tmdb_title), resolve(Res.string.settings_licenses_attributions_tmdb_body)),
         PlaybackSearchRow("trakt-attribution", resolve(Res.string.settings_licenses_attributions_trakt_title), resolve(Res.string.settings_licenses_attributions_trakt_body)),
         PlaybackSearchRow("premiumize-attribution", resolve(Res.string.settings_licenses_attributions_premiumize_title), resolve(Res.string.settings_licenses_attributions_premiumize_body)),
@@ -835,6 +859,21 @@ private fun settingsSearchEntries(
         PlaybackSearchRow("anime-mapping-attribution", resolve(Res.string.settings_licenses_attributions_anime_mapping_title), resolve(Res.string.settings_licenses_attributions_anime_mapping_body)),
         PlaybackSearchRow("mpv-license", resolve(Res.string.settings_licenses_attributions_mpv_title), resolve(Res.string.settings_licenses_attributions_mpv_license)),
         PlaybackSearchRow("ffmpeg-license", resolve(Res.string.settings_licenses_attributions_ffmpeg_title), resolve(Res.string.settings_licenses_attributions_ffmpeg_license)),
+        PlaybackSearchRow("sponsorblock-attribution", resolve(Res.string.settings_licenses_attributions_sponsorblock_title), resolve(Res.string.settings_licenses_attributions_sponsorblock_body)),
+        PlaybackSearchRow("ryd-attribution", resolve(Res.string.settings_licenses_attributions_ryd_title), resolve(Res.string.settings_licenses_attributions_ryd_body)),
+        PlaybackSearchRow("wikipedia-attribution", resolve(Res.string.settings_licenses_attributions_wikipedia_title), resolve(Res.string.settings_licenses_attributions_wikipedia_body)),
+        PlaybackSearchRow("lyrics-attribution", resolve(Res.string.settings_licenses_attributions_lyrics_title), resolve(Res.string.settings_licenses_attributions_lyrics_body)),
+        PlaybackSearchRow("musicbrainz-attribution", resolve(Res.string.settings_licenses_attributions_musicbrainz_title), resolve(Res.string.settings_licenses_attributions_musicbrainz_body)),
+        PlaybackSearchRow("music-metadata-attribution", resolve(Res.string.settings_licenses_attributions_music_metadata_title), resolve(Res.string.settings_licenses_attributions_music_metadata_body)),
+        PlaybackSearchRow("fanart-attribution", resolve(Res.string.settings_licenses_attributions_fanart_title), resolve(Res.string.settings_licenses_attributions_fanart_body)),
+        PlaybackSearchRow("games-attribution", resolve(Res.string.settings_licenses_attributions_games_title), resolve(Res.string.settings_licenses_attributions_games_body)),
+        PlaybackSearchRow("anilist-attribution", resolve(Res.string.settings_licenses_attributions_anilist_title), resolve(Res.string.settings_licenses_attributions_anilist_body)),
+        PlaybackSearchRow("aniskip-attribution", resolve(Res.string.settings_licenses_attributions_aniskip_title), resolve(Res.string.settings_licenses_attributions_aniskip_body)),
+        PlaybackSearchRow("whisper-license", resolve(Res.string.settings_licenses_attributions_whisper_title), resolve(Res.string.settings_licenses_attributions_whisper_license)),
+        PlaybackSearchRow("libtorrent-license", resolve(Res.string.settings_licenses_attributions_libtorrent_title), resolve(Res.string.settings_licenses_attributions_libtorrent_license)),
+        PlaybackSearchRow("quickjs-license", resolve(Res.string.settings_licenses_attributions_quickjs_title), resolve(Res.string.settings_licenses_attributions_quickjs_license)),
+        PlaybackSearchRow("onnx-license", resolve(Res.string.settings_licenses_attributions_onnx_title), resolve(Res.string.settings_licenses_attributions_onnx_license)),
+        PlaybackSearchRow("fonts-license", resolve(Res.string.settings_licenses_attributions_fonts_title), resolve(Res.string.settings_licenses_attributions_fonts_license)),
         PlaybackSearchRow("runtime-libraries-license", resolve(Res.string.settings_licenses_attributions_runtime_libraries_title), resolve(Res.string.settings_licenses_attributions_runtime_libraries_license)),
     ).forEach { row ->
         addRow(
@@ -1100,6 +1139,15 @@ private fun settingsSearchEntries(
         )
         addRow(
             page = SettingsPage.Appearance,
+            key = "navigation-order",
+            title = "Navigation order",
+            description = "The order of the sidebar and top bar, and which of their optional entries show.",
+            pageLabel = layoutPage,
+            section = resolve(Res.string.settings_appearance_section_display),
+            icon = Icons.Rounded.Palette,
+        )
+        addRow(
+            page = SettingsPage.Appearance,
             key = "desktop-discover-tab",
             title = resolve(Res.string.settings_appearance_desktop_discover_tab),
             description = resolve(Res.string.settings_appearance_desktop_discover_tab_description),
@@ -1214,6 +1262,16 @@ private fun settingsSearchEntries(
         key = "performance-logging",
         title = resolve(Res.string.settings_advanced_performance_logging),
         description = resolve(Res.string.settings_advanced_performance_logging_description),
+        pageLabel = advancedPage,
+        section = resolve(Res.string.settings_advanced_section_diagnostics),
+        category = advancedCategory,
+        icon = Icons.Rounded.Tune,
+    )
+    addRow(
+        page = SettingsPage.Advanced,
+        key = "memory-overlay",
+        title = resolve(Res.string.settings_advanced_memory_overlay),
+        description = resolve(Res.string.settings_advanced_memory_overlay_description),
         pageLabel = advancedPage,
         section = resolve(Res.string.settings_advanced_section_diagnostics),
         category = advancedCategory,
@@ -1458,6 +1516,12 @@ private fun settingsSearchEntries(
 
     listOf(
         PlaybackSearchRow("games-shortcut", gamesPage, resolve(Res.string.settings_games_shortcut_hint), resolve(Res.string.settings_games_title)),
+        PlaybackSearchRow(
+            "games-in-navigation",
+            "Show in navigation",
+            "A Games button in the sidebar and top bar that opens game mode.",
+            resolve(Res.string.settings_games_title),
+        ),
         PlaybackSearchRow("games-metadata-source", resolve(Res.string.settings_games_metadata_source), resolve(Res.string.settings_games_metadata_source_description), resolve(Res.string.settings_games_section_metadata)),
         PlaybackSearchRow("games-igdb-client-id", resolve(Res.string.settings_games_igdb_client_id), resolve(Res.string.settings_games_igdb_client_id_description), resolve(Res.string.settings_games_section_metadata)),
         PlaybackSearchRow("games-igdb-client-secret", resolve(Res.string.settings_games_igdb_client_secret), resolve(Res.string.settings_games_igdb_client_secret_description), resolve(Res.string.settings_games_section_metadata)),
@@ -1488,6 +1552,17 @@ private fun settingsSearchEntries(
                 resolve(Res.string.settings_playback_show_loading_overlay),
                 resolve(Res.string.settings_playback_show_loading_overlay_description),
             ),
+            // fork:pip-browse
+            PlaybackSearchRow(
+                "pip-browse",
+                resolve(Res.string.settings_playback_pip_browse),
+                resolve(Res.string.settings_playback_pip_browse_description),
+            ),
+            PlaybackSearchRow(
+                "double-click",
+                resolve(Res.string.settings_playback_double_click),
+                resolve(Res.string.settings_playback_double_click_description),
+            ),
             PlaybackSearchRow(
                 "external-player",
                 resolve(Res.string.settings_playback_external_player),
@@ -1507,6 +1582,11 @@ private fun settingsSearchEntries(
                 resolve(Res.string.settings_playback_seek_step),
                 resolve(Res.string.settings_playback_seek_step_description),
             ),
+            if (isDesktop) PlaybackSearchRow(
+                "scroll-zones",
+                resolve(Res.string.settings_playback_scroll_zones),
+                resolve(Res.string.settings_playback_scroll_zones_description),
+            ) else null,
             if (isDesktop) PlaybackSearchRow(
                 "speed-toggle",
                 resolve(Res.string.settings_playback_speed_toggle),
@@ -1626,6 +1706,11 @@ private fun settingsSearchEntries(
                 resolve(Res.string.settings_playback_desktop_audio_dialogue_boost),
                 resolve(Res.string.settings_playback_desktop_audio_dialogue_boost_desc),
             ) else null,
+            if (isDesktop) PlaybackSearchRow(
+                "desktop-headphone-surround",
+                resolve(Res.string.settings_playback_desktop_headphone_surround),
+                resolve(Res.string.settings_playback_desktop_headphone_surround_desc),
+            ) else null,
         ),
     )
     addPlaybackRows(
@@ -1671,6 +1756,14 @@ private fun settingsSearchEntries(
                 anchor = SettingsScrollAnchor.AnimeSvp,
                 fallbackAnchor = SettingsScrollAnchor.AnimeEnhancements,
                 fallbackTitle = resolve(Res.string.settings_playback_desktop_anime_mode),
+            ) else null,
+            if (isDesktop) PlaybackSearchRow(
+                "desktop-svp-all-content",
+                resolve(Res.string.settings_playback_desktop_svp_all_content),
+                resolve(Res.string.settings_playback_desktop_svp_all_content_desc),
+                anchor = SettingsScrollAnchor.SvpAllContent,
+                fallbackAnchor = SettingsScrollAnchor.AnimeSvp,
+                fallbackTitle = resolve(Res.string.settings_playback_desktop_anime_svp),
             ) else null,
             if (isDesktop) PlaybackSearchRow(
                 "desktop-anime-svp-overlay",
@@ -2451,6 +2544,84 @@ private fun settingsSearchEntries(
             icon = Icons.Rounded.Link,
             anchor = SettingsScrollAnchor.searchKey("youtube-account"),
         )
+        // fork:youtube-mode
+        addRow(
+            page = SettingsPage.YouTubeAccount,
+            key = "youtube-tab",
+            title = "Show YouTube tab",
+            description = "Your YouTube home feed and subscriptions in their own tab",
+            pageLabel = youTubePage,
+            section = youTubePage,
+            category = generalCategory,
+            icon = Icons.Rounded.Link,
+            anchor = SettingsScrollAnchor.searchKey("youtube-account"),
+        )
+        addRow(
+            page = SettingsPage.YouTubeAccount,
+            key = "youtube-open-videos",
+            title = "Open videos",
+            description = "YouTube videos open windowed (a watch page with related videos and comments) or full screen",
+            pageLabel = youTubePage,
+            section = youTubePage,
+            category = generalCategory,
+            icon = Icons.Rounded.Link,
+            anchor = SettingsScrollAnchor.searchKey("youtube-open-videos"),
+        )
+        addRow(
+            page = SettingsPage.YouTubeAccount,
+            key = "youtube-mini-player",
+            title = "Mini player",
+            description = "Back from a YouTube video keeps it playing in a corner box while you browse the YouTube tab",
+            pageLabel = youTubePage,
+            section = youTubePage,
+            category = generalCategory,
+            icon = Icons.Rounded.Link,
+            anchor = SettingsScrollAnchor.searchKey("youtube-mini-player"),
+        )
+        addRow(
+            page = SettingsPage.YouTubeAccount,
+            key = "youtube-all-languages",
+            title = "All languages",
+            description = "Dubbed audio tracks and every subtitle language for YouTube videos",
+            pageLabel = youTubePage,
+            section = youTubePage,
+            category = generalCategory,
+            icon = Icons.Rounded.Link,
+            anchor = SettingsScrollAnchor.searchKey("youtube-all-languages"),
+        )
+        addRow(
+            page = SettingsPage.YouTubeAccount,
+            key = "youtube-max-quality",
+            title = "Max video quality",
+            description = "The sharpest a YouTube tab video plays at: 8K, 4K, 1440p, 1080p or 720p",
+            pageLabel = youTubePage,
+            section = youTubePage,
+            category = generalCategory,
+            icon = Icons.Rounded.Link,
+            anchor = SettingsScrollAnchor.searchKey("youtube-max-quality"),
+        )
+        addRow(
+            page = SettingsPage.YouTubeAccount,
+            key = "youtube-watched-date",
+            title = "Watched date",
+            description = "The day a YouTube video was watched, on its thumbnail; date format",
+            pageLabel = youTubePage,
+            section = youTubePage,
+            category = generalCategory,
+            icon = Icons.Rounded.Link,
+            anchor = SettingsScrollAnchor.searchKey("youtube-watched-date"),
+        )
+        addRow(
+            page = SettingsPage.YouTubeAccount,
+            key = "youtube-history-export",
+            title = "Watch history on this PC",
+            description = "Nuvio's copy of your YouTube history; export as CSV",
+            pageLabel = youTubePage,
+            section = youTubePage,
+            category = generalCategory,
+            icon = Icons.Rounded.Link,
+            anchor = SettingsScrollAnchor.searchKey("youtube-history-export"),
+        )
     }
 
     if (isDesktop) {
@@ -2483,6 +2654,38 @@ private fun settingsSearchEntries(
                 section = row.sectionOverride ?: screensaverSection,
                 category = generalCategory,
                 icon = Icons.Rounded.Bedtime,
+            )
+        }
+
+        // fork:voice-control
+        val voicePage = resolve(Res.string.compose_settings_page_voice_control)
+        addPage(
+            page = SettingsPage.VoiceControl,
+            key = "voice-control",
+            title = voicePage,
+            description = "Voice commands: speech model, microphone, test (voice, speech, mic, whisper, talk, dictation)",
+            category = generalCategory,
+            icon = Icons.Rounded.Mic,
+        )
+        listOf(
+            PlaybackSearchRow("voice-enable", "Voice commands", "Turn push-to-talk voice commands on or off", VOICE_SECTION_GENERAL),
+            PlaybackSearchRow("voice-push-to-talk", "Push to talk", "The voice key, the sidebar mic and the controller buttons that start listening", VOICE_SECTION_GENERAL),
+            PlaybackSearchRow("voice-wake-word", "Wake word", "Say “Nuvio” and a command instead of pressing the voice key (hands-free, always listening)", VOICE_SECTION_GENERAL),
+            PlaybackSearchRow("voice-end-pause", "End of command", "How long a pause ends a voice command", VOICE_SECTION_GENERAL),
+            PlaybackSearchRow("voice-model", "Speech model", "Download or delete the offline speech recognition model (whisper)", VOICE_SECTION_MODEL),
+            PlaybackSearchRow("voice-models-folder", "Models folder", "Where the speech models are kept", VOICE_SECTION_MODEL),
+            PlaybackSearchRow("voice-microphone", "Microphone", "Which recording device voice commands listen on", VOICE_SECTION_MICROPHONE),
+            PlaybackSearchRow("voice-test", "Test voice commands", "Record a command and see what was heard", VOICE_SECTION_MICROPHONE),
+        ).forEach { row ->
+            addRow(
+                page = SettingsPage.VoiceControl,
+                key = row.key,
+                title = row.title,
+                description = row.description,
+                pageLabel = voicePage,
+                section = row.sectionOverride ?: voicePage,
+                category = generalCategory,
+                icon = Icons.Rounded.Mic,
             )
         }
 
@@ -2537,6 +2740,8 @@ private fun settingsSearchEntries(
             PlaybackSearchRow("music-lyrics-lrcmux", resolve(Res.string.settings_music_lyrics_lrcmux), resolve(Res.string.settings_music_lyrics_lrcmux_description), resolve(Res.string.settings_music_section_lyrics)),
             PlaybackSearchRow("music-lyrics-lyricsplus", resolve(Res.string.settings_music_lyrics_lyricsplus), resolve(Res.string.settings_music_lyrics_lyricsplus_description), resolve(Res.string.settings_music_section_lyrics)),
             PlaybackSearchRow("music-keep-audio-alive", resolve(Res.string.settings_music_keep_audio_alive), resolve(Res.string.settings_music_keep_audio_alive_description), resolve(Res.string.settings_music_section_playback)),
+            PlaybackSearchRow("music-pause-for-trailers", resolve(Res.string.settings_music_pause_for_trailers), resolve(Res.string.settings_music_pause_for_trailers_description), resolve(Res.string.settings_music_section_playback)),
+            PlaybackSearchRow("music-resume-after-playback", resolve(Res.string.settings_music_resume_after_playback), resolve(Res.string.settings_music_resume_after_playback_description), resolve(Res.string.settings_music_section_playback)),
             PlaybackSearchRow("music-skip-non-music", resolve(Res.string.settings_music_skip_non_music), resolve(Res.string.settings_music_skip_non_music_description), resolve(Res.string.settings_music_section_playback)),
         ).forEach { row ->
             addRow(
@@ -2621,6 +2826,7 @@ private fun settingsSearchEntries(
         if (!isDesktop) {
             add(SettingsPage.KeyboardShortcuts)
             add(SettingsPage.Screensaver)
+            add(SettingsPage.VoiceControl)
             add(SettingsPage.Preshow)
             add(SettingsPage.Music)
             add(SettingsPage.Seekr)
@@ -2842,12 +3048,16 @@ internal fun SettingsSearchField(
     val tokens = MaterialTheme.nuvio
     val focused = remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
+    val fieldFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    // Searches as it is typed in, so a spoken "search" is only taken off the end.
+    com.nuvio.app.core.ui.VoiceSearchCommands(owner = "settings-search", text = query, onTextChange = onQueryChange)
     BasicTextField(
         value = query,
         onValueChange = onQueryChange,
         modifier = modifier
             .fillMaxWidth()
             .height(38.dp)
+            .focusRequester(fieldFocus)
             // The section cards' frosted glass, so the field belongs to the page under it.
             .ditheredBackground(SettingsSectionGlassFill, SettingsSectionGlassShape)
             .border(
@@ -2915,6 +3125,12 @@ internal fun SettingsSearchField(
                             .clickable { onQueryChange("") },
                     )
                 }
+                com.nuvio.app.core.ui.VoiceSearchButton(
+                    owner = "settings-search",
+                    focusField = { runCatching { fieldFocus.requestFocus() } },
+                    tint = tokens.colors.textMuted,
+                    size = 28.dp,
+                )
             }
         },
     )

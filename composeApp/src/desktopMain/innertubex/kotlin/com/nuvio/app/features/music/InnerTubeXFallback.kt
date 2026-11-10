@@ -10,9 +10,6 @@ import com.metrolist.innertubex.cipher.YouTubeCipherService
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
-import com.metrolist.innertubex.extraction.PoTokenResult
-import com.metrolist.innertubex.extraction.TokenProvider
-import com.metrolist.innertubex.extraction.TokenProviderCapabilities
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
 import com.metrolist.innertubex.models.YouTubeLocale
@@ -29,25 +26,36 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.io.File
 
 /**
  * fork:innertubex — stream lookup through InnerTubeX, the library BitChord resolves with: a catalog
  * of YouTube clients picked by what each can currently play, plus cipher / `n`-parameter decoding
- * that the in-app extractor does not have. Used only after the extractor has failed a track, and
- * with the signed-in Google account's cookies, so an age-gated track opens the way it does in
- * BitChord. Written against the shape of BitChord's `InnerTubeXResolver` (GPL-3.0).
+ * that the in-app extractor does not have, with the signed-in Google account's cookies, so an
+ * age-gated track opens the way it does in BitChord. Asked first for a track's audio while PO tokens
+ * can be minted ([preferred], as BitChord resolves InnerTubeX first), otherwise only after the
+ * extractor has failed the track. Written against the shape of BitChord's `InnerTubeXResolver` (GPL-3.0).
  *
- * No BotGuard PoToken minter is installed (BitChord runs a browser page for that), so clients that
- * need a PoToken are left out of the catalog; the log says which client opened the track.
+ * PoTokens come from [BrowserPoTokens]: BotGuard run in a headless Edge / Chrome, as BitChord does in a
+ * WebView, so the web clients that need one are in the catalog. With no browser installed, or with
+ * `-Dnuvio.potoken=off`, none are and the catalog is as it was; the log says which client opened the track.
  *
  * Compiled in only with `-Pnuvio.innertubex=true`; found by name by [MusicStreamFallbacks].
  */
 internal object InnerTubeXFallback : MusicStreamFallback {
     override val name = "InnerTubeX"
 
+    /** fork:potoken-first — asked before the in-app extractor while a BotGuard browser can mint tokens. */
+    override val preferred: Boolean get() = BrowserPoTokens.ready
+
     private val log = Logger.withTag("InnerTubeX")
+
+    private val resolverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val dir: File by lazy { DesktopStorage.rootDir.resolve("innertubex").toFile().apply { mkdirs() } }
 
@@ -79,13 +87,17 @@ internal object InnerTubeXFallback : MusicStreamFallback {
         if (event.level == InnerTubeLogLevel.INFO || event.level == InnerTubeLogLevel.DEBUG) log.i { line } else log.w { line }
     }
 
-    private const val PLAYER_CONFIG_URL =
-        "https://raw.githubusercontent.com/ZemerTeam/zemer-cipher/master/library/src/main/assets/player_configs.json"
-
+    /**
+     * No remote player-config table. It only ever named cipher functions in YouTube's own player script
+     * (the library checks each entry against a strict pattern, so it cannot carry code), and the cipher is
+     * solved from that script directly anyway. Off, nothing about the cipher comes from anywhere but
+     * youtube.com. (v0.11 also only accepts MetrolistGroup's own table; the ZemerTeam one once set here
+     * was already being refused.)
+     */
     private val repository = object : PlayerConfigRepository {
-        override val enabled: Boolean get() = true
-        override val sourceUrl: String = PLAYER_CONFIG_URL
-        override val defaultSourceUrl: String = PLAYER_CONFIG_URL
+        override val enabled: Boolean get() = false
+        override val sourceUrl: String = ""
+        override val defaultSourceUrl: String = ""
         override var cachedJson: String
             get() = read("config.json").orEmpty()
             set(value) { write("config.json", value) }
@@ -100,16 +112,6 @@ internal object InnerTubeXFallback : MusicStreamFallback {
             set(value) { write("etag", value) }
     }
 
-    /** Nothing here can mint a PoToken; see the class comment. */
-    private val noTokens = object : TokenProvider {
-        override val capabilities: TokenProviderCapabilities
-            get() = TokenProviderCapabilities(providers = emptySet(), usesWebView = false)
-
-        override suspend fun getPoToken(videoId: String, visitorData: String, cookie: String?): PoTokenResult? = null
-
-        override suspend fun close() {}
-    }
-
     private val innerTube = InnerTube(http, logger = logger)
     private val remoteStore = RemotePlayerConfigStore(http, repository, logger)
     private val cipherService = YouTubeCipherService(http, remoteStore, logger)
@@ -117,7 +119,7 @@ internal object InnerTubeXFallback : MusicStreamFallback {
         configParser = YtConfigParserImpl(http, innerTube, remoteStore, logger),
         cipherService = cipherService,
         innerTube = innerTube,
-        tokenProvider = noTokens,
+        tokenProvider = BrowserPoTokens.provider,
         logger = logger,
     )
 
@@ -136,11 +138,14 @@ internal object InnerTubeXFallback : MusicStreamFallback {
         account?.takeIf { it.cookie == cookie && System.currentTimeMillis() - it.atMs < SESSION_TTL_MS }?.let { return it }
         val names = cookie.split(';').map { it.substringBefore('=').trim() }.filter { it.isNotEmpty() }
         val session = try {
-            val html = http.get("https://www.youtube.com/") {
+            val response = http.get("https://www.youtube.com/") {
                 header("cookie", cookie)
                 header("user-agent", BROWSER_UA)
                 header("accept-language", "en-US,en;q=0.9")
-            }.bodyAsText()
+            }
+            // fork:youtube-cookie-upkeep — keep the cookies Google refreshes, as the YouTube tab does.
+            YouTubeMusicAuth.absorbSetCookies(response.headers.getAll("Set-Cookie").orEmpty())
+            val html = response.bodyAsText()
             val loggedIn = Regex(""""LOGGED_IN":\s*(true|false)""").find(html)?.groupValues?.get(1) == "true"
             val visitor = Regex(""""VISITOR_DATA":\s*"([^"]+)"""").find(html)?.groupValues?.get(1)
             log.i { "account check: loggedIn=$loggedIn visitorData=${visitor != null} cookies=${names.sorted()}" }
@@ -156,16 +161,67 @@ internal object InnerTubeXFallback : MusicStreamFallback {
     }
 
     private const val SESSION_TTL_MS = 30 * 60 * 1000L
-    private const val BROWSER_UA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    // fork:youtube-web — the same browser as every other signed request (one session, one device).
+    private const val BROWSER_UA = com.nuvio.app.features.youtube.YouTubeWebClient.USER_AGENT
 
-    override suspend fun resolve(videoId: String): TrailerPlaybackSource? {
+    /**
+     * Points the library at the signed-in account (its cookies and the visitor data its own page issues)
+     * or, signed out, at the in-app extractor's anonymous session. Before every lookup: a sign-in can
+     * change between them.
+     */
+    private suspend fun prepareSession() {
+        // Start the browser now if it is not up: it takes a few seconds the first time, and the library
+        // gives a token request 18 s before it does without one.
+        resolverScope.launch { runCatching { BrowserPoTokens.prewarm() } }
         val cookie = YouTubeMusicAuth.authHeaders("https://www.youtube.com")["cookie"]
         innerTube.cookie = cookie
         val signedIn = cookie?.let { accountSession(it) }
         innerTube.visitorData = signedIn?.visitorData?.takeIf { signedIn.loggedIn }
             ?: TrailerPlaybackResolver.visitorData().orEmpty()
         innerTube.locale = YouTubeLocale(gl = "US", hl = "en")
+    }
+
+    override suspend fun resolveVideo(videoId: String, maxShortSide: Int?): TrailerPlaybackSource? {
+        prepareSession()
+        val stream = try {
+            extractor.extract(
+                videoId = videoId,
+                // Age-gated (the only kind sent here), video wanted. No SABR, which the player cannot open, and
+                // no client whose URLs only answer bounded ranges: mpv asks for open-ended ones. HLS is fine.
+                hints = ContentHints(isAgeRestricted = true, wantVideo = true, maxVideoHeight = maxShortSide)
+                    .withStreamCapabilities(allowHls = true, allowSabr = false, allowBoundedRange = false),
+                excludedClients = emptySet(),
+                audioQuality = AudioQuality.AUTO,
+                clientPlaybackNonce = generateClientPlaybackNonce(),
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            log.i { "no video stream for $videoId: ${error.message}" }
+            return null
+        } ?: return null
+        val videoUrl = stream.videoUrl
+        if (stream.sabrBootstrap != null || videoUrl == null || !videoUrl.startsWith("http")) {
+            log.i { "$videoId: no video stream the player can open (SABR or audio only)" }
+            return null
+        }
+        // An HLS manifest carries its own audio; an adaptive pair plays the audio beside the video.
+        val manifest = videoUrl.contains(".m3u8") || videoUrl.contains("/manifest/hls")
+        val audioUrl = stream.audioUrl.takeIf { !manifest && it.startsWith("http") && it != videoUrl }
+        log.i {
+            "$videoId: video through ${stream.clientName} (${stream.profileId}), " +
+                "${stream.videoWidth ?: 0}x${stream.videoHeight ?: 0}${if (manifest) ", HLS" else ""}"
+        }
+        return TrailerPlaybackSource(
+            videoUrl = videoUrl,
+            audioUrl = audioUrl,
+            headers = stream.headers,
+            heightPx = listOfNotNull(stream.videoWidth, stream.videoHeight).filter { it > 0 }.minOrNull() ?: 0,
+        )
+    }
+
+    override suspend fun resolve(videoId: String): TrailerPlaybackSource? {
+        prepareSession()
         val stream = try {
             extractor.extract(
                 videoId = videoId,
