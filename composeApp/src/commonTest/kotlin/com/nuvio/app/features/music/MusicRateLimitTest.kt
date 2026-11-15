@@ -7,12 +7,12 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MusicRateLimitTest {
-    private val farFuture = Long.MAX_VALUE / 2
-
-    // These tests trip the process-wide pause; without this the YouTube extractor tests that run
-    // after them in the same JVM see "paused after a refusal" and fail.
     @AfterTest
-    fun clearPause() = MusicRateLimit.clearForTest()
+    fun liftTheRateLimitPause() {
+        MusicRateLimit.resetForTests()
+    }
+
+    private val farFuture = Long.MAX_VALUE / 2
 
     @Test
     fun googlesSorryPageAndA429PauseRequests() {

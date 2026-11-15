@@ -166,8 +166,13 @@ class GamepadInputTest {
                 AppShortcutAction.OpenMusic,
                 // And YouTube, likewise a top-bar tab while it is turned on.
                 AppShortcutAction.OpenYouTube,
-                // On a music page the pad's Y (the trailer key) does this; elsewhere the player is a D-pad stop away.
+                // Settings is a top-bar / sidebar entry the D-pad reaches too.
+                AppShortcutAction.OpenSettings,
+                // The pad's Y (the trailer key) does this wherever music is playing (Home's trailer gives way to it).
                 AppShortcutAction.FocusMusicPlayer,
+                // The panel ring is not a button's tap: holding the ring button (LB by default,
+                // GamepadSettingsRepository.ringButton) opens it, and it reaches every tab above.
+                AppShortcutAction.OpenPanelRing,
             ),
             AppShortcutAction.entries.toSet() - boundApp,
             "app actions with no button",
@@ -197,6 +202,8 @@ class GamepadInputTest {
                 // (PlayerEngine.desktop's dispatcher), where the D-pad picks a channel.
                 PlayerShortcutAction.ChannelUp,
                 PlayerShortcutAction.ChannelDown,
+                // Zoom gave the View button to the player menu (2026-11-15), where it is a quick tile.
+                PlayerShortcutAction.CycleZoom,
             ),
             PlayerShortcutAction.entries.toSet() - boundPlayer,
             "player actions with no button",

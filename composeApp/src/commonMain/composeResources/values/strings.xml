@@ -870,7 +870,7 @@
     <string name="settings_portable_mode">Portable Mode</string>
     <string name="settings_portable_mode_description">Keep settings and caches in a data folder beside Nuvio.exe instead of AppData. Switching restarts Nuvio and moves your data across.</string>
     <string name="settings_portable_mode_enable_title">Switch to portable mode?</string>
-    <string name="settings_portable_mode_enable_message">Nuvio will restart and copy your settings into a data folder next to Nuvio.exe. Image and torrent caches are not copied; they rebuild as you browse. Your AppData folder is left as it is.\n\nIf you have an antivirus exclusion for Nuvio, add the new data folder to it as well.</string>
+    <string name="settings_portable_mode_enable_message">Nuvio will restart and copy your settings into a data folder next to Nuvio.exe. Image and torrent caches are not copied; they rebuild as you browse. Your AppData folder is left as it is.&#10;&#10;If you have an antivirus exclusion for Nuvio, add the new data folder to it as well.</string>
     <string name="settings_portable_mode_disable_title">Turn off portable mode?</string>
     <string name="settings_portable_mode_disable_message">Nuvio will restart and copy your settings back to AppData. The portable folder is kept as data.old next to Nuvio.exe, and you can delete it afterwards.</string>
     <string name="settings_portable_mode_restart">Restart</string>
@@ -1928,7 +1928,7 @@
     <string name="settings_playback_desktop_anime_svp_overlay_desc">Draws the active interpolation method and source/output frame rate on the video. Applies from the next playback start.</string>
     <string name="settings_playback_desktop_custom_shader_paths">Shader Library</string>
     <string name="settings_playback_desktop_custom_shader_paths_desc">Add one shader file or folder per line. Folders expose their direct .glsl and .hook files in Anime Enhancements.</string>
-    <string name="settings_playback_desktop_custom_shader_paths_hint">e.g.\nC:\Shaders\Anime4K-Ultra.glsl\nC:\Shaders\MyPack</string>
+    <string name="settings_playback_desktop_custom_shader_paths_hint">e.g.&#10;C:\Shaders\Anime4K-Ultra.glsl&#10;C:\Shaders\MyPack</string>
     <string name="settings_playback_desktop_custom_shader_paths_warning">Custom shaders run inside mpv&apos;s renderer and can reduce performance or break playback. Pick Off in Anime Enhancements if a shader causes trouble.</string>
     <string name="settings_playback_desktop_seek_thumbnails">Seek bar thumbnails</string>
     <string name="settings_playback_desktop_seek_thumbnails_desc">Preview frames while hovering the timeline. Local only previews files on this PC or your network, avoiding debrid rate limits; Local + Seekr adds Seekr's thumbnails. Off on the Metered preset.</string>
@@ -1947,7 +1947,7 @@
     <string name="settings_playback_desktop_headphone_surround_desc">For headphones and earbuds: surround tracks sound as if they come from speakers around you, instead of being mixed flat into left and right. Stereo sources play a little quieter. Has no effect during audio passthrough.</string>
     <string name="settings_playback_desktop_custom_mpv_options">MPV Options</string>
     <string name="settings_playback_desktop_custom_mpv_options_desc">One option per line as key=value. Applied on top of Nuvio's defaults; invalid options are ignored.</string>
-    <string name="settings_playback_desktop_custom_mpv_options_hint">e.g.\nprofile=gpu-hq\ndeband=no</string>
+    <string name="settings_playback_desktop_custom_mpv_options_hint">e.g.&#10;profile=gpu-hq&#10;deband=no</string>
     <string name="settings_playback_hero_tv_trailer">Hero Trailer Playback</string>
     <string name="settings_playback_hero_tv_trailer_description">Press T to play trailer at this location.</string>
     <string name="settings_playback_hero_tv_trailer_delay">Wait before playing</string>
@@ -3546,7 +3546,7 @@
     <string name="collections_editor_trakt_list_title_format">Trakt List %1$s</string>
     <string name="external_player_android_system">Android system player</string>
     <string name="p2p_consent_title">P2P Streaming</string>
-    <string name="p2p_consent_body">This stream uses peer-to-peer (P2P) technology. By enabling P2P, you acknowledge and agree that:\n\n• Your IP address will be visible to other peers in the network\n• You are solely responsible for the content you access\n• You confirm you have the legal right to stream this content in your jurisdiction\n• Nuvio does not host, distribute, or control any P2P content\n• Nuvio bears no liability for any legal consequences arising from your use of P2P streaming\n\nYou use this feature entirely at your own risk. P2P can be disabled anytime in Settings.</string>
+    <string name="p2p_consent_body">This stream uses peer-to-peer (P2P) technology. By enabling P2P, you acknowledge and agree that:&#10;&#10;• Your IP address will be visible to other peers in the network&#10;• You are solely responsible for the content you access&#10;• You confirm you have the legal right to stream this content in your jurisdiction&#10;• Nuvio does not host, distribute, or control any P2P content&#10;• Nuvio bears no liability for any legal consequences arising from your use of P2P streaming&#10;&#10;You use this feature entirely at your own risk. P2P can be disabled anytime in Settings.</string>
     <string name="p2p_consent_enable">Enable P2P</string>
     <string name="p2p_consent_cancel">Cancel</string>
     <string name="settings_p2p_title">P2P Streaming</string>
@@ -4264,9 +4264,11 @@
     <string name="shortcut_player_cycle_color_profile">Cycle color profile</string>
     <string name="shortcut_player_cycle_anime">Cycle Anime4K enhancement (current session only)</string>
     <string name="shortcut_player_toggle_mpv_diagnostics">Toggle MPV diagnostics overlay</string>
+    <string name="shortcut_player_open_menu">Open player menu</string>
     <string name="shortcut_app_go_home">Go to Home</string>
     <string name="shortcut_app_open_search">Open Search</string>
     <string name="shortcut_app_open_library">Open Library (toggle back to Home)</string>
+    <string name="shortcut_app_open_settings">Open Settings (toggle back to Home)</string>
     <string name="shortcut_app_open_discover">Open Discover (toggle back to Home)</string>
     <string name="shortcut_app_open_calendar">Open Calendar</string>
     <string name="shortcut_app_open_live_tv">Open Live TV (toggle back to Home)</string>
@@ -4870,7 +4872,7 @@
     <string name="player_hud_video">Video</string>
     <string name="player_hud_adjust_custom_color">Adjust custom color…</string>
     <string name="player_hud_anime_shader">Anime shader</string>
-    <string name="player_hud_advanced_mpv">Advanced (mpv)</string>
+    <string name="player_hud_advanced_mpv">MPV settings</string>
     <string name="player_hud_tools">Tools</string>
     <string name="player_hud_submit_intro_outro">Submit intro / outro</string>
     <string name="player_hud_window">Window</string>
@@ -4902,6 +4904,12 @@
     <string name="playlist_add_to_playlist_2">Add to playlist</string>
     <string name="browse_filter_any_year">Any year</string>
     <string name="browse_filter_find_a_studio">Find a studio…</string>
+    <string name="browse_filter_find_a_tag">Find a tag…</string>
+    <string name="browse_filter_must_match_every_tag">Must match every tag</string>
+    <string name="browse_filter_tags_anime_note">With Only anime on, every tag must match</string>
+    <string name="browse_filter_anime_included">Anime: included</string>
+    <string name="browse_filter_anime_only">Anime: only</string>
+    <string name="browse_filter_anime_excluded">Anime: excluded</string>
     <string name="browse_filter_trending_this_week">Trending this week</string>
     <string name="browse_filter_top_rated">Top rated</string>
     <string name="browse_filter_most_voted">Most voted</string>
@@ -5132,4 +5140,41 @@
     <string name="settings_backup_import_confirm">Import %1$d settings files from %2$s?</string>
     <string name="settings_backup_import_untouched">Settings the backup does not contain are left as they are.</string>
     <string name="settings_backup_read_failed">Could not read that backup: %1$s</string>
+    <!-- fork:tonight -->
+    <string name="tonight_section">Tonight picker</string>
+    <string name="tonight_enable">Open on Tonight</string>
+    <string name="tonight_enable_description">The app opens on a picker that helps you choose a film or show instead of the Home rows. &quot;Just browse everything&quot; still goes to Home.</string>
+    <string name="tonight_bedtime">Bedtime</string>
+    <string name="tonight_bedtime_description">Films that would end after this are left out; shows offer the episodes that fit.</string>
+    <string name="tonight_map_ai">Let the AI refine The Map</string>
+    <string name="tonight_map_ai_description">While The Map is open, your AI provider reads each title&apos;s tone (a dark comedy is not light) and moves it along Light to Heavy. Twelve titles to a request, at most 25 requests a day; each answer is kept. Uses your AI key from Discover.</string>
+    <string name="tonight_pick_from_top">Cards pick from the top</string>
+    <string name="tonight_pick_from_top_description">Each of the three cards is chosen at random from this many of its best matches. Higher gives more variety from night to night; lower keeps to the strongest picks.</string>
+    <string name="tonight_source_top_picks">Add Top picks for you</string>
+    <string name="tonight_source_because">Add Because you watched</string>
+    <string name="tonight_source_favourites">Add More like your favourites</string>
+    <string name="tonight_source_description">Titles from this Discover row join what the picker chooses from (up to 15 a row). The row must be turned on in Discover&apos;s settings.</string>
+    <string name="shortcut_app_open_panel_ring">Open the panel ring</string>
+    <string name="panel_ring_settings_section">Panel ring</string>
+    <string name="panel_ring_settings_note">One key, button or mouse hold for every panel: aim at one and let go to switch.</string>
+    <string name="panel_ring_pad_button">Controller button</string>
+    <string name="panel_ring_pad_button_description">Hold it to open the ring and aim with either stick; a quick tap still does the button's own action.</string>
+    <string name="panel_ring_off">Off</string>
+    <string name="panel_ring_mouse">Hold the middle mouse button</string>
+    <string name="panel_ring_mouse_description">Opens the ring at the pointer; drag towards a panel and let go.</string>
+    <string name="panel_ring_size">Ring size</string>
+    <string name="panel_ring_size_small">Small</string>
+    <string name="panel_ring_size_medium">Medium</string>
+    <string name="panel_ring_size_large">Large</string>
+    <string name="panel_ring_hint_aim">Aim at a panel</string>
+    <string name="panel_ring_hint_keyboard">Press a number · Esc closes</string>
+    <string name="panel_ring_hint_mouse">Let go to switch</string>
+    <string name="panel_ring_hint_gamepad">Let go of %1$s to switch · B closes</string>
+    <string name="panel_ring_search_description">Switch panels from a ring: R, hold LB or hold the middle mouse button</string>
+    <string name="gamepad_rebind_title">%1$s button</string>
+    <string name="gamepad_rebind_hint">Choose what this button does. Held, the panel ring's button still opens the ring.</string>
+    <string name="gamepad_rebind_browsing">While browsing</string>
+    <string name="gamepad_rebind_player">During playback</string>
+    <string name="gamepad_rebind_changed">Changed</string>
+    <string name="gamepad_rebind_search_description">Rebind controller buttons, for browsing and for playback</string>
 </resources>

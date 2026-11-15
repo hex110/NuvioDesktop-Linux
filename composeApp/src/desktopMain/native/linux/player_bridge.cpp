@@ -2838,6 +2838,22 @@ JNIEXPORT jboolean JNICALL NP(replaceSource)(JNIEnv *, jobject, jlong, jstring, 
     return JNI_FALSE;
 }
 
+// Gapless music queueing, the look-ahead loudness decode and the visualiser's local-file decode
+// (Umbra 2026-11-15) are Windows-bridge work. Not ported: supportsQueueing is Windows-only, so
+// queueNext/setSpotSource are never relied on; playlistPos -1 is "unknown"; decodeAudioUrl throws
+// UnsatisfiedLinkError as its Kotlin doc promises off Windows, so LoudnessAhead gives up at once
+// instead of retrying a failure code and the track goes unmeasured; setAudioSpotFile ignored means decodeAudioSpot keeps reading the stream.
+JNIEXPORT void JNICALL NP(queueNext)(JNIEnv *, jobject, jlong, jstring, jobjectArray, jobjectArray) {}
+JNIEXPORT void JNICALL NP(setSpotSource)(JNIEnv *, jobject, jlong, jstring, jobjectArray) {}
+JNIEXPORT jlong JNICALL NP(playlistPos)(JNIEnv *, jobject, jlong) { return -1; }
+JNIEXPORT jint JNICALL NP(decodeAudioUrl)(JNIEnv *env, jobject, jstring, jobjectArray, jdouble, jdouble, jint, jint,
+                                          jstring) {
+    if (jclass error = env->FindClass("java/lang/UnsatisfiedLinkError"))
+        env->ThrowNew(error, "decodeAudioUrl is not implemented in the Linux player bridge");
+    return -2;
+}
+JNIEXPORT void JNICALL NP(setAudioSpotFile)(JNIEnv *, jobject, jlong, jstring) {}
+
 // Music Stage's rounded video corners and the glass bezel window are Win32 window-region and
 // layered-window work; the video stays square and bezel-less here.
 JNIEXPORT void JNICALL NP(setCornerRadius)(JNIEnv *, jobject, jlong, jint) {}

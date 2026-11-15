@@ -179,6 +179,13 @@ internal class NativePlayerController(
     private var lastQuickAutoCrop = false
     private val handleLock = Any()
     private val attachGeneration = AtomicLong(0L)
+
+    // While >= 0: the attach generation that was current when a new source was handed to this
+    // controller. Until a later generation reports fileLoaded, the live handle still holds the
+    // previous file, and its track list must not be read as the new one's (see
+    // hideTracksUntilNextFileLoads).
+    @Volatile
+    private var tracksHiddenThroughGeneration = -1L
     @Volatile
     private var disposed = false
     @Volatile
@@ -1467,7 +1474,8 @@ internal class NativePlayerController(
     }
 
     fun openKeyboardPanel(panel: String) {
-        if (panel != "sources" && panel != "episodes" && panel != "iptvChannels") return
+        // "controls": the HUD's own control navigation (Enter, then the arrows; see controls.js).
+        if (panel != "sources" && panel != "episodes" && panel != "iptvChannels" && panel != "controls") return
         val current = handle.takeIf { it != 0L } ?: return
         keyboardPanelOpen = true
         NativePlayerBridge.runJavaScript(
@@ -1481,6 +1489,9 @@ internal class NativePlayerController(
         val current = handle.takeIf { it != 0L } ?: return
         NativePlayerBridge.runJavaScript(current, "window.nuvioIptvDigit && window.nuvioIptvDigit(${digit.coerceIn(0, 9)})")
     }
+
+    /** A keyboard panel or the player menu is being driven by the keys (the HUD says so). */
+    val isKeyboardPanelOpen: Boolean get() = keyboardPanelOpen
 
     fun dispatchKeyboardPanelKey(code: String): Boolean {
         if (!keyboardPanelOpen) return false
@@ -1651,7 +1662,7 @@ internal class NativePlayerController(
         // Both the AWT key dispatcher and the HUD (its speed button and the step/toggle keys, which
         // this page owns whenever the WebView holds focus) route relative speed changes here, so the
         // Kotlin rules run against mpv's live speed either way and the pill is raised in one place.
-        if (type == "keyboardSpeedStep" || type == "keyboardSpeedToggle") {
+        if (type == "keyboardSpeedStep" || type == "keyboardSpeedToggle" || type == "holdSpeedStart" || type == "holdSpeedEnd") {
             onEvent(type, value)
             showPlaybackSpeedPillFromNative()
             return
@@ -1855,6 +1866,12 @@ internal class NativePlayerController(
             }
             else -> {
                 if (type == "fileLoaded") {
+                    // Events reach here only for the current generation, so a later one than the
+                    // hide marker means the new source's file is the one now loaded.
+                    val hiddenThrough = tracksHiddenThroughGeneration
+                    if (hiddenThrough >= 0 && attachGeneration.get() > hiddenThrough) {
+                        tracksHiddenThroughGeneration = -1L
+                    }
                     handle.takeIf { it != 0L }?.let { current ->
                         applyPendingSubtitleConfiguration(current)
                         // Align the overlay's tracked volume with mpv's real (possibly restored)
@@ -2189,6 +2206,12 @@ internal class NativePlayerController(
      * the `mpv-diagnostics` chrome class, and the confirmation pill stay in sync — the HUD owns
      * that state and forwards the resulting `toggleMpvDiagnostics` event back to Kotlin.
      */
+    /** The player's menu, centred for the keyboard or pad, its rows walked with the arrows (controls.js). */
+    fun openPlayerMenu() {
+        val current = handle.takeIf { it != 0L } ?: return
+        NativePlayerBridge.runJavaScript(current, "window.nuvioOpenPlayerMenu && window.nuvioOpenPlayerMenu()")
+    }
+
     fun toggleMpvDiagnosticsOverlay() {
         val current = handle.takeIf { it != 0L } ?: return
         NativePlayerBridge.runJavaScript(
@@ -2340,7 +2363,9 @@ internal class NativePlayerController(
         val file = File.createTempFile("speech-", ".f32", directory)
         return try {
             val result = NativePlayerBridge.decodeSpeechSpot(current, startSeconds, durationSeconds, file.absolutePath)
-            if (result != 0 || file.length() < 4) return null
+            // -1 is the native 90 s limit (or a start that failed): whatever was written by then is real audio, and the caller
+            // carries on from where it ends; any other failure gave nothing worth keeping.
+            if ((result != 0 && result != -1) || file.length() < 4) return null
             // ao=pcm with audio-format=float writes raw little-endian float32 samples.
             val samples = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
             FloatArray(samples.remaining()).also(samples::get)
@@ -2365,6 +2390,58 @@ internal class NativePlayerController(
             FloatArray(samples.remaining()).also(samples::get)
         } finally {
             file.delete()
+        }
+    }
+
+    /** fork:visualiser - the audio decodes read this local copy instead of opening the stream again; null goes back to the stream. A build without the native call just keeps reading the stream. */
+    /**
+     * fork:gapless - queues [url] behind what is playing, in this same player, with [options] for it alone ("af=...").
+     * Null drops whatever was queued. Calls that need a native bridge without it (macOS) do nothing.
+     */
+    fun queueNext(url: String?, headers: Map<String, String>, options: List<String>) {
+        val current = handle.takeIf { it != 0L } ?: return
+        try {
+            NativePlayerBridge.queueNext(
+                current,
+                url.orEmpty(),
+                if (url == null) emptyArray() else headers.withDefaultPlaybackUserAgent(url).toHeaderLines().toTypedArray(),
+                options.toTypedArray(),
+            )
+        } catch (_: UnsatisfiedLinkError) {
+        }
+    }
+
+    /** fork:gapless - points the audio decode (loudness, track map) at the queued stream that is now playing. */
+    fun setSpotSource(url: String?, headers: Map<String, String>) {
+        val current = handle.takeIf { it != 0L } ?: return
+        try {
+            NativePlayerBridge.setSpotSource(
+                current,
+                url,
+                if (url == null) emptyArray() else headers.withDefaultPlaybackUserAgent(url).toHeaderLines().toTypedArray(),
+            )
+        } catch (_: UnsatisfiedLinkError) {
+        }
+    }
+
+    /** fork:gapless - the playlist entry playing, or -1 (no player, or a bridge without it). */
+    fun playlistPos(): Long {
+        val current = handle.takeIf { it != 0L } ?: return -1L
+        return try {
+            NativePlayerBridge.playlistPos(current)
+        } catch (_: UnsatisfiedLinkError) {
+            -1L
+        }
+    }
+
+    /** True when this player can queue a track behind the current one (the Windows bridge). */
+    val supportsQueueing: Boolean get() = DesktopHostOs.current == DesktopHostOs.WINDOWS
+
+    fun setAudioSpotFile(path: String?) {
+        val current = handle.takeIf { it != 0L } ?: return
+        try {
+            NativePlayerBridge.setAudioSpotFile(current, path)
+        } catch (_: UnsatisfiedLinkError) {
         }
     }
 
@@ -2534,7 +2611,20 @@ internal class NativePlayerController(
         NativePlayerBridge.runJavaScript(current, "window.nuvioSetPlayerBadges && window.nuvioSetPlayerBadges($payload)")
     }
 
+    /**
+     * Reports no tracks until the next source's file has loaded. The surface hands this controller
+     * to the player screen as soon as the source changes, but the attach (and with it the live
+     * player's `loadfile`) only follows the redirect resolution. Reading tracks in that window
+     * returned the previous episode's list, whose already-selected subtitle the screen took as its
+     * preferred track being on; the reused player then cleared `sid` for the new file and nothing
+     * selected it again. UI thread.
+     */
+    fun hideTracksUntilNextFileLoads() {
+        tracksHiddenThroughGeneration = attachGeneration.get()
+    }
+
     private fun decodeTracks(readJson: (Long) -> String): List<NativeMpvTrack> {
+        if (tracksHiddenThroughGeneration >= 0) return emptyList()
         val current = handle.takeIf { it != 0L } ?: return emptyList()
         return runCatching {
             json.decodeFromString<List<NativeMpvTrack>>(readJson(current))

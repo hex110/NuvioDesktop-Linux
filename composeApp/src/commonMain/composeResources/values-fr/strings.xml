@@ -2192,7 +2192,7 @@
     <string name="settings_portable_mode">Mode portable</string>
     <string name="settings_portable_mode_description">Conserve les paramètres et caches dans un dossier data à côté de Nuvio.exe au lieu d’AppData. Le changement redémarre Nuvio et déplace vos données.</string>
     <string name="settings_portable_mode_enable_title">Passer en mode portable ?</string>
-    <string name="settings_portable_mode_enable_message">Nuvio va redémarrer et copier vos paramètres dans un dossier data à côté de Nuvio.exe. Les caches d’images et de torrents ne sont pas copiés ; ils se reconstruisent au fil de la navigation. Votre dossier AppData reste inchangé.\n\nSi vous avez une exclusion antivirus pour Nuvio, ajoutez-y aussi le nouveau dossier data.</string>
+    <string name="settings_portable_mode_enable_message">Nuvio va redémarrer et copier vos paramètres dans un dossier data à côté de Nuvio.exe. Les caches d’images et de torrents ne sont pas copiés ; ils se reconstruisent au fil de la navigation. Votre dossier AppData reste inchangé.&#10;&#10;Si vous avez une exclusion antivirus pour Nuvio, ajoutez-y aussi le nouveau dossier data.</string>
     <string name="settings_portable_mode_disable_title">Désactiver le mode portable ?</string>
     <string name="settings_portable_mode_disable_message">Nuvio va redémarrer et recopier vos paramètres dans AppData. Le dossier portable est conservé sous le nom data.old à côté de Nuvio.exe, et vous pourrez le supprimer ensuite.</string>
     <string name="settings_portable_mode_restart">Redémarrer</string>
@@ -2709,8 +2709,8 @@
     <string name="settings_playback_hud_layout_minimal">Minimal</string>
     <string name="settings_playback_hud_layout_pills">Pastilles des commandes minimales</string>
     <string name="settings_playback_hud_layout_pills_description">Place chaque groupe de commandes sur sa propre pastille translucide au lieu de le poser directement sur l’image.</string>
-    <string name="settings_playback_hud_dock_from_bar">Panneaux issus de la pastille d\'outils</string>
-    <string name="settings_playback_hud_dock_from_bar_description">Les panneaux des sous-titres, de l\'audio et les autres panneaux du lecteur s\'ouvrent depuis la pastille d\'outils, à sa largeur, d\'un seul tenant avec elle. Nécessite Pastilles des commandes minimales.</string>
+    <string name="settings_playback_hud_dock_from_bar">Panneaux issus de la pastille d'outils</string>
+    <string name="settings_playback_hud_dock_from_bar_description">Les panneaux des sous-titres, de l'audio et les autres panneaux du lecteur s'ouvrent depuis la pastille d'outils, à sa largeur, d'un seul tenant avec elle. Nécessite Pastilles des commandes minimales.</string>
     <string name="settings_playback_seek_handle">Poignée de la barre de progression</string>
     <string name="settings_playback_seek_handle_description">Dessine la poignée ronde sur la barre de progression. Désactivé, il ne reste que la barre de progression colorée.</string>
     <string name="settings_playback_hud_vignette">Vignettage des commandes</string>
@@ -2813,7 +2813,7 @@
     <string name="settings_playback_desktop_anime_svp_overlay_desc">Affiche sur la vidéo la méthode d’interpolation active et la fréquence d’images source/sortie. S’applique au prochain démarrage de la lecture.</string>
     <string name="settings_playback_desktop_custom_shader_paths">Bibliothèque de shaders</string>
     <string name="settings_playback_desktop_custom_shader_paths_desc">Ajoute un fichier ou un dossier de shader par ligne. Les dossiers exposent leurs fichiers .glsl et .hook directs dans Améliorations anime.</string>
-    <string name="settings_playback_desktop_custom_shader_paths_hint">p. ex.\nC:\Shaders\Anime4K-Ultra.glsl\nC:\Shaders\MyPack</string>
+    <string name="settings_playback_desktop_custom_shader_paths_hint">p. ex.&#10;C:\Shaders\Anime4K-Ultra.glsl&#10;C:\Shaders\MyPack</string>
     <string name="settings_playback_desktop_custom_shader_paths_warning">Les shaders personnalisés s’exécutent dans le moteur de rendu de mpv et peuvent réduire les performances ou casser la lecture. Choisis Désactivé dans Améliorations anime si un shader pose problème.</string>
     <string name="settings_playback_desktop_seek_thumbnails">Miniatures de la barre de progression</string>
     <string name="settings_playback_desktop_seek_thumbnails_desc">Aperçu des images au survol de la timeline. Local n’affiche que les fichiers de ce PC ou de ton réseau, ce qui évite les limites de débit debrid ; Local + Seekr ajoute les miniatures de Seekr. Désactivé avec le préréglage Limité.</string>
@@ -2829,10 +2829,10 @@
     <string name="settings_playback_desktop_audio_dialogue_boost">Renforcement des dialogues (downmix)</string>
     <string name="settings_playback_desktop_audio_dialogue_boost_desc">Augmente le canal central (dialogues) quand une piste surround est mixée sur moins de canaux, par exemple avec Canaux audio réglé sur Stéréo.</string>
     <string name="settings_playback_desktop_headphone_surround">Surround pour casque</string>
-    <string name="settings_playback_desktop_headphone_surround_desc">Pour casques et écouteurs : les pistes surround semblent venir d\'enceintes placées autour de vous au lieu d\'être mixées à plat en gauche et droite. Les sources stéréo jouent un peu moins fort. Sans effet en passthrough audio.</string>
+    <string name="settings_playback_desktop_headphone_surround_desc">Pour casques et écouteurs : les pistes surround semblent venir d'enceintes placées autour de vous au lieu d'être mixées à plat en gauche et droite. Les sources stéréo jouent un peu moins fort. Sans effet en passthrough audio.</string>
     <string name="settings_playback_desktop_custom_mpv_options">Options MPV</string>
     <string name="settings_playback_desktop_custom_mpv_options_desc">Une option par ligne sous la forme clé=valeur. Appliquées en plus des valeurs par défaut de Nuvio ; les options invalides sont ignorées.</string>
-    <string name="settings_playback_desktop_custom_mpv_options_hint">p. ex.\nprofile=gpu-hq\ndeband=no</string>
+    <string name="settings_playback_desktop_custom_mpv_options_hint">p. ex.&#10;profile=gpu-hq&#10;deband=no</string>
     <string name="settings_playback_hero_tv_trailer">Lecture de la bande-annonce Hero</string>
     <string name="settings_playback_hero_tv_trailer_description">Appuie sur T pour lire la bande-annonce à cet endroit.</string>
     <string name="settings_playback_hero_tv_trailer_delay">Attendre avant de lire</string>
@@ -3413,7 +3413,7 @@
     <string name="cw_airs_in_hours_short">Dans %1$dh</string>
     <string name="cw_airs_in_minutes_short">Dans %1$dmin</string>
     <string name="p2p_consent_title">Streaming P2P</string>
-    <string name="p2p_consent_body">Ce stream utilise la technologie pair-à-pair (P2P). En activant le P2P, tu reconnais et acceptes que :\n\n• Ton adresse IP sera visible par les autres pairs du réseau\n• Tu es seul responsable du contenu auquel tu accèdes\n• Tu confirmes avoir le droit légal de diffuser ce contenu dans ta juridiction\n• Nuvio n’héberge, ne distribue et ne contrôle aucun contenu P2P\n• Nuvio n’assume aucune responsabilité pour les conséquences juridiques découlant de ton utilisation du streaming P2P\n\nTu utilises cette fonctionnalité entièrement à tes risques. Le P2P peut être désactivé à tout moment dans les Paramètres.</string>
+    <string name="p2p_consent_body">Ce stream utilise la technologie pair-à-pair (P2P). En activant le P2P, tu reconnais et acceptes que :&#10;&#10;• Ton adresse IP sera visible par les autres pairs du réseau&#10;• Tu es seul responsable du contenu auquel tu accèdes&#10;• Tu confirmes avoir le droit légal de diffuser ce contenu dans ta juridiction&#10;• Nuvio n’héberge, ne distribue et ne contrôle aucun contenu P2P&#10;• Nuvio n’assume aucune responsabilité pour les conséquences juridiques découlant de ton utilisation du streaming P2P&#10;&#10;Tu utilises cette fonctionnalité entièrement à tes risques. Le P2P peut être désactivé à tout moment dans les Paramètres.</string>
     <string name="p2p_consent_enable">Activer le P2P</string>
     <string name="p2p_consent_cancel">Annuler</string>
     <string name="settings_p2p_title">Streaming P2P</string>
@@ -4125,9 +4125,11 @@
     <string name="shortcut_player_cycle_color_profile">Changer le profil de couleur</string>
     <string name="shortcut_player_cycle_anime">Changer l’amélioration Anime4K (session en cours uniquement)</string>
     <string name="shortcut_player_toggle_mpv_diagnostics">Afficher / masquer les diagnostics MPV</string>
+    <string name="shortcut_player_open_menu">Ouvrir le menu du lecteur</string>
     <string name="shortcut_app_go_home">Aller à l’accueil</string>
     <string name="shortcut_app_open_search">Ouvrir la recherche</string>
     <string name="shortcut_app_open_library">Ouvrir la bibliothèque (rebascule vers l’accueil)</string>
+    <string name="shortcut_app_open_settings">Ouvrir les paramètres (rebascule vers l’accueil)</string>
     <string name="shortcut_app_open_discover">Ouvrir Découvrir (rebascule vers l’accueil)</string>
     <string name="shortcut_app_open_calendar">Ouvrir le calendrier</string>
     <string name="shortcut_app_open_live_tv">Ouvrir la TV en direct (rebascule vers l’accueil)</string>
@@ -4726,7 +4728,7 @@
     <string name="player_hud_video">Vidéo</string>
     <string name="player_hud_adjust_custom_color">Ajuster la couleur personnalisée…</string>
     <string name="player_hud_anime_shader">Shader anime</string>
-    <string name="player_hud_advanced_mpv">Avancé (mpv)</string>
+    <string name="player_hud_advanced_mpv">Paramètres MPV</string>
     <string name="player_hud_tools">Outils</string>
     <string name="player_hud_submit_intro_outro">Envoyer intro / générique</string>
     <string name="player_hud_window">Fenêtre</string>
@@ -4758,6 +4760,12 @@
     <string name="playlist_add_to_playlist_2">Ajouter à une playlist</string>
     <string name="browse_filter_any_year">Toute année</string>
     <string name="browse_filter_find_a_studio">Trouver un studio…</string>
+    <string name="browse_filter_find_a_tag">Trouver un tag…</string>
+    <string name="browse_filter_must_match_every_tag">Doit correspondre à tous les tags</string>
+    <string name="browse_filter_tags_anime_note">Avec Anime seulement, tous les tags doivent correspondre</string>
+    <string name="browse_filter_anime_included">Anime : inclus</string>
+    <string name="browse_filter_anime_only">Anime : seulement</string>
+    <string name="browse_filter_anime_excluded">Anime : exclu</string>
     <string name="browse_filter_trending_this_week">Tendances de la semaine</string>
     <string name="browse_filter_top_rated">Les mieux notés</string>
     <string name="browse_filter_most_voted">Les plus votés</string>
@@ -4993,7 +5001,7 @@
     <string name="party_code_label">Code de la soirée</string>
     <string name="party_copy_invite">Copier l’invitation</string>
     <string name="party_invite_copied">Invitation copiée</string>
-    <string name="party_invite_message">Rejoignez ma soirée cinéma Nuvio avec le code %1$s\n%2$s</string>
+    <string name="party_invite_message">Rejoignez ma soirée cinéma Nuvio avec le code %1$s&#10;%2$s</string>
     <string name="party_seats">%1$d places sur %2$d</string>
     <string name="party_host">Hôte</string>
     <string name="party_you">Vous</string>
@@ -5061,4 +5069,27 @@
     <string name="party_chat_placeholder">Message</string>
     <string name="party_chat_send">Envoyer</string>
     <string name="party_chat_not_sent">Non envoyé. Cliquez pour réessayer</string>
+    <string name="shortcut_app_open_panel_ring">Ouvrir l'anneau des panneaux</string>
+    <string name="panel_ring_settings_section">Anneau des panneaux</string>
+    <string name="panel_ring_settings_note">Une touche, un bouton ou un clic maintenu pour tous les panneaux : visez-en un et relâchez pour changer.</string>
+    <string name="panel_ring_pad_button">Bouton de la manette</string>
+    <string name="panel_ring_pad_button_description">Maintenez-le pour ouvrir l'anneau et visez avec l'un des sticks ; un appui bref garde l'action propre du bouton.</string>
+    <string name="panel_ring_off">Désactivé</string>
+    <string name="panel_ring_mouse">Maintenir le bouton central de la souris</string>
+    <string name="panel_ring_mouse_description">Ouvre l'anneau sous le pointeur ; glissez vers un panneau et relâchez.</string>
+    <string name="panel_ring_size">Taille de l'anneau</string>
+    <string name="panel_ring_size_small">Petit</string>
+    <string name="panel_ring_size_medium">Moyen</string>
+    <string name="panel_ring_size_large">Grand</string>
+    <string name="panel_ring_hint_aim">Visez un panneau</string>
+    <string name="panel_ring_hint_keyboard">Appuyez sur un chiffre · Échap ferme</string>
+    <string name="panel_ring_hint_mouse">Relâchez pour changer</string>
+    <string name="panel_ring_hint_gamepad">Relâchez %1$s pour changer · B ferme</string>
+    <string name="panel_ring_search_description">Changer de panneau depuis un anneau : R, maintenir LB ou le bouton central de la souris</string>
+    <string name="gamepad_rebind_title">Bouton %1$s</string>
+    <string name="gamepad_rebind_hint">Choisissez ce que fait ce bouton. Maintenu, le bouton de l'anneau ouvre toujours l'anneau.</string>
+    <string name="gamepad_rebind_browsing">Pendant la navigation</string>
+    <string name="gamepad_rebind_player">Pendant la lecture</string>
+    <string name="gamepad_rebind_changed">Modifié</string>
+    <string name="gamepad_rebind_search_description">Réattribuer les boutons de la manette, pour la navigation et la lecture</string>
 </resources>

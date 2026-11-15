@@ -32,6 +32,8 @@ enum class PlayerShortcutAction(
     NextAudio("next_audio", Res.string.shortcut_player_next_audio, PlayerShortcutSection.TracksAndPanels),
     OpenSources("open_sources", Res.string.shortcut_player_open_sources, PlayerShortcutSection.TracksAndPanels),
     OpenEpisodes("open_episodes", Res.string.shortcut_player_open_episodes, PlayerShortcutSection.TracksAndPanels),
+    /** The player's menu (the right-click menu) centred, with the arrows walking it and quick tiles at its foot. */
+    OpenPlayerMenu("open_player_menu", Res.string.shortcut_player_open_menu, PlayerShortcutSection.TracksAndPanels),
     CycleZoom("cycle_zoom", Res.string.shortcut_player_cycle_zoom, PlayerShortcutSection.TracksAndPanels),
     SkipInterval("skip_interval", Res.string.shortcut_player_skip_interval, PlayerShortcutSection.TracksAndPanels),
     CycleSvp("cycle_svp", Res.string.shortcut_player_cycle_svp, PlayerShortcutSection.VideoEnhancement),
@@ -61,6 +63,7 @@ enum class AppShortcutAction(val id: String, val displayNameRes: StringResource)
     OpenLiveTv("open_live_tv", Res.string.shortcut_app_open_live_tv),
     OpenMusic("open_music", Res.string.shortcut_app_open_music),
     OpenYouTube("open_youtube", Res.string.shortcut_app_open_youtube),
+    OpenSettings("open_settings", Res.string.shortcut_app_open_settings),
     FocusMusicPlayer("focus_music_player", Res.string.shortcut_app_focus_music_player),
     ToggleTrailer("toggle_trailer", Res.string.shortcut_app_toggle_trailer),
     ToggleTrailerMute("toggle_trailer_mute", Res.string.shortcut_app_toggle_trailer_mute),
@@ -71,4 +74,5 @@ enum class AppShortcutAction(val id: String, val displayNameRes: StringResource)
     GoBack("go_back", Res.string.shortcut_app_go_back),
     DismissOverlay("dismiss_overlay", Res.string.shortcut_app_dismiss_overlay),
     VoiceCommand("voice_command", Res.string.shortcut_app_voice_command), // fork:voice-control
+    OpenPanelRing("open_panel_ring", Res.string.shortcut_app_open_panel_ring),
 }

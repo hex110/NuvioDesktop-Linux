@@ -192,7 +192,12 @@ object CatalogRepository {
                     is CatalogTarget.DiscoverRow,
                     -> error(getString(Res.string.catalog_load_failed))
                 }.withUnreleasedFilter(request.hideUnreleasedContent)
-                    .withWatchedFilter(request.hideWatchedContent)
+                    // A search row's "see all" shows what the search found: the row itself keeps watched titles,
+                    // so hiding them here opened an empty page for a search whose only hit was already watched.
+                    .withWatchedFilter(
+                        request.hideWatchedContent &&
+                            (request.target as? CatalogTarget.Addon)?.searchQuery.isNullOrBlank(),
+                    )
             }.fold(
                 onSuccess = { page ->
                     if (activeRequest != request) return@fold
@@ -202,15 +207,19 @@ object CatalogRepository {
                     } else {
                         mergeCatalogItems(_uiState.value.items, page.items)
                     }
-                    val supportsPagination = request.target.supportsPagination || page.rawItemCount >= CATALOG_PAGE_SIZE
+                    val declaredPagination = request.target.supportsPagination || page.rawItemCount >= CATALOG_PAGE_SIZE
+                    // Plenty of addons page with skip without saying so in their manifest, and serve less than 100 a
+                    // page, so See more stopped at the first page (2026-11-15). Such a catalog is asked for one more
+                    // page; it keeps paging while pages bring new titles and stops at the first that brings none.
+                    val probingPagination = !declaredPagination && page.rawItemCount >= CATALOG_PROBE_MIN_ITEMS
                     val loadedNewItems = reset || mergedItems.size > current.items.size
                     val paginationState = nextCatalogPaginationState(
-                        supportsPagination = supportsPagination,
+                        supportsPagination = declaredPagination || probingPagination,
                         requestedSkip = requestedSkip,
                         page = page,
                         loadedNewItems = loadedNewItems,
                         consecutiveDuplicatePages = if (reset) 0 else current.consecutiveDuplicatePages,
-                    )
+                    ).let { if (probingPagination && !loadedNewItems) CatalogPaginationState(nextSkip = null) else it }
                     _uiState.value = CatalogUiState(
                         items = mergedItems,
                         isLoading = false,
