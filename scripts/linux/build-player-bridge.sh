@@ -29,7 +29,11 @@ if [ ${#missing[@]} -gt 0 ]; then
 fi
 
 mkdir -p "$(dirname "$out")"
-exec g++ -std=c++17 -fPIC -shared -O2 \
+# Keep the shipped bridge runnable on any x86-64 CPU, whatever the build host's
+# compiler defaults to (NuvioMedia 80b2c367a, upstream #1124).
+cpu_flags=()
+if [ "$(uname -m)" = "x86_64" ]; then cpu_flags=(-march=x86-64 -mtune=generic); fi
+exec g++ -std=c++17 -fPIC -shared -O2 "${cpu_flags[@]}" \
     -I"$java_home/include" -I"$java_home/include/linux" \
     $(pkg-config --cflags "${pkgs[@]}") \
     "$src" -o "$out" \

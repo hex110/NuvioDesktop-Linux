@@ -256,6 +256,34 @@ void gtkSync(std::function<void()> fn) {
     s.cv.wait(lock, [&] { return s.done; });
 }
 
+// ---- X error handler -----------------------------------------------------
+// libmpv's X11 VO resets the process-wide X error handler to NULL (Xlib's
+// default, which exits on any X error) when it shuts down. Put the app's
+// handler back after each mpv instance is destroyed. Both steps run on the
+// GTK thread so a GDK error trap can't capture or undo the change.
+
+XErrorHandler gAppXErrorHandler = nullptr;
+std::once_flag gAppXErrorHandlerOnce;
+
+int ignoreXError(Display *, XErrorEvent *) { return 0; }
+
+void rememberAppXErrorHandler() {
+    std::call_once(gAppXErrorHandlerOnce, [] {
+        ensureGtk();
+        gtkSync([] {
+            // Xlib has no getter: swap in a no-op handler to read the current one.
+            XErrorHandler current = XSetErrorHandler(ignoreXError);
+            XSetErrorHandler(current);
+            gAppXErrorHandler = current;
+        });
+    });
+}
+
+void restoreAppXErrorHandler() {
+    if (!gAppXErrorHandler) return;
+    gtkSync([] { XSetErrorHandler(gAppXErrorHandler); });
+}
+
 // ---- small helpers -------------------------------------------------------
 
 std::string jstringToUtf8(JNIEnv *env, jstring value) {
@@ -443,6 +471,20 @@ void setOverlayCursorHidden(Player *player, bool hidden) {
     NUVIO_LOG("overlay cursor %s", hidden ? "hidden" : "shown");
 }
 
+// Top-level ancestor of w (the root's direct child containing it), or 0 if w
+// is gone. Caller must hold an X error trap: w may belong to another client.
+Window x11ToplevelOf(Display *dpy, Window w) {
+    while (w) {
+        Window root = 0, parent = 0, *kids = nullptr;
+        unsigned int nkids = 0;
+        if (!XQueryTree(dpy, w, &root, &parent, &kids, &nkids)) return 0;
+        if (kids) XFree(kids);
+        if (parent == root || parent == 0) return w;
+        w = parent;
+    }
+    return 0;
+}
+
 // Give the overlay window real X input focus so the page's keydown handlers
 // run — the same position WKWebView (first responder) and WebView2 (SetFocus/
 // MoveFocus) hold on macOS/Windows. The overlay is composite-redirected but
@@ -453,20 +495,38 @@ void focusOverlay(Player *player) {
     GdkWindow *gw = gtk_widget_get_window(player->gtkWindow);
     if (!gw) return;
     Display *dpy = GDK_WINDOW_XDISPLAY(gw);
-    // Remember the previous focus owner (normally the AWT toplevel) so
-    // teardown can hand the keyboard back. Only on the first grab: re-grabs
-    // (fullscreen toggles, window refocus) must not save our own overlay.
-    if (!player->savedFocusXid) {
-        Window cur = 0;
-        int revert = 0;
-        XGetInputFocus(dpy, &cur, &revert);
-        if (cur != player->overlayXid && cur != None && cur != PointerRoot) {
-            player->savedFocusXid = cur;
+    GdkDisplay *gdpy = gdk_window_get_display(gw);
+    // Only move the keyboard within Nuvio, never take it from another app.
+    // XSetInputFocus bypasses the window manager, so on XWayland the
+    // compositor keeps showing the other app (e.g. a game on another monitor)
+    // as active while its keypresses land here (#729). This runs on every
+    // overlay creation, i.e. each new playback and auto-next episode, so only
+    // grab when X focus is already inside the Nuvio toplevel hosting the
+    // player. None/PointerRoot (e.g. a Wayland-native app is focused) count as
+    // "not ours". If skipped, the window focus listener re-grants focus once
+    // the user activates Nuvio.
+    Window cur = 0;
+    int revert = 0;
+    XGetInputFocus(dpy, &cur, &revert);
+    if (cur != player->overlayXid) {
+        bool ours = false;
+        if (cur != None && cur != PointerRoot) {
+            gdk_x11_display_error_trap_push(gdpy);
+            Window focusTop = x11ToplevelOf(dpy, cur);
+            ours = focusTop && focusTop == x11ToplevelOf(dpy, player->hostXid);
+            gdk_x11_display_error_trap_pop_ignored(gdpy);
         }
+        if (!ours) {
+            NUVIO_LOG("input focus 0x%lx is outside Nuvio; not grabbing", cur);
+            return;
+        }
+        // Remember the previous focus owner (normally the AWT toplevel) so
+        // teardown can hand the keyboard back. Only on the first grab:
+        // re-grabs (fullscreen toggles, window refocus) keep the original.
+        if (!player->savedFocusXid) player->savedFocusXid = cur;
     }
     // Route GTK-side key delivery to the webkit widget once the X events arrive.
     if (player->webview) gtk_widget_grab_focus(GTK_WIDGET(player->webview));
-    GdkDisplay *gdpy = gdk_window_get_display(gw);
     gdk_x11_display_error_trap_push(gdpy);
     XSetInputFocus(dpy, player->overlayXid, RevertToParent, CurrentTime);
     XFlush(dpy);
@@ -1325,6 +1385,8 @@ gboolean createWebviewOnGtk(gpointer data) {
     // Grab the keyboard for the page from the start (macOS grabs first-responder
     // at creation, Windows MoveFocus()es on controller setup) — the page's own
     // keydown handler is the only keyboard path, there is no Kotlin fallback.
+    // No-op if another app has focus (e.g. an auto-next while the user is in
+    // a game); see focusOverlay.
     focusOverlay(player);
 
     // Adoption consumed the warm view — spawn the next one in the background
@@ -1654,6 +1716,15 @@ extern "C" {
 // types once and canonically; the bridge thread's gtk_init then no-ops.
 // Approach from skoruppa's linux-webkitgtk branch (initGtkEarly).
 JNIEXPORT jboolean JNICALL NP(initGtkEarly)(JNIEnv *, jobject) {
+    const char *waylandDisplay = std::getenv("WAYLAND_DISPLAY");
+    const char *sessionType = std::getenv("XDG_SESSION_TYPE");
+    if ((waylandDisplay && *waylandDisplay) ||
+        (sessionType && std::strcmp(sessionType, "wayland") == 0)) {
+        // Rootless XWayland leaves X11 windows un-reparented. AWT needs to know
+        // before it creates the first window, or its canvas can keep stale bounds.
+        setenv("_JAVA_AWT_WM_NONREPARENTING", "1", 0);
+    }
+
     // Same backend pin as gtkThreadMain: the controls overlay is driven with
     // X11/XComposite, so GTK must not come up on the Wayland backend here.
     gdk_set_allowed_backends("x11");
@@ -1902,6 +1973,7 @@ JNIEXPORT jlong JNICALL NP(create)(
     // this C-level change does not affect Java number formatting.
     setlocale(LC_NUMERIC, "C");
 
+    rememberAppXErrorHandler();
     auto *player = new Player();
     player->mpv = mpv_create();
     if (!player->mpv) {
@@ -2052,6 +2124,7 @@ JNIEXPORT jlong JNICALL NP(create)(
         }
         mpv_destroy(player->mpv);
         player->mpv = nullptr;
+        restoreAppXErrorHandler();
     }
     if (!player->mpv || initResult < 0) {
         delete player;
@@ -2118,6 +2191,7 @@ JNIEXPORT void JNICALL NP(dispose)(JNIEnv *env, jobject, jlong handle) {
     if (player->eventThread.joinable()) player->eventThread.join();
     if (player->eventSink) env->DeleteGlobalRef(player->eventSink);
     if (player->mpv) mpv_terminate_destroy(player->mpv);
+    restoreAppXErrorHandler();
     delete player;
 }
 
@@ -2135,11 +2209,13 @@ JNIEXPORT void JNICALL NP(seekTo)(JNIEnv *, jobject, jlong handle, jlong positio
     p->ended.store(false);
 }
 
+// Exact: mpv keeps relative seeks on keyframes by default, which can overshoot by
+// up to one GOP (often ~10 s).
 JNIEXPORT void JNICALL NP(seekBy)(JNIEnv *, jobject, jlong handle, jlong offsetMs) {
     Player *p = asPlayer(handle);
     if (!p) return;
     std::string delta = std::to_string(offsetMs / 1000.0);
-    const char *cmd[] = {"seek", delta.c_str(), "relative", nullptr};
+    const char *cmd[] = {"seek", delta.c_str(), "relative+exact", nullptr};
     mpv_command(p->mpv, cmd);
     p->ended.store(false);
 }
@@ -2498,6 +2574,7 @@ JNIEXPORT void JNICALL NP(updateControls)(JNIEnv *env, jobject, jlong handle, js
 }
 // Re-grant the overlay X input focus (initial grab happens at webview
 // creation; Kotlin calls this on fullscreen changes and window refocus).
+// focusOverlay ignores it unless X focus is already inside Nuvio.
 JNIEXPORT void JNICALL NP(requestFocus)(JNIEnv *, jobject, jlong handle) {
     auto *player = reinterpret_cast<Player *>(handle);
     if (!player) return;
