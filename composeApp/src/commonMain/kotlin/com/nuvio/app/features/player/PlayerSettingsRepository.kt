@@ -89,6 +89,8 @@ data class PlayerSettingsUiState(
     // Adds the playing source (release name + provider) as the bottom row of the paused metadata
     // overlay. Off by default: the raw release strings are noisy, and only some viewers want them.
     val desktopPauseOverlaySourceEnabled: Boolean = false,
+    /** The "You're watching" card a few seconds into a pause. */
+    val desktopPauseOverlayEnabled: Boolean = true,
     // When true, the desktop speed button / speed keyboard shortcuts step by 0.1 instead of
     // jumping between the coarse preset stages (1, 1.25, 1.5, 2, 3, 4).
     val desktopPlaybackSpeedFineIncrementsEnabled: Boolean = false,
@@ -165,6 +167,8 @@ data class PlayerSettingsUiState(
     val skipIntroEnabled: Boolean = true,
     val skipAutoAcceptMode: SkipAutoAcceptMode = SkipAutoAcceptMode.MANUAL,
     val skipMovieCreditsToPostCredits: Boolean = false,
+    /** Opt-in: outros auto-skipped too, from the sources the auto-accept mode trusts. */
+    val skipAutoAcceptOutros: Boolean = false,
     val stripSdhSubtitles: Boolean = false,
     val automaticSubtitleSyncEnabled: Boolean = true,
     val animeSkipEnabled: Boolean = false,
@@ -174,6 +178,9 @@ data class PlayerSettingsUiState(
     val skipDbApiKey: String = "",
     val introSubmitEnabled: Boolean = false,
     val streamAutoPlayNextEpisodeEnabled: Boolean = false,
+    // Plays the next episode as soon as its source is found, without the 3-second countdown.
+    // Binge Mode already skips it; this gives the same start to an advance at the end of the file.
+    val nextEpisodeSkipCountdown: Boolean = false,
     // Whether MANUAL stream selection also governs next-episode transitions. The in-player
     // next-episode path has always substituted FIRST_STREAM for MANUAL so a transition can never
     // stall on a picker; this opts out of that substitution. Off by default: it changes what a
@@ -213,6 +220,11 @@ data class PlayerSettingsUiState(
     val desktopInverseToneMappingEnabled: Boolean = false,
     /** The `target-peak` the expansion aims for, in nits. */
     val desktopInverseToneMappingPeakNits: Int = DESKTOP_INVERSE_TONE_MAPPING_DEFAULT_PEAK_NITS,
+    /**
+     * Switch the monitor to a refresh rate the video's frame rate divides evenly while it plays
+     * (24 fps to 24/48/120 Hz), and back when the player closes. See `DisplayRefreshMatch.kt`.
+     */
+    val desktopMatchDisplayRefreshRate: Boolean = false,
     val desktopColorProfile: DesktopColorProfile = DesktopColorProfile.Neutral,
     /**
      * mpv equalizer offsets for [DesktopColorProfile.Custom]. Ignored by every other profile, so
@@ -311,6 +323,7 @@ object PlayerSettingsRepository {
     private var desktopHudButtonOrder: List<String> = emptyList()
     private var desktopAlwaysShowClockEnabled = false
     private var desktopPauseOverlaySourceEnabled = false
+    private var desktopPauseOverlayEnabled = true
     private var desktopPlaybackSpeedFineIncrementsEnabled = false
     private var desktopPlayerZoneInput = DesktopPlayerZoneInput.Off
     private var desktopPlayerZoneActions = DesktopPlayerZoneActions()
@@ -360,6 +373,7 @@ object PlayerSettingsRepository {
     private var skipIntroEnabled = true
     private var skipAutoAcceptMode = SkipAutoAcceptMode.MANUAL
     private var skipMovieCreditsToPostCredits = false
+    private var skipAutoAcceptOutros = false
     private var stripSdhSubtitles = false
     private var automaticSubtitleSyncEnabled = true
     private var animeSkipEnabled = false
@@ -369,6 +383,7 @@ object PlayerSettingsRepository {
     private var skipDbApiKey = ""
     private var introSubmitEnabled = false
     private var streamAutoPlayNextEpisodeEnabled = false
+    private var nextEpisodeSkipCountdown = false
     private var streamAutoPlayManualNextEpisode = false
     private var streamAutoPlayPreferBingeGroup = true
     private var streamAutoPlayReuseBingeGroup = false
@@ -397,6 +412,7 @@ object PlayerSettingsRepository {
     private var desktopHdrMode = DesktopHdrMode.Auto
     private var desktopInverseToneMappingEnabled = false
     private var desktopInverseToneMappingPeakNits = DESKTOP_INVERSE_TONE_MAPPING_DEFAULT_PEAK_NITS
+    private var desktopMatchDisplayRefreshRate = false
     private var desktopColorProfile = DesktopColorProfile.Neutral
     private var desktopColorContrast = 0
     private var desktopColorBrightness = 0
@@ -469,6 +485,7 @@ object PlayerSettingsRepository {
         desktopHudButtonOrder = emptyList()
         desktopAlwaysShowClockEnabled = false
         desktopPauseOverlaySourceEnabled = false
+        desktopPauseOverlayEnabled = true
         desktopPlaybackSpeedFineIncrementsEnabled = false
         desktopPlayerZoneInput = DesktopPlayerZoneInput.Off
         desktopPlayerZoneActions = DesktopPlayerZoneActions()
@@ -518,6 +535,7 @@ object PlayerSettingsRepository {
         skipIntroEnabled = true
         skipAutoAcceptMode = SkipAutoAcceptMode.MANUAL
         skipMovieCreditsToPostCredits = false
+        skipAutoAcceptOutros = false
         stripSdhSubtitles = false
         automaticSubtitleSyncEnabled = true
         animeSkipEnabled = false
@@ -527,6 +545,7 @@ object PlayerSettingsRepository {
         skipDbApiKey = ""
         introSubmitEnabled = false
         streamAutoPlayNextEpisodeEnabled = false
+        nextEpisodeSkipCountdown = false
         streamAutoPlayManualNextEpisode = false
         streamAutoPlayPreferBingeGroup = true
         streamAutoPlayReuseBingeGroup = false
@@ -555,6 +574,7 @@ object PlayerSettingsRepository {
         desktopHdrMode = DesktopHdrMode.Auto
         desktopInverseToneMappingEnabled = false
         desktopInverseToneMappingPeakNits = DESKTOP_INVERSE_TONE_MAPPING_DEFAULT_PEAK_NITS
+        desktopMatchDisplayRefreshRate = false
         desktopColorProfile = DesktopColorProfile.Neutral
         desktopColorContrast = 0
         desktopColorBrightness = 0
@@ -639,6 +659,7 @@ object PlayerSettingsRepository {
         }
         desktopAlwaysShowClockEnabled = PlayerSettingsStorage.loadDesktopAlwaysShowClockEnabled() ?: false
         desktopPauseOverlaySourceEnabled = PlayerSettingsStorage.loadDesktopPauseOverlaySourceEnabled() ?: false
+        desktopPauseOverlayEnabled = PlayerSettingsStorage.loadDesktopPauseOverlayEnabled() ?: true
         desktopPlaybackSpeedFineIncrementsEnabled =
             PlayerSettingsStorage.loadDesktopPlaybackSpeedFineIncrementsEnabled() ?: false
         // Before zones had a choice of input they were a wheel-only switch; an old "on" reads as Wheel.
@@ -785,6 +806,7 @@ object PlayerSettingsRepository {
             ?.let { runCatching { SkipAutoAcceptMode.valueOf(it) }.getOrNull() }
             ?: SkipAutoAcceptMode.MANUAL
         skipMovieCreditsToPostCredits = PlayerSettingsStorage.loadSkipMovieCreditsToPostCredits() ?: false
+        skipAutoAcceptOutros = PlayerSettingsStorage.loadSkipAutoAcceptOutros() ?: false
         stripSdhSubtitles = PlayerSettingsStorage.loadStripSdhSubtitles() ?: false
         automaticSubtitleSyncEnabled = PlayerSettingsStorage.loadAutomaticSubtitleSyncEnabled() ?: true
         animeSkipEnabled = PlayerSettingsStorage.loadAnimeSkipEnabled() ?: false
@@ -794,6 +816,7 @@ object PlayerSettingsRepository {
         skipDbApiKey = PlayerSettingsStorage.loadSkipDbApiKey() ?: ""
         introSubmitEnabled = PlayerSettingsStorage.loadIntroSubmitEnabled() ?: false
         streamAutoPlayNextEpisodeEnabled = PlayerSettingsStorage.loadStreamAutoPlayNextEpisodeEnabled() ?: false
+        nextEpisodeSkipCountdown = PlayerSettingsStorage.loadNextEpisodeSkipCountdown() ?: false
         streamAutoPlayManualNextEpisode = PlayerSettingsStorage.loadStreamAutoPlayManualNextEpisode() ?: false
         streamAutoPlayPreferBingeGroup = PlayerSettingsStorage.loadStreamAutoPlayPreferBingeGroup() ?: true
         streamAutoPlayReuseBingeGroup = PlayerSettingsStorage.loadStreamAutoPlayReuseBingeGroup() ?: false
@@ -839,6 +862,7 @@ object PlayerSettingsRepository {
             ?.let { runCatching { DesktopHdrMode.valueOf(it) }.getOrNull() }
             ?: DesktopHdrMode.Auto
         desktopInverseToneMappingEnabled = PlayerSettingsStorage.loadDesktopInverseToneMappingEnabled() ?: false
+        desktopMatchDisplayRefreshRate = PlayerSettingsStorage.loadDesktopMatchDisplayRefreshRate() ?: false
         desktopInverseToneMappingPeakNits = PlayerSettingsStorage.loadDesktopInverseToneMappingPeakNits()
             ?.coerceIn(DESKTOP_INVERSE_TONE_MAPPING_PEAK_RANGE)
             ?: DESKTOP_INVERSE_TONE_MAPPING_DEFAULT_PEAK_NITS
@@ -1056,6 +1080,14 @@ object PlayerSettingsRepository {
         desktopPauseOverlaySourceEnabled = enabled
         publish()
         PlayerSettingsStorage.saveDesktopPauseOverlaySourceEnabled(enabled)
+    }
+
+    fun setDesktopPauseOverlayEnabled(enabled: Boolean) {
+        ensureLoaded()
+        if (desktopPauseOverlayEnabled == enabled) return
+        desktopPauseOverlayEnabled = enabled
+        publish()
+        PlayerSettingsStorage.saveDesktopPauseOverlayEnabled(enabled)
     }
 
     fun setDesktopPlaybackSpeedFineIncrementsEnabled(enabled: Boolean) {
@@ -1519,6 +1551,14 @@ object PlayerSettingsRepository {
         PlayerSettingsStorage.saveSkipAutoAcceptMode(mode.name)
     }
 
+    fun setSkipAutoAcceptOutros(enabled: Boolean) {
+        ensureLoaded()
+        if (skipAutoAcceptOutros == enabled) return
+        skipAutoAcceptOutros = enabled
+        publish()
+        PlayerSettingsStorage.saveSkipAutoAcceptOutros(enabled)
+    }
+
     fun setSkipMovieCreditsToPostCredits(enabled: Boolean) {
         ensureLoaded()
         if (skipMovieCreditsToPostCredits == enabled) return
@@ -1598,6 +1638,14 @@ object PlayerSettingsRepository {
         streamAutoPlayNextEpisodeEnabled = enabled
         publish()
         PlayerSettingsStorage.saveStreamAutoPlayNextEpisodeEnabled(enabled)
+    }
+
+    fun setNextEpisodeSkipCountdown(enabled: Boolean) {
+        ensureLoaded()
+        if (nextEpisodeSkipCountdown == enabled) return
+        nextEpisodeSkipCountdown = enabled
+        publish()
+        PlayerSettingsStorage.saveNextEpisodeSkipCountdown(enabled)
     }
 
     fun setStreamFailoverEnabled(enabled: Boolean) {
@@ -1864,6 +1912,7 @@ object PlayerSettingsRepository {
             desktopHudButtonOrder = desktopHudButtonOrder,
             desktopAlwaysShowClockEnabled = desktopAlwaysShowClockEnabled,
             desktopPauseOverlaySourceEnabled = desktopPauseOverlaySourceEnabled,
+            desktopPauseOverlayEnabled = desktopPauseOverlayEnabled,
             desktopPlaybackSpeedFineIncrementsEnabled = desktopPlaybackSpeedFineIncrementsEnabled,
             desktopPlayerZoneInput = desktopPlayerZoneInput,
             desktopPlayerZoneActions = desktopPlayerZoneActions,
@@ -1913,6 +1962,7 @@ object PlayerSettingsRepository {
             skipIntroEnabled = skipIntroEnabled,
             skipAutoAcceptMode = skipAutoAcceptMode,
             skipMovieCreditsToPostCredits = skipMovieCreditsToPostCredits,
+            skipAutoAcceptOutros = skipAutoAcceptOutros,
             stripSdhSubtitles = stripSdhSubtitles,
             automaticSubtitleSyncEnabled = automaticSubtitleSyncEnabled,
             animeSkipEnabled = animeSkipEnabled,
@@ -1922,6 +1972,7 @@ object PlayerSettingsRepository {
             skipDbApiKey = skipDbApiKey,
             introSubmitEnabled = introSubmitEnabled,
             streamAutoPlayNextEpisodeEnabled = streamAutoPlayNextEpisodeEnabled,
+            nextEpisodeSkipCountdown = nextEpisodeSkipCountdown,
             streamAutoPlayManualNextEpisode = streamAutoPlayManualNextEpisode,
             streamAutoPlayPreferBingeGroup = streamAutoPlayPreferBingeGroup,
             streamAutoPlayReuseBingeGroup = streamAutoPlayReuseBingeGroup,
@@ -1950,6 +2001,7 @@ object PlayerSettingsRepository {
             desktopHdrMode = desktopHdrMode,
             desktopInverseToneMappingEnabled = desktopInverseToneMappingEnabled,
             desktopInverseToneMappingPeakNits = desktopInverseToneMappingPeakNits,
+            desktopMatchDisplayRefreshRate = desktopMatchDisplayRefreshRate,
             desktopColorProfile = desktopColorProfile,
             desktopColorContrast = desktopColorContrast,
             desktopColorBrightness = desktopColorBrightness,
@@ -2005,6 +2057,14 @@ object PlayerSettingsRepository {
         desktopInverseToneMappingEnabled = enabled
         publish()
         PlayerSettingsStorage.saveDesktopInverseToneMappingEnabled(enabled)
+    }
+
+    fun setDesktopMatchDisplayRefreshRate(enabled: Boolean) {
+        ensureLoaded()
+        if (desktopMatchDisplayRefreshRate == enabled) return
+        desktopMatchDisplayRefreshRate = enabled
+        publish()
+        PlayerSettingsStorage.saveDesktopMatchDisplayRefreshRate(enabled)
     }
 
     fun setDesktopInverseToneMappingPeakNits(nits: Int) {

@@ -76,6 +76,7 @@ internal class PlayerScreenRuntime(
             playbackSourceFailureActive ||
             isProviderDiagnosticVideoPlayback ||
             isProviderDiagnosticProbePending ||
+            activeSourceUrl == placeholderHeldSourceUrl ||
             // A live event has no position worth keeping and no tracker that could take a scrobble
             // for it; see isLiveEventContentType.
             contentType.isLiveEventContentType() ||
@@ -133,6 +134,11 @@ internal class PlayerScreenRuntime(
         sourceUrl.takeIf(::isProviderPlaybackEndpoint),
     )
     var providerDiagnosticRecoveryAttemptedSourceUrl by mutableStateOf<String?>(null)
+    // A placeholder clip failover is replacing: kept paused, and its position never saved, until
+    // the replacement source takes over (the probe answers after the clip has started loading).
+    var placeholderHeldSourceUrl by mutableStateOf<String?>(null)
+    // Addons whose link was a placeholder during this player session (the binge); see the class.
+    val placeholderSources = PlaceholderSourceMemory()
     var activeSourceAudioUrl by mutableStateOf(sourceAudioUrl)
     var activeSourceHeaders by mutableStateOf(sanitizePlaybackHeaders(sourceHeaders))
     var activeSourceResponseHeaders by mutableStateOf(sanitizePlaybackResponseHeaders(sourceResponseHeaders))
@@ -356,6 +362,12 @@ internal class PlayerScreenRuntime(
     var nextEpisodePreloadRequestedFor by mutableStateOf<String?>(null)
     var pendingP2pSwitch by mutableStateOf<PendingPlayerP2pSwitch?>(null)
     var credentialRefreshJob by mutableStateOf<Job?>(null)
+    /** Subtitle files that come with the playing stream (a media server's); see PlayerScreenRuntimeServer. */
+    var externalSubtitles by mutableStateOf(args.stream?.externalSubtitles.orEmpty())
+    var activeAddonPlayerEventTarget: com.nuvio.app.features.addons.AddonPlayerEventTarget? = null
+    var lastAddonPlayerAction: com.nuvio.app.features.addons.AddonPlayerAction? = null
+    /** URL opened from the reuse-last-link cache; it is refreshed after a playback error even without a token. */
+    var linkCacheSourceUrl: String? = args.sourceUrl.takeIf { args.sourceFromLinkCache && it.isNotBlank() }
     var credentialRefreshAttemptedSourceUrl by mutableStateOf<String?>(null)
 
     var showAudioModal by mutableStateOf(false)
@@ -383,6 +395,9 @@ internal class PlayerScreenRuntime(
     var subtitleDelayMs by mutableStateOf(0)
     var subtitleAutoSyncState by mutableStateOf(SubtitleAutoSyncUiState())
     var automaticSubtitleSyncJob: Job? = null
+    /** fork:live-tv-subtitles - the programme on the live channel and what TMDB says it is, for subtitle add-ons. */
+    var iptvSubtitleProgramme by mutableStateOf<com.nuvio.app.features.iptv.IptvEpgEntry?>(null)
+    var iptvSubtitleTarget by mutableStateOf<com.nuvio.app.features.iptv.IptvOnDemandTarget?>(null)
     /** The last automatic sync applied: the addon subtitle's URL and its retimed text. */
     var automaticallySyncedSubtitle by mutableStateOf<Pair<String, String>?>(null)
 
@@ -398,6 +413,9 @@ internal class PlayerScreenRuntime(
     val failoverTriedIdentityKeys: MutableSet<String> = mutableSetOf()
     var failoverInProgress by mutableStateOf(false)
     var failoverJob: Job? = null
+    // Set when a Usenet open failed for the engine or the providers, not the release: failover then
+    // passes over every Usenet row until the next manual pick.
+    var failoverSkipsUsenet: Boolean = false
 
     /** Live TV: no metadata, skip lookups, addon failover or redirect probe; see PlayerScreenRuntimeIptv. */
     val isIptvPlayback: Boolean get() = parentMetaType == com.nuvio.app.features.iptv.IPTV_META_TYPE

@@ -66,7 +66,10 @@ import com.nuvio.app.features.streams.BingeGroupCacheRepository
 import com.nuvio.app.features.streams.StreamLinkCacheRepository
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.hasLikelyExpiringPlaybackCredentials
+import com.nuvio.app.features.debrid.DirectDebridPlayableResult
+import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
+import com.nuvio.app.features.addons.AddonPlayerAction
 import com.nuvio.app.isDesktop
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.buildJsonObject
@@ -210,50 +213,57 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         playerSettingsUiState.streamFailoverEnabled,
     ) {
         val probedUrl = activeSourceUrl
-        if (
-            shouldSkipProviderDiagnosticVideo(playerSettingsUiState.streamFailoverEnabled) &&
-            isExplicitProviderDiagnosticVideoUrl(probedUrl)
-        ) {
-            providerDiagnosticVideoSourceUrl = null
-            tryFailoverToNextSource(
-                message = getString(Res.string.player_error_unable_to_play_stream),
-                playbackFailedToast = getString(Res.string.player_error_playback_failed),
-                tryingNextToast = getString(Res.string.player_failover_trying_next),
-                trigger = StreamFailoverTrigger.ProviderDiagnosticVideo,
-            )
-            return@LaunchedEffect
+        val failoverOn = shouldSkipProviderDiagnosticVideo(playerSettingsUiState.streamFailoverEnabled)
+        // The desktop attach waits on this answer for these links (ProviderProbeGate).
+        if (isProviderPlaybackEndpoint(probedUrl) || (failoverOn && isExplicitProviderDiagnosticVideoUrl(probedUrl))) {
+            ProviderProbeGate.pending(probedUrl)
         }
-        if (!isProviderPlaybackEndpoint(probedUrl)) {
-            if (providerDiagnosticProbePendingSourceUrl == probedUrl) {
-                providerDiagnosticProbePendingSourceUrl = null
+        try {
+            if (failoverOn && isExplicitProviderDiagnosticVideoUrl(probedUrl)) {
+                providerDiagnosticVideoSourceUrl = null
+                failOverFromPlaceholder(probedUrl)
+                return@LaunchedEffect
             }
-            return@LaunchedEffect
-        }
+            if (!isProviderPlaybackEndpoint(probedUrl)) {
+                if (providerDiagnosticProbePendingSourceUrl == probedUrl) {
+                    providerDiagnosticProbePendingSourceUrl = null
+                }
+                return@LaunchedEffect
+            }
 
-        providerDiagnosticProbePendingSourceUrl = probedUrl
-        providerDiagnosticRecoveryAttemptedSourceUrl = probedUrl
-        val diagnostic = resolveProviderDiagnosticVideo(
-            sourceUrl = probedUrl,
-            sourceHeaders = activeSourceHeaders,
-        )
-        if (activeSourceUrl != probedUrl) {
-            diagnostic?.let { releaseProviderDiagnosticVideo(it.sourceUrl) }
+            providerDiagnosticProbePendingSourceUrl = probedUrl
+            providerDiagnosticRecoveryAttemptedSourceUrl = probedUrl
+            val diagnostic = resolveProviderDiagnosticVideo(
+                sourceUrl = probedUrl,
+                sourceHeaders = activeSourceHeaders,
+            )
+            if (activeSourceUrl != probedUrl) {
+                diagnostic?.let { releaseProviderDiagnosticVideo(it.sourceUrl) }
+                return@LaunchedEffect
+            }
+            providerDiagnosticProbePendingSourceUrl = null
+            if (diagnostic != null && failoverOn) {
+                releaseProviderDiagnosticVideo(diagnostic.sourceUrl)
+                failOverFromPlaceholder(probedUrl)
+            } else {
+                ProviderProbeGate.attach(probedUrl)
+                diagnostic?.let { activateProviderDiagnosticVideo(it) }
+            }
+        } finally {
+            ProviderProbeGate.abandon(probedUrl)
+        }
+    }
+
+    // Keeps a placeholder clip paused while failover looks for its replacement. Its startup can
+    // undo a single pause (the probe answers after the clip begins loading), and a clip left
+    // playing showed its error card, with sound, through every failed pick that followed.
+    LaunchedEffect(placeholderHeldSourceUrl, activeSourceUrl, playbackSnapshot.isPlaying) {
+        val held = placeholderHeldSourceUrl ?: return@LaunchedEffect
+        if (activeSourceUrl != held) {
+            placeholderHeldSourceUrl = null
             return@LaunchedEffect
         }
-        providerDiagnosticProbePendingSourceUrl = null
-        if (diagnostic != null) {
-            if (shouldSkipProviderDiagnosticVideo(playerSettingsUiState.streamFailoverEnabled)) {
-                releaseProviderDiagnosticVideo(diagnostic.sourceUrl)
-                tryFailoverToNextSource(
-                    message = getString(Res.string.player_error_unable_to_play_stream),
-                    playbackFailedToast = getString(Res.string.player_error_playback_failed),
-                    tryingNextToast = getString(Res.string.player_failover_trying_next),
-                    trigger = StreamFailoverTrigger.ProviderDiagnosticVideo,
-                )
-            } else {
-                activateProviderDiagnosticVideo(diagnostic)
-            }
-        }
+        if (playbackSnapshot.isPlaying) playerController?.pause()
     }
 
     LaunchedEffect(
@@ -514,6 +524,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     BindYouTubeRelatedEffect() // fork:youtube-mode
     BindStreamFailoverWatchdogEffect()
     BindIptvLiveEffects()
+    BindServerPlaybackEffects()
 
     DisposableEffect(playbackSession.videoId, activeSourceUrl, activeSourceAudioUrl) {
         val effectVideoId = playbackSession.videoId
@@ -1038,6 +1049,7 @@ private fun PlayerScreenRuntime.phoneRemoteSubtitleName(): String? {
  * it clears the failover tried-set so a later, unrelated mid-playback failure gets a fresh budget.
  */
 private const val STREAM_FAILOVER_WATCHDOG_STEP_MS = 500L
+private const val USENET_DECODE_PROBE_MS = 2_000L
 private const val IPTV_STARTUP_TIMEOUT_MS = 45_000L
 private const val STREAM_FAILOVER_SUSTAINED_PLAYBACK_RESET_MS = 30_000L
 private const val INITIAL_TRACK_RESTORE_POLL_INTERVAL_MS = 250L
@@ -1081,6 +1093,12 @@ private fun PlayerScreenRuntime.BindStreamFailoverWatchdogEffect() {
         }
         var elapsed = 0L
         var started = false
+        // A compressed 7z decodes everything before a resume point first (it cannot jump): as
+        // long as the engine reports the decoder moving towards it, the start is not stuck, and
+        // the wait shows how far it is instead of failing over a release that is playing.
+        val usenetSession = com.nuvio.app.features.usenet.UsenetEngine.isSessionUrl(watchedUrl)
+        var sinceDecodeProbe = 0L
+        var lastDecoded = -1L
         while (elapsed < timeoutMs) {
             // A debrid URL can open and publish duration/position while waiting for the actual
             // torrent. Only mpv's first rendered-frame event proves this source really started.
@@ -1100,6 +1118,23 @@ private fun PlayerScreenRuntime.BindStreamFailoverWatchdogEffect() {
             ) return@LaunchedEffect
             delay(STREAM_FAILOVER_WATCHDOG_STEP_MS)
             elapsed += STREAM_FAILOVER_WATCHDOG_STEP_MS
+            if (usenetSession) {
+                sinceDecodeProbe += STREAM_FAILOVER_WATCHDOG_STEP_MS
+                if (sinceDecodeProbe >= USENET_DECODE_PROBE_MS) {
+                    sinceDecodeProbe = 0L
+                    val progress = com.nuvio.app.features.usenet.usenetDecodeProgress(
+                        com.nuvio.app.features.usenet.UsenetEngine.diagnostics(watchedUrl),
+                    )
+                    if (progress != null && progress.decodedBytes > lastDecoded) {
+                        lastDecoded = progress.decodedBytes
+                        elapsed = 0L
+                        playerController?.showTransientMessage(
+                            getString(Res.string.usenet_unpacking_7z),
+                            com.nuvio.app.features.usenet.usenetDecodeProgressLabel(progress),
+                        )
+                    }
+                }
+            }
         }
         if (!started &&
             playbackAttemptId == watchedAttemptId &&
@@ -1421,6 +1456,9 @@ private fun PlayerScreenRuntime.BindPlayerUiVisibilityEffects() {
         } else if (!previousIsPlaying && playbackSnapshot.isPlaying) {
             emitTrackingScrobbleStart()
         }
+        if (!previousIsPlaying && playbackSnapshot.isPlaying) {
+            emitAddonPlayerEvent(AddonPlayerAction.START)
+        }
 
         if (!playbackSnapshot.isLoading) {
             previousIsPlaying = playbackSnapshot.isPlaying
@@ -1710,7 +1748,12 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         val acceptsSponsor = interval.provider == com.nuvio.app.features.youtube.SPONSORBLOCK_SKIP_PROVIDER &&
             interval.type in com.nuvio.app.features.youtube.YOUTUBE_AUTO_SKIP_TYPES &&
             com.nuvio.app.features.youtube.YouTubeFeedRepository.sponsorAutoSkip.value
-        if (!acceptsSponsor && !acceptsCreditsToScene && !playerSettingsUiState.skipAutoAcceptMode.accepts(interval)) {
+        // Outros too when opted in, from the same sources the mode trusts (user report, Nov 16: anime endings).
+        val acceptsOutro = playerSettingsUiState.skipAutoAcceptOutros && interval.isOutroKind() &&
+            playerSettingsUiState.skipAutoAcceptMode.acceptsSource(interval)
+        if (!acceptsSponsor && !acceptsCreditsToScene && !acceptsOutro &&
+            !playerSettingsUiState.skipAutoAcceptMode.accepts(interval)
+        ) {
             return@LaunchedEffect
         }
         // A host-only party member follows the host's skips instead of making their own.
@@ -1885,11 +1928,10 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         playbackSnapshot.durationMs,
         nextEpisodeInfo,
         playerSettingsUiState.preloadNextEpisodeSources,
-        playerSettingsUiState.streamAutoPlayNextEpisodeEnabled,
     ) {
         val next = nextEpisodeInfo ?: return@LaunchedEffect
         val settings = playerSettingsUiState
-        if (!settings.preloadNextEpisodeSources || !settings.streamAutoPlayNextEpisodeEnabled) return@LaunchedEffect
+        if (!settings.preloadNextEpisodeSources) return@LaunchedEffect
         if (!next.hasAired || nextEpisodePreloadRequestedFor == next.videoId) return@LaunchedEffect
         if (sourceAffinity == PlayerSourceAffinity.Local || isProviderDiagnosticVideoPlayback) return@LaunchedEffect
         if (playbackSnapshot.isLoading || playbackSnapshot.isEnded || playbackSnapshot.durationMs <= 0L || errorMessage != null) {
@@ -1902,7 +1944,13 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
             )
         ) return@LaunchedEffect
         val leadMs = nextEpisodePreloadLeadMs(settings.streamAutoPlayTimeoutSeconds)
-        val dueSoon = PlayerNextEpisodeRules.shouldShowNextEpisodeCard(
+        // Once the last tenth of the episode starts (at least two minutes from the end), or earlier
+        // when the next-episode card is due sooner than that.
+        val dueSoon = isNextEpisodePreloadDue(
+            positionMs = playbackSnapshot.positionMs,
+            durationMs = playbackSnapshot.durationMs,
+            cacheMinutes = settings.streamPrefetchCacheMinutes,
+        ) || PlayerNextEpisodeRules.shouldShowNextEpisodeCard(
             positionMs = playbackSnapshot.positionMs + leadMs,
             durationMs = playbackSnapshot.durationMs,
             skipIntervals = skipIntervals,
@@ -1914,7 +1962,10 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         nextEpisodePreloadRequestedFor = next.videoId
         // The same identity launchPlayerNextEpisodeAutoPlay loads, or the cache key would differ.
         val nextVideo = playerMetaVideos.firstOrNull { it.id == next.videoId }
-        BingeAdvanceLog.i { "preloading next episode sources for ${next.videoId} lead=${leadMs}ms" }
+        BingeAdvanceLog.i {
+            "preloading next episode sources for ${next.videoId} " +
+                "remaining=${playbackSnapshot.durationMs - playbackSnapshot.positionMs}ms"
+        }
         val nextSeason = nextVideo?.playbackSeasonNumber() ?: next.season
         val nextEpisode = nextVideo?.playbackEpisodeNumber() ?: next.episode
         // Captured now: the sweep answers on a background thread, after the player may have moved on.
@@ -1940,8 +1991,7 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
                 // Autoplay will pick from these same answers: make its pick now and warm that
                 // stream's link, so the attach after this episode does not wait on it.
                 onSwept = if (!warmPredictedPick) null else { groups ->
-                    val streams = eligibleAutoPlayStreams(groups.flatMap { it.streams }, affinity)
-                    val predicted = nextEpisodeAutoPlayPicker(
+                    val picker = nextEpisodeAutoPlayPicker(
                         settings = pickerSettings,
                         sourceAffinity = affinity,
                         currentStreamBingeGroup = bingeGroup,
@@ -1950,10 +2000,34 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
                         nextEpisodeNumber = nextEpisode,
                         parentMetaId = metaId,
                         contentType = type,
-                    ).predict(streams)
-                    if (predicted != null && PlaybackSourceWarmup.warm(predicted)) {
-                        BingeAdvanceLog.i {
-                            "warming the predicted next-episode link for ${next.videoId} via ${predicted.addonName}"
+                    )
+                    fun predict() = picker.predict(
+                        eligibleAutoPlayStreams(groups.flatMap { it.streams }, affinity, avoid = placeholderSources),
+                    )
+                    scope.launch {
+                        var predicted = predict()
+                        // A link that may be a placeholder is checked now rather than at the end of
+                        // the episode: if it is one, its addon is marked and autoplay's pick (and this
+                        // warm-up) moves to the next stream. At most two checks.
+                        for (check in 0 until 2) {
+                            val pick = predicted ?: break
+                            val url = pick.playableDirectUrl ?: break
+                            if (!isProviderPlaybackEndpoint(url)) break
+                            val headers = sanitizePlaybackHeaders(pick.behaviorHints.proxyHeaders?.request)
+                            val diagnostic = resolveProviderDiagnosticVideo(url, headers) ?: break
+                            releaseProviderDiagnosticVideo(diagnostic.sourceUrl)
+                            placeholderSources.record(pick)
+                            BingeAdvanceLog.i {
+                                "predicted next-episode link for ${next.videoId} via ${pick.addonName} " +
+                                    "is a placeholder clip; its addon goes last for this binge"
+                            }
+                            predicted = predict()
+                        }
+                        val warmed = predicted
+                        if (warmed != null && PlaybackSourceWarmup.warm(warmed)) {
+                            BingeAdvanceLog.i {
+                                "warming the predicted next-episode link for ${next.videoId} via ${warmed.addonName}"
+                            }
                         }
                     }
                 },
@@ -1984,18 +2058,23 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
             errorMessage != null ||
             nextEpisodeInfo == null ||
             playbackSnapshot.durationMs <= 0L
-        // "Apply To Next Episode" never advances on its own, so the card is the only control the
-        // user has left once the episode ends — and clearing it here (the card normally dies with
-        // playback, because something else was always about to advance) took it away at exactly the
-        // moment it was needed. Hold it instead, until they click it or dismiss it.
+        // Hold the card across EOF when manual selection is active OR when the card is already
+        // up / auto-advance is searching so it flows seamlessly from the outro progress bar into
+        // "Finding source..." instead of vanishing at 100% and popping back in a frame later.
         val holdCardAtEnd = !cardBlocked &&
             playbackSnapshot.isEnded &&
             nextEpisodeInfo?.hasAired == true &&
-            shouldOpenManualNextEpisodeSelection(
-                mode = playerSettingsUiState.streamAutoPlayMode,
-                manualNextEpisodeEnabled = playerSettingsUiState.streamAutoPlayManualNextEpisode,
-                sourceAffinity = sourceAffinity,
-            )
+            (
+                showNextEpisodeCard ||
+                    nextEpisodeAutoPlaySearching ||
+                    nextEpisodeAutoPlayCountdown != null ||
+                    nextEpisodeAdvanceInProgress ||
+                    shouldOpenManualNextEpisodeSelection(
+                        mode = playerSettingsUiState.streamAutoPlayMode,
+                        manualNextEpisodeEnabled = playerSettingsUiState.streamAutoPlayManualNextEpisode,
+                        sourceAffinity = sourceAffinity,
+                    )
+                )
         if (cardBlocked || (playbackSnapshot.isEnded && !holdCardAtEnd)) {
             showNextEpisodeCard = false
             nextEpisodeThresholdStableSamples = 0
@@ -2238,6 +2317,27 @@ private const val NEXT_EPISODE_PRELOAD_SAMPLE_MS = 1_000L
 internal fun nextEpisodePreloadLeadMs(autoPlayTimeoutSeconds: Int): Long =
     (autoPlayTimeoutSeconds.toLong().coerceIn(0L, 30L) * 1_000L).coerceIn(10_000L, 30_000L)
 
+/**
+ * Whether the next episode's sources should be searched now: from the last 10% of this one, and
+ * never later than two minutes before its end. Ten seconds before the card was too late once the
+ * outro and credits were auto-skipped. Capped a minute short of the prefetch cache's retention
+ * ([cacheMinutes]), or the answers would age out before autoplay reads them at the end.
+ */
+internal fun isNextEpisodePreloadDue(positionMs: Long, durationMs: Long, cacheMinutes: Int): Boolean {
+    if (durationMs <= 0L || positionMs < 0L) return false
+    val leadMs = nextEpisodePreloadWindowMs(durationMs, cacheMinutes)
+    return durationMs - positionMs <= leadMs
+}
+
+/** How long before the end [isNextEpisodePreloadDue] starts the search. */
+internal fun nextEpisodePreloadWindowMs(durationMs: Long, cacheMinutes: Int): Long {
+    val wanted = maxOf(durationMs / 10L, NEXT_EPISODE_PRELOAD_MIN_WINDOW_MS)
+    val cacheCapMs = cacheMinutes * 60_000L - 60_000L
+    return wanted.coerceAtMost(cacheCapMs.coerceAtLeast(NEXT_EPISODE_PRELOAD_MIN_WINDOW_MS))
+}
+
+private const val NEXT_EPISODE_PRELOAD_MIN_WINDOW_MS = 2 * 60_000L
+
 /** How far before the end a playlist starts searching for its next entry's source. */
 private const val PLAYLIST_PREFETCH_LEAD_MS = 4 * 60_000L
 private const val NEXT_EPISODE_EOF_STABILITY_MS = 1_000L
@@ -2332,17 +2432,29 @@ internal fun PlayerScreenRuntime.removeFailedStreamFromCache() {
     StreamLinkCacheRepository.remove(cacheKey)
 }
 
+/**
+ * Fetches the playing source again from its add-on (re-resolving debrid) and continues from the
+ * same position when its link has likely expired (upstream 3d70db683):
+ * - a link reopened from the reuse-last-link cache, which may have expired since it was saved;
+ * - a link with expiring credentials in its URL, which may already be stale when picked from
+ *   warmed-up results or may expire during playback.
+ * Each failed URL is refreshed at most once.
+ */
 internal fun PlayerScreenRuntime.tryRefreshCredentialedSourceAfterError(message: String?): Boolean {
     // A YouTube tab video has no addon to ask again: its streams are looked up again instead.
     if (isYouTubeVideoPlayback) return tryReresolveYouTubeAfterError(message)
-    val failedUrl = activeSourceUrl
-    if (!failedUrl.hasLikelyExpiringPlaybackCredentials()) return false
+    if (isServerSourcePlaying()) return retryServerSourceAfterError(message)
     if (credentialRefreshJob?.isActive == true) return true
+    val failedUrl = activeSourceUrl
+    if (failedUrl.isBlank()) return false
+    val fromLinkCache = failedUrl == linkCacheSourceUrl
+    if (!fromLinkCache && !failedUrl.hasLikelyExpiringPlaybackCredentials()) return false
     if (credentialRefreshAttemptedSourceUrl == failedUrl) return false
 
     val currentVideoId = activeVideoId ?: return false
     val failedAttemptId = playbackAttemptId
     credentialRefreshAttemptedSourceUrl = failedUrl
+    linkCacheSourceUrl = null
     removeFailedStreamFromCache()
 
     val savedPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
@@ -2350,6 +2462,8 @@ internal fun PlayerScreenRuntime.tryRefreshCredentialedSourceAfterError(message:
     val expectedProviderName = activeProviderName
     val expectedStreamTitle = activeStreamTitle
     val expectedBingeGroup = currentStreamBingeGroup
+    val expectedInfoHash = activeStream?.infoHash
+    val expectedFilename = activeStream?.behaviorHints?.filename ?: activeStreamFilename
     val type = contentType ?: parentMetaType
     val season = activeSeasonNumber
     val episode = activeEpisodeNumber
@@ -2384,6 +2498,8 @@ internal fun PlayerScreenRuntime.tryRefreshCredentialedSourceAfterError(message:
                 expectedProviderName = expectedProviderName,
                 expectedStreamTitle = expectedStreamTitle,
                 expectedBingeGroup = expectedBingeGroup,
+                expectedInfoHash = expectedInfoHash,
+                expectedFilename = expectedFilename,
             )
             if (
                 refreshedStream != null ||
@@ -2396,17 +2512,39 @@ internal fun PlayerScreenRuntime.tryRefreshCredentialedSourceAfterError(message:
             pollCount++
         }
 
-        val stream = refreshedStream
+        val candidate = refreshedStream
         if (
             playbackAttemptId != failedAttemptId ||
             activeVideoId != currentVideoId ||
             activeSourceUrl != failedUrl
         ) return@launch
-        if (stream == null) {
+        if (candidate == null) {
             errorMessage = message
             controlsVisible = !playerControlsLocked
             return@launch
         }
+        // Debrid links are always requested anew; a prepared or in-memory one may be the expired link.
+        val unresolved = if (candidate.debridResolved) candidate.copy(url = null, debridResolved = false) else candidate
+        val stream = when (
+            val resolved = DirectDebridPlaybackResolver.resolveToPlayableStream(
+                stream = unresolved,
+                season = season,
+                episode = episode,
+                forceRefresh = true,
+            )
+        ) {
+            is DirectDebridPlayableResult.Success -> resolved.stream
+            else -> {
+                errorMessage = message
+                controlsVisible = !playerControlsLocked
+                return@launch
+            }
+        }
+        if (
+            playbackAttemptId != failedAttemptId ||
+            activeVideoId != currentVideoId ||
+            activeSourceUrl != failedUrl
+        ) return@launch
 
         val refreshedUrl = stream.playableDirectUrl
         if (refreshedUrl.isNullOrBlank() || refreshedUrl == failedUrl) {
@@ -2415,6 +2553,16 @@ internal fun PlayerScreenRuntime.tryRefreshCredentialedSourceAfterError(message:
             return@launch
         }
 
+        if (playerSettingsUiState.streamReuseLastLinkEnabled) {
+            saveDirectStreamForReuse(
+                stream = stream,
+                url = refreshedUrl,
+                videoId = currentVideoId,
+                season = season,
+                episode = episode,
+                sourceIdentityKey = stream.playerSourceIdentityKey(),
+            )
+        }
         flushWatchProgress()
         stopActiveP2pStream()
         activeSourceAudioUrl = null
@@ -2439,19 +2587,22 @@ internal fun PlayerScreenRuntime.tryRefreshCredentialedSourceAfterError(message:
     return true
 }
 
-private fun findCredentialRefreshCandidate(
+internal fun findCredentialRefreshCandidate(
     streams: List<StreamItem>,
     failedUrl: String,
     expectedProviderAddonId: String?,
     expectedProviderName: String,
     expectedStreamTitle: String,
     expectedBingeGroup: String?,
+    expectedInfoHash: String? = null,
+    expectedFilename: String? = null,
+    canResolveDebrid: (StreamItem) -> Boolean = DirectDebridPlaybackResolver::shouldResolveToPlayableStream,
 ): StreamItem? =
     streams
         .asSequence()
         .mapNotNull { stream ->
-            val refreshedUrl = stream.playableDirectUrl?.takeIf { it.isNotBlank() && it != failedUrl }
-                ?: return@mapNotNull null
+            val hasFreshUrl = stream.playableDirectUrl?.let { it.isNotBlank() && it != failedUrl } == true
+            if (!hasFreshUrl && !stream.debridResolved && !canResolveDebrid(stream)) return@mapNotNull null
             val providerMatches = if (!expectedProviderAddonId.isNullOrBlank()) {
                 stream.addonId == expectedProviderAddonId
             } else {
@@ -2460,11 +2611,15 @@ private fun findCredentialRefreshCandidate(
             if (!providerMatches) return@mapNotNull null
 
             var score = 100
+            if (!expectedInfoHash.isNullOrBlank() && stream.infoHash.equals(expectedInfoHash, ignoreCase = true)) {
+                score += 60
+            }
             if (stream.streamLabel == expectedStreamTitle) score += 40
+            if (!expectedFilename.isNullOrBlank() && stream.behaviorHints.filename == expectedFilename) score += 30
             if (!expectedBingeGroup.isNullOrBlank() && stream.behaviorHints.bingeGroup == expectedBingeGroup) {
                 score += 20
             }
-            if (refreshedUrl.hasLikelyExpiringPlaybackCredentials()) score += 5
+            if (stream.playableDirectUrl?.hasLikelyExpiringPlaybackCredentials() == true) score += 5
             score to stream
         }
         .maxByOrNull { (score, _) -> score }

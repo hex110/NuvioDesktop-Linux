@@ -674,6 +674,21 @@ object TmdbService {
             .sortedByDescending { it.popularity }
     }
 
+    /**
+     * TMDB id for a person known only by name (crew listed by an addon without ids). Prefers an
+     * exact name in [department] ("Directing", "Writing"), so a director is not swapped for a
+     * same-named actor; then the exact name; then the most prominent result.
+     */
+    suspend fun findPersonId(name: String, department: String?): Int? {
+        val results = searchPeople(name)
+        val exact = results.filter { it.name.equals(name.trim(), ignoreCase = true) }
+        return (
+            exact.firstOrNull { department != null && it.knownForDepartment.equals(department, ignoreCase = true) }
+                ?: exact.firstOrNull()
+                ?: results.firstOrNull()
+            )?.id
+    }
+
     /** Production companies matching [query]. Ordered as TMDB returns them — no popularity here. */
     suspend fun searchCompanies(query: String): List<TmdbCompanyResult> {
         val apiKey = currentApiKey() ?: return emptyList()
@@ -867,6 +882,33 @@ object TmdbService {
             ?.also { titleCache[endpoint] = it }
     }
 
+    /** Other names by `type:id`, for the session; see [fetchOtherTitles]. */
+    private val otherTitlesCache = java.util.concurrent.ConcurrentHashMap<String, TmdbOtherTitles>()
+
+    /**
+     * A title's original name and its alternative titles, in TMDB's order: what releases may be
+     * posted under besides the display name (a show's romaji title, a film's English one).
+     */
+    suspend fun fetchOtherTitles(tmdbId: Int, mediaType: String): TmdbOtherTitles? {
+        val apiKey = currentApiKey() ?: return null
+        if (tmdbId <= 0) return null
+        val endpoint = if (normalizeMediaType(mediaType) == "tv") "tv/$tmdbId" else "movie/$tmdbId"
+        otherTitlesCache[endpoint]?.let { return it }
+        val body = fetch<TmdbOtherTitlesResponse>(
+            endpoint = endpoint,
+            apiKey = apiKey,
+            query = mapOf("append_to_response" to "alternative_titles"),
+        ) ?: return null
+        val alternatives = body.alternativeTitles?.let { it.results + it.titles }.orEmpty()
+            .mapNotNull { it.title?.trim()?.takeIf(String::isNotBlank) }
+            .distinct()
+        return TmdbOtherTitles(
+            title = (body.title ?: body.name)?.trim()?.takeIf { it.isNotBlank() },
+            originalTitle = (body.originalTitle ?: body.originalName)?.trim()?.takeIf { it.isNotBlank() },
+            alternativeTitles = alternatives,
+        ).also { otherTitlesCache[endpoint] = it }
+    }
+
     /** Poster URL for a TMDB id, used when a match was made by id (no poster path in hand). */
     suspend fun fetchPosterUrl(tmdbId: Int, mediaType: String, size: String = "w500"): String? =
         fetchArtwork(tmdbId, mediaType, posterSize = size)?.poster
@@ -895,6 +937,7 @@ object TmdbService {
 
     /** TMDB `episode_number`s of one season, keyed `"<tmdbId>:<season>"`, for the session. */
     private val seasonEpisodeNumbersCache = java.util.concurrent.ConcurrentHashMap<String, List<Int>>()
+    private val seasonEpisodeNamesCache = java.util.concurrent.ConcurrentHashMap<String, List<Pair<Int, String>>>()
 
     /**
      * Episode count of every season of a TV show, in season order, specials (season 0) left out.
@@ -923,6 +966,18 @@ object TmdbService {
      * Usually 1..n, but not always: TMDB numbers One Piece absolutely inside its arc seasons
      * (season 6 runs 144-195), and its episode endpoints answer only to that number.
      */
+    /** fork:live-tv-on-demand - each episode's number and name in a season, for matching a guide's episode title. */
+    suspend fun fetchSeasonEpisodeNames(tmdbId: Int, season: Int): List<Pair<Int, String>>? {
+        if (tmdbId <= 0 || season < 0) return null
+        val key = "$tmdbId:$season"
+        seasonEpisodeNamesCache[key]?.let { return it }
+        val apiKey = currentApiKey() ?: return null
+        val body = fetch<TmdbSeasonEpisodesResponse>(endpoint = "tv/$tmdbId/season/$season", apiKey = apiKey) ?: return null
+        val names = body.episodes.mapNotNull { e -> e.name?.takeIf { it.isNotBlank() }?.let { e.episodeNumber to it } }
+        seasonEpisodeNamesCache[key] = names
+        return names
+    }
+
     suspend fun fetchSeasonEpisodeNumbers(tmdbId: Int, season: Int): List<Int>? {
         if (tmdbId <= 0 || season < 0) return null
         val key = "$tmdbId:$season"
@@ -1060,6 +1115,31 @@ data class TmdbCompanyResult(
     @SerialName("origin_country") val originCountry: String? = null,
 )
 
+data class TmdbOtherTitles(
+    val title: String?,
+    val originalTitle: String?,
+    val alternativeTitles: List<String>,
+)
+
+@Serializable
+private data class TmdbOtherTitlesResponse(
+    val title: String? = null,
+    val name: String? = null,
+    @SerialName("original_title") val originalTitle: String? = null,
+    @SerialName("original_name") val originalName: String? = null,
+    @SerialName("alternative_titles") val alternativeTitles: TmdbAlternativeTitles? = null,
+)
+
+/** Shows list them as `results`, films as `titles`. */
+@Serializable
+private data class TmdbAlternativeTitles(
+    val results: List<TmdbAlternativeTitle> = emptyList(),
+    val titles: List<TmdbAlternativeTitle> = emptyList(),
+)
+
+@Serializable
+private data class TmdbAlternativeTitle(val title: String? = null)
+
 @Serializable
 private data class TmdbPosterResponse(
     @SerialName("poster_path") val posterPath: String? = null,
@@ -1167,6 +1247,8 @@ private data class TmdbSeasonEpisodesResponse(
 @Serializable
 private data class TmdbSeasonEpisodeNumber(
     @SerialName("episode_number") val episodeNumber: Int,
+    /** fork:live-tv-on-demand - matched against a TV guide's description. */
+    val name: String? = null,
 )
 
 @Serializable

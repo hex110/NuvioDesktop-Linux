@@ -98,6 +98,9 @@ const playbackErrorMessage = document.getElementById("playbackErrorMessage");
 const playbackErrorAction = document.getElementById("playbackErrorAction");
 const playbackErrorActionLabel = document.getElementById("playbackErrorActionLabel");
 const pauseMetadataOverlay = document.getElementById("pauseMetadataOverlay");
+const pauseStatusPill = document.getElementById("pauseStatusPill");
+const pauseStatusTime = document.getElementById("pauseStatusTime");
+const pauseStatusDuration = document.getElementById("pauseStatusDuration");
 const pauseWatchingLabel = document.getElementById("pauseWatchingLabel");
 const pauseLogo = document.getElementById("pauseLogo");
 const pauseTitle = document.getElementById("pauseTitle");
@@ -106,6 +109,8 @@ const pauseSourceTitle = document.getElementById("pauseSourceTitle");
 const pauseSourceProvider = document.getElementById("pauseSourceProvider");
 const pauseCast = document.getElementById("pauseCast");
 const pauseCastList = document.getElementById("pauseCastList");
+const pauseProgressTrack = document.getElementById("pauseProgressTrack");
+const pauseProgressFill = document.getElementById("pauseProgressFill");
 const pauseEpisodeLine = document.getElementById("pauseEpisodeLine");
 const pauseEpisodeInfo = document.getElementById("pauseEpisodeInfo");
 const pauseEpisodeSeparator = document.getElementById("pauseEpisodeSeparator");
@@ -195,6 +200,7 @@ const nextEpisodeHeader = document.getElementById("nextEpisodeHeader");
 const nextEpisodeTitle = document.getElementById("nextEpisodeTitle");
 const nextEpisodeStatus = document.getElementById("nextEpisodeStatus");
 const nextEpisodeAction = document.getElementById("nextEpisodeAction");
+const nextEpisodeProgressFill = document.getElementById("nextEpisodeProgressFill");
 const sourcesButton = document.getElementById("sourcesButton");
 const episodesButton = document.getElementById("episodesButton");
 const episodeNotch = document.getElementById("episodeNotch");
@@ -411,6 +417,7 @@ let state = {
   pauseOverlayEpisodeTitle: "",
   pauseOverlayDescription: "",
   pauseOverlaySourceEnabled: false,
+  pauseOverlayEnabled: true,
   resizeModeLabel: "Fit",
   playbackSpeedLabel: "1x",
   playbackSpeedFineIncrementsEnabled: false,
@@ -573,6 +580,8 @@ let state = {
   nextEpisodeStatus: "",
   nextEpisodeActionLabel: "Play",
   nextEpisodePlayable: false,
+  nextEpisodeProgress: -1,
+  nextEpisodeSearching: false,
   showSubmitIntro: false,
   showVideoSettings: false,
   showSources: false,
@@ -1293,6 +1302,9 @@ const setProgress = (positionMs, durationMs) => {
   // Read through the same helper the click handler uses, so a countdown keeps counting down as
   // playback advances rather than freezing at whatever it read when the label was tapped.
   durationLabel.textContent = durationLabelText(durationMs, positionMs);
+  if (pauseMetadataOverlay && pauseMetadataOverlay.classList.contains("visible")) {
+    renderPauseProgress(positionMs, durationMs);
+  }
 };
 
 // --- Seek track ----------------------------------------------------------------------------------
@@ -1438,6 +1450,10 @@ let seekThumbnailWarmSent = false;
 const seekThumbnailCache = new Map();
 let seekThumbnailRequestTimer = 0;
 let pendingSeekThumbnailPosition = -1;
+let pendingSeekThumbnailSince = 0;
+// A request with no answer by then is asked again when the pointer is still on its spot (a slow
+// source may have dropped it); the player keeps one running for the same spot, so this is cheap.
+const SEEK_THUMBNAIL_RETRY_MS = 6000;
 
 // Seekr sprites: Kotlin does the keyed lookup and hands over only the signed WebVTT URL, which
 // (like the sheets it lists) needs no key. Cues map source time to a tile on a sprite sheet.
@@ -1623,8 +1639,10 @@ const showSeekThumbnailAt = event => {
   }
   seekThumbnailImage.removeAttribute("src");
   seekThumbnail.hidden = false;
-  if (pendingSeekThumbnailPosition === thumbnailPositionMs) return;
+  if (pendingSeekThumbnailPosition === thumbnailPositionMs &&
+      Date.now() - pendingSeekThumbnailSince < SEEK_THUMBNAIL_RETRY_MS) return;
   pendingSeekThumbnailPosition = thumbnailPositionMs;
+  pendingSeekThumbnailSince = Date.now();
   window.clearTimeout(seekThumbnailRequestTimer);
   // Each request is a fresh HTTP range open on the preview stream, against the same host as the
   // main player. Only ask once the pointer has settled on a spot: sweeping across the bar used to
@@ -1891,16 +1909,53 @@ const renderPauseCast = () => {
   }));
 };
 
+const formatPauseEpisodeInfo = raw => {
+  const trimmed = String(raw || "").trim();
+  const match = /^S0*(\d+)\s*E0*(\d+)$/i.exec(trimmed);
+  return match ? `Season ${match[1]} Episode ${match[2]}` : trimmed;
+};
+
+const renderPauseProgress = (positionMs = state.positionMs, durationMs = state.durationMs) => {
+  const pos = Math.max(0, Number(positionMs) || 0);
+  const dur = Math.max(0, Number(durationMs) || 0);
+  if (pauseStatusPill) {
+    if (dur > 0) {
+      pauseStatusTime.textContent = formatTime(pos);
+      pauseStatusDuration.textContent = `/ ${formatTime(dur)}`;
+      pauseStatusDuration.hidden = false;
+      pauseStatusPill.hidden = false;
+    } else if (pos > 0) {
+      pauseStatusTime.textContent = formatTime(pos);
+      pauseStatusDuration.textContent = "";
+      pauseStatusDuration.hidden = true;
+      pauseStatusPill.hidden = false;
+    } else {
+      pauseStatusPill.hidden = true;
+    }
+  }
+  if (pauseProgressTrack && pauseProgressFill) {
+    if (dur > 0) {
+      const pct = Math.max(0, Math.min(100, (pos / dur) * 100));
+      pauseProgressFill.style.width = `${pct}%`;
+      pauseProgressTrack.hidden = false;
+    } else {
+      pauseProgressTrack.hidden = true;
+    }
+  }
+};
+
 const renderPauseMetadataOverlay = showOpening => {
   syncPauseMetadataTimer(showOpening);
   renderPauseCast();
+  renderPauseProgress();
 
   const logoUrl = usableLogoSource(pauseLogo, state.pauseOverlayLogo);
   const titleText = String(state.title || "").trim();
-  const episodeInfo = String(state.pauseOverlayEpisodeInfo || "").trim();
+  const episodeInfo = formatPauseEpisodeInfo(state.pauseOverlayEpisodeInfo);
   const episodeTitleText = String(state.pauseOverlayEpisodeTitle || "").trim();
   const descriptionText = String(state.pauseOverlayDescription || "").trim();
   const showOverlay = Boolean(
+    state.pauseOverlayEnabled !== false &&
     pauseMetadataReady &&
     !state.controlsVisible &&
     !state.isLocked &&
@@ -1908,12 +1963,14 @@ const renderPauseMetadataOverlay = showOpening => {
     !showOpening,
   );
 
-  pauseWatchingLabel.textContent = state.pauseOverlayWatchingLabel || "You're watching";
+  if (pauseWatchingLabel) {
+    pauseWatchingLabel.textContent = state.pauseOverlayWatchingLabel || "You're watching";
+  }
   pauseLogo.hidden = !logoUrl;
   pauseTitle.textContent = titleText;
   pauseTitle.hidden = Boolean(logoUrl || !titleText);
-  // S02E05 and the episode title share one line; the bullet only earns its place when both sides
-  // of it are present.
+  // Episode title • Season X Episode X share one line; the bullet only earns its place when both
+  // sides of it are present.
   pauseEpisodeInfo.textContent = episodeInfo;
   pauseEpisodeInfo.hidden = !episodeInfo;
   pauseEpisodeTitle.textContent = episodeTitleText;
@@ -3179,7 +3236,8 @@ const contextMenuItems = [
         { label: "Zoom", textKey: "compose_player_resize_zoom", action: "resizeMode:2", selectedField: "resizeModeLabel" },
         { label: "Auto crop", textKey: "compose_player_resize_auto_crop", action: "resizeMode:3", selectedField: "resizeModeLabel" },
       ] },
-      { label: "Video settings", textKey: "player_hud_video_settings", children: [
+      // Was "Video settings"; it only ever held the HDR modes (2026-11-20).
+      { label: "HDR mode", textKey: "player_hud_hdr_mode_2", children: [
         { label: "Auto", textKey: "player_hdr_mode_auto_label", action: "send:selectDesktopHdrMode:0", selectedField: "desktopHdrModeLabel" },
         { label: "Always Tonemap", textKey: "player_hdr_mode_always_tonemap_label", action: "send:selectDesktopHdrMode:1", selectedField: "desktopHdrModeLabel" },
         { label: "Always Passthrough", textKey: "player_hdr_mode_always_passthrough_label", action: "send:selectDesktopHdrMode:2", selectedField: "desktopHdrModeLabel" },
@@ -3194,6 +3252,10 @@ const contextMenuItems = [
         { label: "Adjust custom color…", textKey: "player_hud_adjust_custom_color", action: "colorGradePanel" },
       ] },
       { label: "Anime shader", textKey: "player_hud_anime_shader", dynamicKey: "animeShaders", children: [] },
+      // Moved here from the mouse menu's Quick actions (2026-11-20). The TV sheet keeps them as tiles too.
+      { label: "SVP interpolation", textKey: "player_hud_svp_interpolation", action: "send:keyboardCycleAnimeSvp:0", toggleKey: "svpInChain" },
+      { label: "RTX True HDR", textKey: "player_hud_rtx_true_hdr", action: "send:toggleRtxTrueHdr:0", toggleKey: "rtxTrueHdrEnabled" },
+      { label: "RTX Super Resolution", textKey: "player_hud_rtx_super_resolution", action: "send:toggleRtxVsr:0", toggleKey: "rtxVsrEnabled" },
       // This session only; the saved defaults stay in Settings > Playback. Neither runs with SVP.
       { label: "MPV settings", textKey: "player_hud_advanced_mpv", dynamicKey: "mpvOptions", children: [] },
       { label: "UI scale", textKey: "player_hud_ui_scale", children: uiScalePresetItems },
@@ -3883,22 +3945,24 @@ const QUICK_TILES = [
   ["SVP", () => send("keyboardCycleAnimeSvp", 0), null, "svpInChain"],
   ["RTX HDR", () => send("toggleRtxTrueHdr", 0), null, "rtxTrueHdrEnabled"],
   ["RTX VSR", () => send("toggleRtxVsr", 0), null, "rtxVsrEnabled"],
-  ["Info", () => {
-    if (root.classList.contains("tv-menus")) {
-      openMenuStreamInfo();
-      return;
-    }
-    closeContextMenu();
-    const info = document.getElementById("streamInfoButton");
-    if (info) info.click();
-  }, null, null],
+  ["Info", () => openStreamInfoFromMenu(), null, null],
   ["Stats", () => executeContextAction("toggleMpvDiagnostics"), null, "mpvDiagnosticsEnabled"],
-  // The failover action sends what state already says, as the menu row flipped it before calling it: flip it here.
-  ["Failover", () => {
-    state = { ...state, streamFailoverEnabled: !state.streamFailoverEnabled };
-    executeContextAction("toggleStreamFailover");
-  }, null, "streamFailoverEnabled", true],
+  ["Failover", () => toggleFailoverFromMenu(), null, "streamFailoverEnabled", true],
 ];
+function openStreamInfoFromMenu() {
+  if (root.classList.contains("tv-menus")) {
+    openMenuStreamInfo();
+    return;
+  }
+  closeContextMenu();
+  const info = document.getElementById("streamInfoButton");
+  if (info) info.click();
+}
+// The failover action sends what state already says, as the menu row flipped it before calling it: flip it here.
+function toggleFailoverFromMenu() {
+  state = { ...state, streamFailoverEnabled: !state.streamFailoverEnabled };
+  executeContextAction("toggleStreamFailover");
+}
 const buildQuickTiles = parent => {
   const row = document.createElement("div");
   row.className = "context-menu-quick";
@@ -3940,11 +4004,107 @@ const buildQuickTiles = parent => {
   });
   parent.appendChild(row);
 };
+// The mouse menu's form (2026-11-16, slimmed 2026-11-20): a "Diagnostics" row, just above Copy stream link, whose
+// flyout lists what is not already elsewhere in the menu, ticked when on. Aspect, speed, audio, colour, HDR and the
+// shader each have their own rows; SVP and the RTX switches moved into Video. The centred sheet the keys or a pad open
+// keeps the full tile grid, where one press beats walking several pages. Pause overlay lives only here: the sheet's
+// 3x4 grid has no room for it.
+// [label, hud text key, run, (unused), toggle key | null, hidden for a YouTube video].
+const DIAGNOSTICS_ROWS = [
+  ["Stream info", "player_hud_stream_info", () => openStreamInfoFromMenu(), null, null],
+  ["MPV diagnostics", "player_hud_mpv_diagnostics", () => executeContextAction("toggleMpvDiagnostics"), null, "mpvDiagnosticsEnabled"],
+  ["Failover", null, () => toggleFailoverFromMenu(), null, "streamFailoverEnabled", true],
+  ["Pause overlay", null, () => {
+    const next = state.pauseOverlayEnabled === false;
+    state = { ...state, pauseOverlayEnabled: next };
+    send("togglePauseOverlay", next ? 1 : 0);
+  }, null, "pauseOverlayEnabled"],
+];
+const buildQuickActionsSection = parent => {
+  const group = document.createElement("div");
+  group.className = "context-menu-group context-menu-quick-section";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "context-menu-item";
+  button.setAttribute("role", "menuitem");
+  const label = document.createElement("span");
+  label.className = "context-menu-label";
+  label.textContent = hudText("player_hud_diagnostics", "Diagnostics");
+  label.dataset.i18n = "player_hud_diagnostics";
+  button.appendChild(label);
+  const arrow = document.createElement("span");
+  arrow.className = "context-menu-arrow";
+  arrow.textContent = "›";
+  button.appendChild(arrow);
+  const submenu = document.createElement("div");
+  submenu.className = "context-menu-submenu";
+  submenu.setAttribute("role", "menu");
+  DIAGNOSTICS_ROWS.forEach(([name, textKey, run, , toggleKey, youTubeHidden]) => {
+    const rowGroup = document.createElement("div");
+    rowGroup.className = "context-menu-group";
+    if (youTubeHidden) rowGroup.dataset.youtubeHidden = "true";
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "context-menu-item";
+    row.setAttribute("role", "menuitem");
+    if (toggleKey) row.dataset.quickToggle = toggleKey;
+    const rowLabel = document.createElement("span");
+    rowLabel.className = "context-menu-label";
+    rowLabel.textContent = textKey ? hudText(textKey, name) : name;
+    if (textKey) rowLabel.dataset.i18n = textKey;
+    row.appendChild(rowLabel);
+    if (toggleKey) {
+      const indicator = document.createElement("span");
+      indicator.className = "context-menu-state";
+      row.appendChild(indicator);
+    }
+    row.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      // Like the tiles: the menu stays open, so a feature can be stepped through.
+      if (toggleKey === "closeMenuOnSelect") {
+        run();
+      } else {
+        const keep = closeMenuOnSelect;
+        closeMenuOnSelect = false;
+        run();
+        closeMenuOnSelect = keep;
+      }
+      refreshQuickTiles();
+      setTimeout(refreshQuickTiles, 250);
+      noteChromeActivity(true);
+      row.blur();
+    });
+    rowGroup.appendChild(row);
+    rowGroup.addEventListener("mouseenter", () => openContextMenuGroup(rowGroup));
+    rowGroup.addEventListener("focusin", () => openContextMenuGroup(rowGroup));
+    submenu.appendChild(rowGroup);
+  });
+  group.appendChild(button);
+  group.appendChild(submenu);
+  group.addEventListener("mouseenter", () => {
+    positionSubmenu(group);
+    openContextMenuGroup(group);
+  });
+  group.addEventListener("focusin", () => {
+    positionSubmenu(group);
+    openContextMenuGroup(group);
+  });
+  // Above Copy stream link, the menu's last row.
+  const copyLink = parent.querySelector('[data-i18n="player_hud_copy_stream_link"]');
+  const copyGroup = copyLink ? copyLink.closest(".context-menu-group") : null;
+  if (copyGroup && copyGroup.parentNode === parent) parent.insertBefore(group, copyGroup);
+  else parent.appendChild(group);
+};
 const refreshQuickTiles = () => {
   if (!contextMenu) return;
   contextMenu.querySelectorAll(".context-menu-quick-tile").forEach(tile => {
     const toggleKey = tile.dataset.quickToggle;
     if (toggleKey) tile.classList.toggle("is-on", Boolean(contextMenuValue(toggleKey)));
+  });
+  contextMenu.querySelectorAll(".context-menu-quick-section .context-menu-item[data-quick-toggle]").forEach(row => {
+    const indicator = row.querySelector(".context-menu-state");
+    if (indicator) indicator.textContent = contextMenuValue(row.dataset.quickToggle) ? "✓" : "";
   });
 };
 
@@ -4088,6 +4248,7 @@ window.nuvioOpenPlayerMenu = () => {
 
 if (contextMenu) {
   buildContextMenu(contextMenuItems, contextMenu);
+  buildQuickActionsSection(contextMenu);
   buildQuickTiles(contextMenu);
   refreshContextMenuIndicators();
   refreshQuickTiles();
@@ -6194,6 +6355,26 @@ const renderNativePlaybackPrompts = () => {
   nextEpisodeCard.classList.toggle("visible", showNextEpisode);
   nextEpisodeCard.classList.toggle("playable", Boolean(state.nextEpisodePlayable));
   nextEpisodeCard.classList.toggle("has-thumb", Boolean(nextThumbUrl));
+  const rawNextProgress = Number(state.nextEpisodeProgress);
+  const hasNextProgress = Number.isFinite(rawNextProgress) && rawNextProgress >= 0;
+  const nextSearching = Boolean(state.nextEpisodeSearching);
+  nextEpisodeCard.classList.toggle("has-progress", hasNextProgress);
+  nextEpisodeCard.classList.toggle("searching", nextSearching);
+  if (nextEpisodeProgressFill) {
+    const pct = hasNextProgress ? Math.max(0, Math.min(1, rawNextProgress)) * 100 : 0;
+    const prevPct = Number(nextEpisodeProgressFill.dataset.pct ?? -1);
+    const shouldSnap = !showNextEpisode || !hasNextProgress || prevPct < 0 || pct < prevPct;
+    if (shouldSnap) {
+      nextEpisodeProgressFill.style.transition = "none";
+      nextEpisodeProgressFill.style.width = `${pct.toFixed(2)}%`;
+      // Force layout so the next forward update animates smoothly from this snapped position.
+      void nextEpisodeProgressFill.offsetWidth;
+      nextEpisodeProgressFill.style.transition = "";
+    } else {
+      nextEpisodeProgressFill.style.width = `${pct.toFixed(2)}%`;
+    }
+    nextEpisodeProgressFill.dataset.pct = String(pct);
+  }
 };
 
 const isOpeningOverlayActive = () =>
@@ -7548,6 +7729,179 @@ const renderPlaybackInfoPanel = () => {
   playbackInfoPanel.setAttribute("aria-hidden", "false");
   window.clearTimeout(playbackInfoHideTimer);
   playbackInfoHideTimer = window.setTimeout(hidePlaybackInfoPanel, PLAYBACK_INFO_HOLD_MS);
+};
+
+// fork:live-scores - a followed match's goal, card or whistle (LiveScoreEngine). The app draws the same card in
+// Compose, but the video surface covers that layer, so over the player it is drawn here. Three looks: a corner card,
+// a ticker across the top, and a big flash (favourites only; the rest get the corner card). Every box has a fixed
+// size so nothing moves with the text. Never on a hero trailer. null hides it.
+let scoreCardEl = null;
+let scoreCardTimer = null;
+window.nuvioShowScoreCard = card => {
+  if (isHeroTrailerSurface) return;
+  window.clearTimeout(scoreCardTimer);
+  if (scoreCardEl) {
+    scoreCardEl.remove();
+    scoreCardEl = null;
+  }
+  if (!card || typeof card !== "object") return;
+  const look = card.look === "BigFlash" && card.favourite ? "flash" : (card.look === "Ticker" ? "ticker" : "corner");
+  const accent = card.group === "Cards" ? "#e5484d" : (card.group === "PenaltiesVar" ? "#f5a524" : "#3dd68c");
+  const el = document.createElement("div");
+  const base = [
+    "position:fixed", "z-index:2147483001", "pointer-events:none", "color:#fff", "box-sizing:border-box",
+    "background:rgba(14,14,20,0.78)", "border:1px solid rgba(255,255,255,0.14)",
+    "backdrop-filter:blur(18px)", "-webkit-backdrop-filter:blur(18px)",
+    "font-family:var(--nuvio-ui-font,system-ui,sans-serif)", "overflow:hidden",
+    "transition:opacity 260ms ease, transform 260ms ease", "opacity:0",
+  ];
+  const place = {
+    corner: ["right:32px", "bottom:32px", "width:420px", "height:112px", "border-radius:16px", "transform:translateY(16px)"],
+    ticker: ["left:0", "right:0", "top:0", "height:56px", "border-radius:0", "border-width:0 0 1px 0", "transform:translateY(-56px)"],
+    flash: ["left:50%", "top:50%", "width:640px", "height:260px", "margin:-130px 0 0 -320px", "border-radius:24px", "transform:scale(0.92)"],
+  }[look];
+  el.style.cssText = base.concat(place).join(";");
+  const text = (tag, value, css) => {
+    const node = document.createElement(tag);
+    node.textContent = value == null ? "" : String(value);
+    node.style.cssText = css + ";white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
+    return node;
+  };
+  const scored = side => card.side === side ? `color:${accent}` : "color:#fff";
+  const hasScore = card.homeScore != null && card.awayScore != null;
+  const scoreText = hasScore ? `${card.homeScore} – ${card.awayScore}` : "v";
+  const meta = [card.clock, card.competition].filter(Boolean).join(" · ");
+  if (look === "ticker") {
+    el.style.display = "flex";
+    el.style.alignItems = "center";
+    el.style.gap = "16px";
+    el.style.padding = "0 24px";
+    el.appendChild(text("span", card.kind, `flex:none;width:150px;font-weight:800;font-size:15px;letter-spacing:.08em;color:${accent}`));
+    el.appendChild(text("span", card.away ? `${card.home}  ${scoreText}  ${card.away}` : card.home, "flex:1;font-weight:700;font-size:18px"));
+    el.appendChild(text("span", card.detail, "flex:none;width:260px;font-size:14px;color:#c8c8d0;text-align:right"));
+    el.appendChild(text("span", meta, "flex:none;width:200px;font-size:13px;color:#9a9aa6;text-align:right"));
+  } else {
+    const big = look === "flash";
+    el.style.padding = big ? "28px 36px" : "14px 18px";
+    el.style.borderLeft = `${big ? 6 : 4}px solid ${accent}`;
+    const top = document.createElement("div");
+    top.style.cssText = "display:flex;justify-content:space-between;gap:12px";
+    top.appendChild(text("span", card.kind, `font-weight:800;letter-spacing:.08em;color:${accent};font-size:${big ? 40 : 14}px`));
+    top.appendChild(text("span", meta, `color:#9a9aa6;font-size:${big ? 16 : 12}px;align-self:center;max-width:60%`));
+    el.appendChild(top);
+    const row = document.createElement("div");
+    row.style.cssText = `display:flex;align-items:center;gap:${big ? 18 : 10}px;margin-top:${big ? 26 : 8}px`;
+    const size = big ? 30 : 18;
+    if (card.away) {
+      row.appendChild(text("span", card.home, `flex:1;text-align:right;font-weight:700;font-size:${size}px;${scored("home")}`));
+      row.appendChild(text("span", scoreText, `flex:none;width:${big ? 130 : 70}px;text-align:center;font-weight:800;font-size:${size + (big ? 10 : 2)}px`));
+      row.appendChild(text("span", card.away, `flex:1;font-weight:700;font-size:${size}px;${scored("away")}`));
+    } else {
+      row.appendChild(text("span", card.home, `flex:1;font-weight:700;font-size:${size}px`));
+    }
+    el.appendChild(row);
+    el.appendChild(text("div", card.detail, `margin-top:${big ? 18 : 6}px;color:#c8c8d0;font-size:${big ? 18 : 13}px;text-align:${card.away ? "center" : "left"}`));
+  }
+  document.body.appendChild(el);
+  scoreCardEl = el;
+  window.requestAnimationFrame(() => {
+    el.style.opacity = "1";
+    el.style.transform = look === "flash" ? "scale(1)" : "translateY(0)";
+  });
+  const hold = Number.isFinite(card.durationMs) && card.durationMs > 0 ? card.durationMs : 8000;
+  scoreCardTimer = window.setTimeout(() => {
+    if (scoreCardEl !== el) return;
+    el.style.opacity = "0";
+    window.setTimeout(() => {
+      if (scoreCardEl === el) {
+        el.remove();
+        scoreCardEl = null;
+      }
+    }, 300);
+  }, hold);
+};
+
+// fork:live-tv-brakes - a small glass choice card (zap budget, end card). Arrow keys and Enter pick,
+// Escape dismisses; the answer goes back as "iptvChoice" with the option's index, -1 for dismissed.
+let choiceCardEl = null;
+let choiceCardKeys = null;
+let choiceCardTimer = null;
+const closeChoiceCard = answer => {
+  if (!choiceCardEl) return;
+  if (choiceCardTimer) { window.clearTimeout(choiceCardTimer); choiceCardTimer = null; }
+  const el = choiceCardEl;
+  choiceCardEl = null;
+  if (choiceCardKeys) document.removeEventListener("keydown", choiceCardKeys, true);
+  choiceCardKeys = null;
+  el.style.opacity = "0";
+  window.setTimeout(() => el.remove(), 260);
+  send("iptvChoice", answer);
+};
+// fork:live-tv-reminder-card - [timeoutMs] (optional) closes the card by itself, answering -1.
+window.nuvioShowChoice = (title, line, options, focused, timeoutMs) => {
+  if (isHeroTrailerSurface) return;
+  if (choiceCardTimer) { window.clearTimeout(choiceCardTimer); choiceCardTimer = null; }
+  if (choiceCardEl) {
+    choiceCardEl.remove();
+    if (choiceCardKeys) document.removeEventListener("keydown", choiceCardKeys, true);
+    choiceCardEl = null;
+    choiceCardKeys = null;
+  }
+  const labels = Array.isArray(options) ? options.map(String) : [];
+  if (!labels.length) return;
+  let at = Math.min(Math.max(Number(focused) || 0, 0), labels.length - 1);
+  const el = document.createElement("div");
+  el.style.cssText = [
+    // fork:live-tv-brakes - three answers get a wider card, so every button keeps one line.
+    "position:fixed", "left:50%", "top:50%",
+    labels.length > 2 ? "width:720px" : "width:560px", labels.length > 2 ? "margin:-120px 0 0 -360px" : "margin:-120px 0 0 -280px",
+    "padding:28px 32px",
+    "z-index:2147483002", "box-sizing:border-box", "color:#fff", "text-align:center",
+    "background:rgba(14,14,20,0.82)", "border:1px solid rgba(255,255,255,0.16)", "border-radius:24px",
+    "backdrop-filter:blur(22px)", "-webkit-backdrop-filter:blur(22px)",
+    "font-family:var(--nuvio-ui-font,system-ui,sans-serif)", "opacity:0", "transition:opacity 260ms ease",
+  ].join(";");
+  const head = document.createElement("div");
+  head.textContent = String(title || "");
+  head.style.cssText = "font-weight:800;font-size:24px";
+  const sub = document.createElement("div");
+  sub.textContent = String(line || "");
+  sub.style.cssText = "margin-top:8px;color:#c8c8d0;font-size:16px";
+  const row = document.createElement("div");
+  row.style.cssText = "margin-top:24px;display:flex;gap:14px;justify-content:center";
+  const buttons = labels.map((label, index) => {
+    const b = document.createElement("div");
+    b.textContent = label;
+    b.style.cssText = "flex:1;padding:14px 10px;border-radius:14px;font-weight:700;font-size:17px;cursor:pointer;border:1px solid rgba(255,255,255,0.2)";
+    b.addEventListener("click", () => closeChoiceCard(index));
+    row.appendChild(b);
+    return b;
+  });
+  const paint = () => buttons.forEach((b, index) => {
+    b.style.background = index === at ? "rgba(255,255,255,0.92)" : "rgba(255,255,255,0.08)";
+    b.style.color = index === at ? "#101014" : "#fff";
+  });
+  paint();
+  el.appendChild(head);
+  el.appendChild(sub);
+  el.appendChild(row);
+  document.body.appendChild(el);
+  choiceCardEl = el;
+  choiceCardKeys = event => {
+    const key = event.key;
+    if (key === "ArrowLeft" || key === "ArrowUp") at = (at + labels.length - 1) % labels.length;
+    else if (key === "ArrowRight" || key === "ArrowDown") at = (at + 1) % labels.length;
+    else if (key === "Enter" || key === " ") { event.preventDefault(); event.stopImmediatePropagation(); closeChoiceCard(at); return; }
+    else if (key === "Escape" || key === "Backspace") { event.preventDefault(); event.stopImmediatePropagation(); closeChoiceCard(-1); return; }
+    else return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    paint();
+  };
+  document.addEventListener("keydown", choiceCardKeys, true);
+  window.requestAnimationFrame(() => { el.style.opacity = "1"; });
+  const wait = Number(timeoutMs) || 0;
+  if (wait > 0) choiceCardTimer = window.setTimeout(() => { choiceCardTimer = null; closeChoiceCard(-1); }, wait);
 };
 
 window.nuvioSetPlaybackInfo = payload => {

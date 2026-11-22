@@ -10,6 +10,11 @@ actual fun gamepadSupported(): Boolean = DesktopHostOs.current == DesktopHostOs.
 
 actual fun ensureGamepadSettingsLoaded() = GamepadSettingsRepository.ensureLoaded()
 
+actual fun controllerLightBarState(): StateFlow<ControllerLightBar> = GamepadSettingsRepository.lightBarState
+actual fun setControllerLightBar(mode: ControllerLightBar) = GamepadSettingsRepository.setLightBar(mode)
+actual fun controllerPlayerLightState(): StateFlow<Boolean> = GamepadSettingsRepository.playerLightState
+actual fun setControllerPlayerLight(enabled: Boolean) = GamepadSettingsRepository.setPlayerLight(enabled)
+
 actual fun gamepadSettingsProfileChanged() = GamepadSettingsRepository.onProfileChanged()
 
 actual fun gamepadEnabledState(): StateFlow<Boolean> = GamepadSettingsRepository.enabledState
@@ -65,6 +70,16 @@ actual fun resetGamepadButtons() = GamepadSettingsRepository.resetAllButtons()
 actual fun panelRingPadButtonState(): StateFlow<GamepadButton?> = GamepadSettingsRepository.ringButtonState
 actual fun setPanelRingPadButton(button: GamepadButton?) = GamepadSettingsRepository.setRingButton(button)
 actual fun panelRingPadButtonChoices(): List<GamepadButton> = GamepadSettingsRepository.RING_BUTTON_CHOICES
+
+actual fun controllerCursorButtonState(): StateFlow<GamepadButton?> = GamepadSettingsRepository.cursorButtonState
+actual fun setControllerCursorButton(button: GamepadButton?) = GamepadSettingsRepository.setCursorButton(button)
+actual fun controllerCursorButtonChoices(): List<GamepadButton> = GamepadSettingsRepository.CURSOR_BUTTON_CHOICES
+actual fun controllerCursorSpeedState(): StateFlow<ControllerCursorSpeed> = GamepadSettingsRepository.cursorSpeedState
+actual fun setControllerCursorSpeed(speed: ControllerCursorSpeed) = GamepadSettingsRepository.setCursorSpeed(speed)
+actual fun controllerCursorByDefaultState(): StateFlow<Boolean> = GamepadSettingsRepository.cursorByDefaultState
+actual fun setControllerCursorByDefault(enabled: Boolean) = GamepadSettingsRepository.setCursorByDefault(enabled)
+actual fun controllerCursorHintState(): StateFlow<Boolean> = GamepadSettingsRepository.cursorHintState
+actual fun setControllerCursorHint(visible: Boolean) = GamepadSettingsRepository.setCursorHint(visible)
 
 actual fun panelRingSizeState(): StateFlow<PanelRingSize> = GamepadSettingsRepository.ringSizeState
 actual fun setPanelRingSize(size: PanelRingSize) = GamepadSettingsRepository.setRingSize(size)

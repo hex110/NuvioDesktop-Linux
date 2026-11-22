@@ -939,45 +939,148 @@ val buildWindowsWhisper = tasks.register("buildWindowsWhisper") {
             output.delete()
             return@doLast
         }
-        checkNotNull(cmake)
-        val buildDir = whisperBuildDir.get().asFile.apply { mkdirs() }
-        val msysBin = nuvioEngineMsys2Root.resolve("bin")
-        fun run(vararg command: String) {
-            val process = ProcessBuilder(*command)
-                .directory(buildDir)
-                .redirectErrorStream(true)
-                .apply { environment()["PATH"] = "${msysBin.absolutePath};${System.getenv("PATH").orEmpty()}" }
-                .start()
-            val log = process.inputStream.bufferedReader().readText()
-            val code = process.waitFor()
-            if (code != 0) {
-                throw GradleException("whisper.cpp build step failed (exit $code): ${command.joinToString(" ")}\n${log.takeLast(6000)}")
+        // fork:live-tv-subtitles - best-effort like the engine: with -Pnuvio.engine.optional=true a failed whisper.cpp
+        // build only warns (voice control and the live subtitle word match are then unavailable) instead of failing the app.
+        try {
+            checkNotNull(cmake)
+            val buildDir = whisperBuildDir.get().asFile.apply { mkdirs() }
+            val msysBin = nuvioEngineMsys2Root.resolve("bin")
+            fun run(vararg command: String) {
+                val process = ProcessBuilder(*command)
+                    .directory(buildDir)
+                    .redirectErrorStream(true)
+                    .apply { environment()["PATH"] = "${msysBin.absolutePath};${System.getenv("PATH").orEmpty()}" }
+                    .start()
+                val log = process.inputStream.bufferedReader().readText()
+                val code = process.waitFor()
+                if (code != 0) {
+                    throw GradleException("whisper.cpp build step failed (exit $code): ${command.joinToString(" ")}\n${log.takeLast(6000)}")
+                }
             }
+            val commonFlags = "-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -ffunction-sections -fdata-sections"
+            run(
+                cmake.absolutePath,
+                "-S", whisperCMakeProject.asFile.absolutePath,
+                "-B", buildDir.absolutePath,
+                "-G", "Ninja",
+                "-DCMAKE_C_COMPILER=${msysBin.resolve("gcc.exe").absolutePath.replace('\\', '/')}",
+                "-DCMAKE_CXX_COMPILER=${msysBin.resolve("g++.exe").absolutePath.replace('\\', '/')}",
+                "-DCMAKE_MAKE_PROGRAM=${msysBin.resolve("ninja.exe").absolutePath.replace('\\', '/')}",
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DCMAKE_C_FLAGS=$commonFlags",
+                "-DCMAKE_CXX_FLAGS=$commonFlags",
+                // Fully static, as the engine: the JVM must not need MSYS2 on PATH to load it.
+                "-DCMAKE_SHARED_LINKER_FLAGS=-static -s -Wl,--dynamicbase,--nxcompat,--high-entropy-va,--gc-sections,--exclude-all-symbols",
+                "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+                "-DNUVIO_WHISPER_ROOT=${whisperSourceDir.absolutePath.replace('\\', '/')}",
+                "-DNUVIO_JNI_INCLUDE_DIR=${nuvioEngineJniIncludeDir.absolutePath.replace('\\', '/')}",
+            )
+            run(cmake.absolutePath, "--build", buildDir.absolutePath, "--parallel", "--target", "nuvio_whisper")
+            val built = buildDir.resolve("nuvio_whisper.dll")
+            check(built.isFile) { "whisper.cpp build finished but ${built.absolutePath} is missing" }
+            output.parentFile.mkdirs()
+            built.copyTo(output, overwrite = true)
+            logger.lifecycle("Whisper DLL: ${output.absolutePath} (${output.length() / 1024} KB)")
+        } catch (failure: Exception) {
+            if (!nuvioEngineOptional) throw failure
+            logger.warn("whisper.cpp build failed; voice control will be unavailable: ${failure.message?.take(4000)}")
+            output.delete()
         }
-        val commonFlags = "-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -ffunction-sections -fdata-sections"
-        run(
-            cmake.absolutePath,
-            "-S", whisperCMakeProject.asFile.absolutePath,
-            "-B", buildDir.absolutePath,
-            "-G", "Ninja",
-            "-DCMAKE_C_COMPILER=${msysBin.resolve("gcc.exe").absolutePath.replace('\\', '/')}",
-            "-DCMAKE_CXX_COMPILER=${msysBin.resolve("g++.exe").absolutePath.replace('\\', '/')}",
-            "-DCMAKE_MAKE_PROGRAM=${msysBin.resolve("ninja.exe").absolutePath.replace('\\', '/')}",
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DCMAKE_C_FLAGS=$commonFlags",
-            "-DCMAKE_CXX_FLAGS=$commonFlags",
-            // Fully static, as the engine: the JVM must not need MSYS2 on PATH to load it.
-            "-DCMAKE_SHARED_LINKER_FLAGS=-static -s -Wl,--dynamicbase,--nxcompat,--high-entropy-va,--gc-sections,--exclude-all-symbols",
-            "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-            "-DNUVIO_WHISPER_ROOT=${whisperSourceDir.absolutePath.replace('\\', '/')}",
-            "-DNUVIO_JNI_INCLUDE_DIR=${nuvioEngineJniIncludeDir.absolutePath.replace('\\', '/')}",
-        )
-        run(cmake.absolutePath, "--build", buildDir.absolutePath, "--parallel", "--target", "nuvio_whisper")
-        val built = buildDir.resolve("nuvio_whisper.dll")
-        check(built.isFile) { "whisper.cpp build finished but ${built.absolutePath} is missing" }
-        output.parentFile.mkdirs()
-        built.copyTo(output, overwrite = true)
-        logger.lifecycle("Whisper DLL: ${output.absolutePath} (${output.length() / 1024} KB)")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// fork:usenet - nuvio-usenet.exe: NuvioMedia/nuvio-usenet-engine (Go + cgo RapidYenc), the built-in
+// Usenet engine Nuvio runs as a child process (features/usenet/UsenetEngine.kt). Same kind of sibling
+// checkout as whisper.cpp: nuvio-usenet-engine at the commit below beside NuvioDesktop, or
+// -Pnuvio.usenet.sourceDir. Built with MSYS2's Go (pacman -S mingw-w64-ucrt-x86_64-go) and gcc; the
+// result links only Windows' own UCRT DLLs. Best-effort: without it Settings > Usenet says the engine
+// is missing and Usenet releases cannot play; nothing else is affected.
+// ---------------------------------------------------------------------------------------------
+val usenetSourceDir = providers.gradleProperty("nuvio.usenet.sourceDir").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?.let(::File)
+    ?: rootProject.projectDir.resolve("../nuvio-usenet-engine")
+val usenetExpectedCommit = "e4b0717ae5bfe44e76ca8c7662022bff326f3806"
+val usenetGoRoot = nuvioEngineMsys2Root.resolve("lib/go")
+val usenetOutput = layout.buildDirectory.file("native/windows/nuvio-usenet.exe")
+
+fun missingUsenetInputs(): List<String> = listOfNotNull(
+    "nuvio-usenet-engine checkout ${usenetSourceDir.absolutePath} (git clone https://github.com/NuvioMedia/nuvio-usenet-engine beside NuvioDesktop and check out $usenetExpectedCommit, or pass -Pnuvio.usenet.sourceDir)"
+        .takeUnless { usenetSourceDir.resolve("cmd/nuvio-usenet").isDirectory },
+    "Go under ${usenetGoRoot.absolutePath} (MSYS2: pacman -S mingw-w64-ucrt-x86_64-go)"
+        .takeUnless { usenetGoRoot.resolve("bin/go.exe").isFile },
+    "MSYS2 UCRT64 gcc under ${nuvioEngineMsys2Root.absolutePath}"
+        .takeUnless { nuvioEngineMsys2Root.resolve("bin/gcc.exe").isFile },
+)
+
+val buildWindowsUsenetEngine = tasks.register("buildWindowsUsenetEngine") {
+    notCompatibleWithConfigurationCache("Builds the host-local Usenet engine with MSYS2's Go toolchain.")
+    enabled = isWindowsHost
+    if (usenetSourceDir.resolve("internal").isDirectory) {
+        inputs.dir(usenetSourceDir.resolve("internal"))
+        inputs.dir(usenetSourceDir.resolve("cmd"))
+        inputs.dir(usenetSourceDir.resolve("third_party"))
+        inputs.file(usenetSourceDir.resolve("go.mod"))
+    }
+    outputs.file(usenetOutput)
+    doLast {
+        val output = usenetOutput.get().asFile
+        val missing = missingUsenetInputs()
+        if (missing.isNotEmpty()) {
+            logger.warn("Skipping the Usenet engine build; built-in Usenet will be unavailable. Missing: " + missing.joinToString("; "))
+            output.delete()
+            return@doLast
+        }
+        try {
+            val head = runCatching {
+                ProcessBuilder("git", "-C", usenetSourceDir.absolutePath, "rev-parse", "HEAD")
+                    .redirectErrorStream(true).start().let { it.inputStream.bufferedReader().readText().trim() }
+            }.getOrDefault("")
+            if (head.isNotEmpty() && head != usenetExpectedCommit) {
+                logger.warn("nuvio-usenet-engine is at $head, not the tested $usenetExpectedCommit")
+            }
+            val work = layout.buildDirectory.dir("native/usenet").get().asFile.apply { mkdirs() }
+            output.parentFile.mkdirs()
+            val msysBin = nuvioEngineMsys2Root.resolve("bin")
+            fun go(vararg args: String): Pair<Int, String> {
+                val process = ProcessBuilder(usenetGoRoot.resolve("bin/go.exe").absolutePath, *args)
+                    .directory(usenetSourceDir)
+                    .redirectErrorStream(true)
+                    .apply {
+                        val env = environment()
+                        // A shell's own Go or C settings (CGO_CFLAGS, GOFLAGS, CPATH ...) must not reach this build.
+                        listOf("CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_LDFLAGS", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH",
+                            "GOENV", "GOPATH", "GOOS", "GOARCH", "CXX", "AR", "PKG_CONFIG").forEach(env::remove)
+                        env["GOROOT"] = usenetGoRoot.absolutePath
+                        env["PATH"] = "${msysBin.absolutePath};${usenetGoRoot.resolve("bin").absolutePath};${System.getenv("SystemRoot") ?: "C:\\Windows"}\\System32"
+                        env["CGO_ENABLED"] = "1"
+                        env["CC"] = msysBin.resolve("gcc.exe").absolutePath
+                        env["GOTOOLCHAIN"] = "local"
+                        env["GOFLAGS"] = "-mod=mod"
+                        env["GOCACHE"] = work.resolve("gocache").absolutePath
+                        env["GOMODCACHE"] = work.resolve("gomod").absolutePath
+                        env["GOTMPDIR"] = work.resolve("tmp").apply { mkdirs() }.absolutePath
+                    }
+                    .start()
+                val log = process.inputStream.bufferedReader().readText()
+                return process.waitFor() to log
+            }
+            val (code, log) = go("build", "-trimpath", "-ldflags=-s -w", "-o", output.absolutePath, "./cmd/nuvio-usenet")
+            if (code != 0) {
+                // The first failure can be a bare "cgo.exe: exit status 2"; -x shows the command that failed.
+                val (_, verbose) = go("build", "-x", "-trimpath", "-ldflags=-s -w", "-o", output.absolutePath, "./cmd/nuvio-usenet")
+                val (_, env) = go("env", "GOROOT", "GOVERSION", "CC", "CGO_ENABLED", "GOTMPDIR", "GOCACHE")
+                throw GradleException(
+                    "Usenet engine build failed (exit $code):\n${log.takeLast(3000)}\n--- go env ---\n$env\n--- go build -x (tail) ---\n${verbose.takeLast(6000)}",
+                )
+            }
+            check(output.isFile) { "Usenet engine build finished but ${output.absolutePath} is missing" }
+            logger.lifecycle("Usenet engine: ${output.absolutePath} (${output.length() / 1024} KB)")
+        } catch (failure: Exception) {
+            logger.warn("Usenet engine build failed; built-in Usenet will be unavailable: ${failure.message?.take(4000)}")
+            output.delete()
+        }
     }
 }
 
@@ -1123,6 +1226,18 @@ val windowsUnusedLibmpvRuntimeDllsAll = listOf(
     "libsyn123-0.dll", "libsystre-0.dll", "libtheora-1.dll", "libtiffxx-6.dll", "libtre-5.dll",
     "libturbojpeg.dll", "libudf-0.dll", "libvamp-hostsdk.dll", "libvamp-sdk.dll",
     "libvorbisfile-3.dll", "libwebpdecoder-3.dll", "libwebpdemux-2.dll", "tcl86.dll", "tk86.dll",
+    // Dropped by Nuvio's slim decoder-focused FFmpeg 9.0.2 build (scripts/ffmpeg-no-whisper.patch):
+    // software video encoders, SVG/JXL image chains, unused avdevice outputs, and gettext CLI libs.
+    // Verified unreachable from player_bridge/libmpv/vapoursynth/svpflow/ffmpeg/ffprobe PE imports.
+    "libx265-217.dll", "librsvg-2-2.dll", "libaom.dll", "libSvtAv1Enc-4.dll",
+    "libjxl.dll", "libjxl_cms.dll", "libjxl_threads.dll", "libhwy.dll",
+    "libvpx-1.dll", "librav1e.dll", "libopenal-1.dll", "SDL2.dll",
+    "libx264-165.dll", "xvidcore.dll", "libmp3lame-0.dll", "libmpg123-0.dll",
+    "libcaca++-0.dll",
+    "libcairo-2.dll", "libcairo-gobject-2.dll", "libpixman-1-0.dll",
+    "libpango-1.0-0.dll", "libpangoft2-1.0-0.dll", "libpangowin32-1.0-0.dll", "libpangocairo-1.0-0.dll",
+    "libthai-0.dll", "libdatrie-1.0-0.dll",
+    "libgettextlib-1-0.dll", "libtextstyle-0.dll", "libgettextpo-0.dll", "libgettextsrc-1-0.dll",
 )
 
 // CI escape hatch #2: the exclusion list above was traced against Nuvio's own FFmpeg/mpv build.
@@ -1219,20 +1334,26 @@ val leanDesktopJar = providers.gradleProperty("nuvio.desktop.leanJar")
     .map(String::toBoolean)
     .getOrElse(true)
 
+// TorrServer.exe is ~55 MB and only used if a user manually switches P2P away from the built-in
+// nuvio_engine.dll; omitted by default and downloaded on demand by TorrServerP2pBackend.
+val bundleTorrServer = providers.gradleProperty("nuvio.windows.bundleTorrServer")
+    .map(String::toBoolean)
+    .getOrElse(false)
+
 // Large desktop resources that rarely change. The app jar changes every release, so everything in
 // it is re-downloaded on every update; these ~30MB (compressed) instead ship as loose files under
 // <install>\resources\ with the same relative path, staged by the app-image step below, and only
 // download again when they actually change. Readers go through PackagedResources, which falls back
 // to the classpath — so with -Pnuvio.desktop.leanJar=false they simply stay in the jar.
-val externalDesktopResources = listOf(
-    "torrserver/**",
-    "backdrop-framing/**",
+val externalDesktopResources = buildList {
+    if (bundleTorrServer) add("torrserver/**")
+    add("backdrop-framing/**")
     // fork:visualiser - the Beat This! beat grid models (about 11 MB).
-    "beat-tracking/**",
-    "anime-list-mini.json",
-    // Third-party licence texts, so they ship beside the binaries they cover (<install>esources\licenses).
-    "licenses/**",
-)
+    add("beat-tracking/**")
+    add("anime-list-mini.json")
+    // Third-party licence texts, so they ship beside the binaries they cover (<install>\resources\licenses).
+    add("licenses/**")
+}
 val desktopResourcesSourceDir = layout.projectDirectory.dir("src/desktopMain/resources").asFile
 
 tasks.withType<Jar>().configureEach {
@@ -1262,6 +1383,8 @@ tasks.withType<Jar>().configureEach {
         from(windowsPythonLibOutput) {
             into("native/windows/pylib")
         }
+        // Never embed the 55 MB TorrServer.exe into the jar; it's downloaded on demand.
+        exclude("torrserver/**")
         // Shipped as loose files under <install>\resources instead; see externalDesktopResources.
         if (leanDesktopJar) {
             exclude(externalDesktopResources)
@@ -1298,6 +1421,7 @@ if (isWindowsHost) {
             buildWindowsNuvioEngine,
             buildWindowsQuickJs,
             buildWindowsWhisper,
+            buildWindowsUsenetEngine,
             prepareWindowsPlayerRuntime,
             generateWindowsPlayerRuntimeIndex,
             prepareWindowsPythonLib,
@@ -1325,6 +1449,7 @@ if (isWindowsHost) {
             inputs.files(nuvioEngineOutput).optional()
             inputs.files(quickJsOutput).optional()
             inputs.files(whisperOutput).optional()
+            inputs.files(usenetOutput).optional()
             inputs.files(
                 fileTree(desktopResourcesSourceDir) { include(externalDesktopResources) },
             )
@@ -1356,6 +1481,8 @@ if (isWindowsHost) {
                     from(nuvioEngineOutput)
                     from(quickJsOutput)
                     from(whisperOutput)
+                    // fork:usenet - optional: a build without Go ships without built-in Usenet.
+                    from(usenetOutput)
                     into(imageDir)
                 }
                 check(nuvioEngineOptional || nuvioEngineOutput.get().asFile.isFile) {
@@ -1382,9 +1509,7 @@ if (isWindowsHost) {
                         }
                         into(imageDir.resolve("resources"))
                     }
-                    // TorrServer.exe is gitignored, so a checkout without it builds an image
-                    // without TorrServer exactly as the jar used to.
-                    if (!imageDir.resolve("resources/torrserver/windows-amd64/TorrServer.exe").isFile) {
+                    if (bundleTorrServer && !imageDir.resolve("resources/torrserver/windows-amd64/TorrServer.exe").isFile) {
                         logger.warn("TorrServer.exe not found under $desktopResourcesSourceDir; the app image ships without it.")
                     }
                 }
@@ -1955,6 +2080,8 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
+            // Media-server provider tests (features/servers) answer through Ktor's mock engine.
+            implementation("io.ktor:ktor-client-mock:${libs.versions.ktor.get()}")
         }
         val desktopTest by getting {
             dependencies {
@@ -2326,6 +2453,7 @@ val nativeJniSources = fileTree("src/desktopMain/native") {
 /** One `reflection` entry of a reachability-metadata.json. */
 class NativeMetadataEntry(val type: String) {
     var allDeclared = false
+    var allDeclaredMethods = false
     var jniAccessible = false
     val methods = sortedMapOf<String, List<String>>()
     val fields = sortedSetOf<String>()
@@ -2337,6 +2465,8 @@ class NativeMetadataEntry(val type: String) {
             put("allDeclaredConstructors", true)
             put("allDeclaredMethods", true)
             put("allDeclaredFields", true)
+        } else if (allDeclaredMethods) {
+            put("allDeclaredMethods", true)
         }
         if (methods.isNotEmpty()) {
             put("methods", methods.map { (key, params) -> mapOf("name" to key.substringBefore('('), "parameterTypes" to params) })
@@ -2346,12 +2476,15 @@ class NativeMetadataEntry(val type: String) {
 }
 
 /**
- * Serializers: every `X$$serializer` in the app's jars registers `X`, `X$Companion` (when it
- * exists) and `X$$serializer`, plus every named class of `kotlinx.serialization.json`. Native
- * sign-in once failed with "Serializer for class 'JsonLiteral' is not found" because one of these
- * was missing; the spike listed ~1,900 of them by hand.
+ * Serializers: kotlinx.serialization's JVM reflective lookup (`PlatformKt.constructSerializerForGivenTypeArgs`)
+ * finds `X.Companion` via `getDeclaredField("Companion")` and invokes `X$Companion.serializer(...)` via
+ * `getDeclaredMethod`, never reflecting on `X`'s data-class getters/copy/componentN/equals/hashCode.
+ * Registering only `X.Companion`, `X$Companion`'s declared methods, and `X$$serializer.INSTANCE` avoids
+ * ~35k unnecessary reflected methods and ~12k fields on the ~1,000 `@Serializable` data classes.
+ * Classes without a default `Companion` (named companions/objects) and `kotlinx.serialization.json.*`
+ * keep `allDeclared = true`.
  */
-fun collectSerializerTypes(jars: Collection<File>): Set<String> {
+fun collectSerializerEntries(jars: Collection<File>, into: MutableMap<String, NativeMetadataEntry>) {
     val classes = HashSet<String>()
     jars.forEach { jar ->
         ZipFile(jar).use { zip ->
@@ -2362,19 +2495,24 @@ fun collectSerializerTypes(jars: Collection<File>): Set<String> {
         }
     }
     val anonymous = Regex("""\$\d""")
-    return buildSet {
-        classes.filter { it.endsWith("\$\$serializer") }.forEach { serializer ->
-            val owner = serializer.removeSuffix("\$\$serializer")
-            add(owner)
-            add(serializer)
-            "$owner\$Companion".takeIf { it in classes }?.let(::add)
+    fun entry(name: String) = into.getOrPut(name) { NativeMetadataEntry(name) }
+    classes.filter { it.endsWith("\$\$serializer") }.forEach { serializer ->
+        val owner = serializer.removeSuffix("\$\$serializer")
+        val companion = "$owner\$Companion"
+        if (companion in classes) {
+            entry(owner).fields += "Companion"
+            entry(companion).allDeclaredMethods = true
+            entry(serializer).fields += "INSTANCE"
+        } else {
+            entry(owner).allDeclared = true
+            entry(serializer).allDeclared = true
         }
-        classes.filter { name ->
-            name.startsWith("kotlinx.serialization.json.") &&
-                '.' !in name.removePrefix("kotlinx.serialization.json.") &&
-                !anonymous.containsMatchIn(name)
-        }.forEach(::add)
     }
+    classes.filter { name ->
+        name.startsWith("kotlinx.serialization.json.") &&
+            '.' !in name.removePrefix("kotlinx.serialization.json.") &&
+            !anonymous.containsMatchIn(name)
+    }.forEach { entry(it).allDeclared = true }
 }
 
 /** `(Ljava/lang/String;[BJ)V` -> `["java.lang.String", "byte[]", "long"]`. */
@@ -2454,9 +2592,7 @@ val generateNativeMetadata = tasks.register("generateNativeMetadata") {
     outputs.dir(nativeImageGeneratedDir)
     doLast {
         val entries = sortedMapOf<String, NativeMetadataEntry>()
-        collectSerializerTypes(jars.get().files).forEach { type ->
-            entries.getOrPut(type) { NativeMetadataEntry(type) }.allDeclared = true
-        }
+        collectSerializerEntries(jars.get().files, entries)
         val serializerCount = entries.size
         collectJniEntries(nativeJniSources.files, entries)
         val out = nativeImageGeneratedDir.get().asFile.apply { deleteRecursively(); mkdirs() }
@@ -2547,7 +2683,7 @@ val nativeCompile = tasks.register<Exec>("nativeCompile") {
             add("-Dcompose.application.configure.swing.globals=true")
             add("-Djpackage.app-version=$desktopReleasePackageVersion")
             add("-march=$nativeImageMarch")
-            if (nativeImageQuick) add("-Ob")
+            if (nativeImageQuick) add("-Ob") else add("-Os")
             // native-image enables only file: and resource: URLs by default; without this every
             // java.net.URL http(s) connection throws (OkHttp is unaffected). The Discord artwork
             // probe read that as "proxy down" and sent posters un-letterboxed, so they rendered
@@ -2673,11 +2809,31 @@ val createNativeDistributable = tasks.register("createNativeDistributable") {
             .filterNot { it.extension == "jar" || it.extension == "jsa" || it.name == "startup-classes.lst" }
             .forEach { entry -> entry.copyRecursively(dist.resolve("app/${entry.name}")) }
         work.resolve("Nuvio.exe").copyTo(dist.resolve("Nuvio.exe"))
-        // The JDK libraries native-image emits (awt, jawt, fontmanager, ...): beside the exe, where
-        // the image loads them, and in runtime\bin, where skiko opens jawt via java.home.
+        // Unpack onnxruntime's win-x64 DLLs beside the app instead of embedding 16.5 MB
+        // uncompressed inside Nuvio.exe; OnnxRuntimeNatives.install() picks up app\onnxruntime.
+        val ortJar = root.resolve("app").listFiles { file ->
+            file.isFile && file.name.startsWith("onnxruntime") && file.name.endsWith(".jar")
+        }.orEmpty().singleOrNull()
+        if (ortJar != null) {
+            val ortOut = dist.resolve("app/onnxruntime").apply { mkdirs() }
+            ZipFile(ortJar).use { zip ->
+                zip.entries().asSequence()
+                    .filter { !it.isDirectory && it.name.startsWith("ai/onnxruntime/native/win-x64/") && it.name.endsWith(".dll") }
+                    .forEach { entry ->
+                        val outFile = ortOut.resolve(entry.name.substringAfterLast('/'))
+                        zip.getInputStream(entry).use { input -> outFile.outputStream().use { input.copyTo(it) } }
+                    }
+            }
+        }
+        // The JDK libraries native-image emits (awt, jawt, fontmanager, ...) live beside the exe,
+        // where the image loads them; runtime\bin only needs jawt.dll (plus the tiny java/jvm shims)
+        // for Skiko's java.home lookup, avoiding ~4.3 MB of duplicate awt/fontmanager/freetype DLLs.
+        val runtimeBinDlls = setOf("jawt.dll", "java.dll", "jvm.dll")
         work.listFiles { file -> file.extension == "dll" }.orEmpty().forEach { dll ->
             dll.copyTo(dist.resolve(dll.name))
-            dll.copyTo(dist.resolve("runtime/bin/${dll.name}"))
+            if (dll.name.lowercase() in runtimeBinDlls) {
+                dll.copyTo(dist.resolve("runtime/bin/${dll.name}"))
+            }
         }
         // AWT's font manager reads %java.home%\lib\fontconfig.bfc.
         resolveGraalVmHome().resolve("lib").listFiles { file ->

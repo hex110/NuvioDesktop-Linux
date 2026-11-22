@@ -1078,17 +1078,7 @@ private fun PlaybackSettingsSection(
                         onCheckedChange = PlayerSettingsRepository::setShowLoadingOverlay,
                     )
                     SettingsGroupDivider(isTablet = isTablet)
-                    // fork:pip-browse - PiP as a corner box over the app instead of a shrunken window.
                     if (isDesktop) {
-                        val browsePipEnabled by com.nuvio.app.features.player.PlayerBrowsePip.enabled.collectAsStateWithLifecycle()
-                        SettingsSwitchRow(
-                            title = stringResource(Res.string.settings_playback_pip_browse),
-                            description = stringResource(Res.string.settings_playback_pip_browse_description),
-                            checked = browsePipEnabled,
-                            isTablet = isTablet,
-                            onCheckedChange = com.nuvio.app.features.player.PlayerBrowsePip::setEnabled,
-                        )
-                        SettingsGroupDivider(isTablet = isTablet)
                         val doubleClickAction by com.nuvio.app.features.player.PlayerDoubleClick.action.collectAsStateWithLifecycle()
                         SettingsChoiceRow(
                             title = stringResource(Res.string.settings_playback_double_click),
@@ -1413,6 +1403,15 @@ private fun PlaybackSettingsSection(
                                 onValueChange = PlayerSettingsRepository::setDesktopInverseToneMappingPeakNits,
                             )
                         }
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
+                            title = stringResource(Res.string.settings_playback_desktop_match_refresh_rate),
+                            description = stringResource(Res.string.settings_playback_desktop_match_refresh_rate_desc),
+                            checked = autoPlayPlayerSettings.desktopMatchDisplayRefreshRate,
+                            isTablet = isTablet,
+                            onCheckedChange = PlayerSettingsRepository::setDesktopMatchDisplayRefreshRate,
+                            modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.MatchRefreshRate),
+                        )
                         SettingsGroupDivider(isTablet = isTablet)
                         SettingsChoiceRow(
                             title = stringResource(Res.string.settings_playback_desktop_color_profile),
@@ -2654,6 +2653,14 @@ private fun PlaybackSettingsSection(
                     }
                     SettingsGroupDivider(isTablet = isTablet)
                     SettingsSwitchRow(
+                        title = stringResource(Res.string.settings_playback_pause_overlay),
+                        description = stringResource(Res.string.settings_playback_pause_overlay_description),
+                        checked = autoPlayPlayerSettings.desktopPauseOverlayEnabled,
+                        isTablet = isTablet,
+                        onCheckedChange = PlayerSettingsRepository::setDesktopPauseOverlayEnabled,
+                    )
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsSwitchRow(
                         title = stringResource(Res.string.settings_playback_pause_overlay_source),
                         description = stringResource(
                             Res.string.settings_playback_pause_overlay_source_description,
@@ -2924,6 +2931,19 @@ private fun PlaybackSettingsSection(
                     )
                     SettingsGroupDivider(isTablet = isTablet)
                     SettingsSwitchRow(
+                        title = stringResource(Res.string.settings_playback_skip_auto_accept_outros),
+                        description = stringResource(Res.string.settings_playback_skip_auto_accept_outros_description),
+                        checked = autoPlayPlayerSettings.skipAutoAcceptOutros,
+                        enabled = autoPlayPlayerSettings.skipIntroEnabled &&
+                            autoPlayPlayerSettings.skipAutoAcceptMode != SkipAutoAcceptMode.MANUAL,
+                        isTablet = isTablet,
+                        modifier = Modifier.settingsScrollAnchor(
+                            SettingsScrollAnchor.searchKey("skip-auto-accept-outros"),
+                        ),
+                        onCheckedChange = PlayerSettingsRepository::setSkipAutoAcceptOutros,
+                    )
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsSwitchRow(
                         title = stringResource(Res.string.settings_playback_skip_movie_credits_to_post_credits),
                         description = stringResource(Res.string.settings_playback_skip_movie_credits_to_post_credits_description),
                         checked = autoPlayPlayerSettings.skipMovieCreditsToPostCredits,
@@ -3040,17 +3060,27 @@ private fun PlaybackSettingsSection(
                         modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.BingeMode),
                         onCheckedChange = PlayerSettingsRepository::setStreamAutoPlayNextEpisodeEnabled,
                     )
-                    if (autoPlayPlayerSettings.streamAutoPlayNextEpisodeEnabled) {
+                    // Binge Mode already plays the next episode without a countdown.
+                    if (!autoPlayPlayerSettings.streamAutoPlayNextEpisodeEnabled) {
                         SettingsGroupDivider(isTablet = isTablet)
                         SettingsSwitchRow(
-                            title = stringResource(Res.string.settings_playback_preload_next_episode),
-                            description = stringResource(Res.string.settings_playback_preload_next_episode_description),
-                            checked = autoPlayPlayerSettings.preloadNextEpisodeSources,
+                            title = stringResource(Res.string.settings_playback_skip_next_episode_countdown),
+                            description = stringResource(Res.string.settings_playback_skip_next_episode_countdown_description),
+                            checked = autoPlayPlayerSettings.nextEpisodeSkipCountdown,
                             isTablet = isTablet,
-                            modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.searchKey("preload-next-episode")),
-                            onCheckedChange = PlayerSettingsRepository::setPreloadNextEpisodeSources,
+                            modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.searchKey("skip-next-episode-countdown")),
+                            onCheckedChange = PlayerSettingsRepository::setNextEpisodeSkipCountdown,
                         )
                     }
+                    SettingsGroupDivider(isTablet = isTablet)
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.settings_playback_preload_next_episode),
+                        description = stringResource(Res.string.settings_playback_preload_next_episode_description),
+                        checked = autoPlayPlayerSettings.preloadNextEpisodeSources,
+                        isTablet = isTablet,
+                        modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.searchKey("preload-next-episode")),
+                        onCheckedChange = PlayerSettingsRepository::setPreloadNextEpisodeSources,
+                    )
                     SettingsGroupDivider(isTablet = isTablet)
                     SettingsSwitchRow(
                         title = stringResource(Res.string.settings_playback_prefer_binge_group),

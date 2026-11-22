@@ -10,8 +10,10 @@ import com.nuvio.app.features.details.CastViewStorage
 import com.nuvio.app.features.mdblist.linkFor
 import com.nuvio.app.features.mdblist.MdbListSettingsRepository
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import com.nuvio.app.core.ui.UiMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -653,7 +655,14 @@ private fun DetailDesktopHeroOverlay(
         val statusLine = remember(meta.type, meta.status, meta.seriesType, meta.country, meta.language, meta.videos, meta.genres, meta.director, meta.tmdbKeywords, meta.mdblistKeywords) {
             buildDetailStatusLine(meta)
         }
-        val hasStatusLine = showOverview && statusLine != null
+        // A couple of the genre hover's tags close the status line, in its faded colour, like theme tags (deduplicated
+        // against the genres in the metadata row above, which keep the full card on hover).
+        val heroGenres = remember(meta.genres) { meta.genres.take(3).filter { it.isNotBlank() } }
+        val genreCard = remember(heroGenres, meta.imdbInterests, meta.tmdbKeywords, meta.mdblistKeywords) {
+            GenreSubgenres.card(heroGenres, meta.imdbInterests, meta.allKeywords())
+        }
+        val statusTags = remember(genreCard, heroGenres) { GenreSubgenres.lineTags(genreCard, heroGenres) }
+        val hasStatusLine = showOverview && (statusLine != null || statusTags.isNotEmpty())
         // Every lane below sits this far under its original spot, so the block reads as centred in
         // the hero rather than hung from the back button; the cast still clears the season tabs.
         val laneShift = 12.dp
@@ -665,9 +674,23 @@ private fun DetailDesktopHeroOverlay(
             mdbListSettings.apiKey.isNotBlank() &&
             mdbListSettings.enabledProvidersInPriorityOrder().isNotEmpty()
         val metadataTop = (if (hasStatusLine) 222.dp else 238.dp) + laneShift
+        // Non-blocking first-appearance stage arrival: logo, metadata, and actions gently rise
+        // and fade in over 180 ms via graphicsLayer while remaining immediately clickable.
+        val stageArrival = remember(meta.id) { Animatable(0f) }
+        LaunchedEffect(meta.id) {
+            UiMotion.markBusy(180L)
+            stageArrival.animateTo(1f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    val p = stageArrival.value
+                    if (p < 1f) {
+                        alpha = p
+                        translationY = (1f - p) * 10.dp.toPx()
+                    }
+                }
                 .then(
                     if (laneFadeStart != null && laneFade > 0f) {
                         // Fades whatever runs under the docked picker (overview, cast, actions)
@@ -740,7 +763,14 @@ private fun DetailDesktopHeroOverlay(
                             )
                         }
                     }
-                    statusLine?.let { DetailHeroStatusLine(line = it, modifier = Modifier.fillMaxWidth()) }
+                    if (statusLine != null || statusTags.isNotEmpty()) {
+                        DetailHeroStatusLine(
+                            line = statusLine,
+                            tags = statusTags,
+                            card = genreCard,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
 
@@ -833,17 +863,68 @@ private fun DetailDesktopHeroOverlay(
             }
 
             if (showOverview && !meta.description.isNullOrBlank()) {
-                // Same footprint as a 4-line clamp (4 * 25.sp line height), but scrollable
-                // instead of ellipsized so a long synopsis can still be read in full.
+                // Same footprint as a 4-line clamp (4 * 25.sp line height), snapped to the exact
+                // 4th-line bottom once laid out so the 5th line never peeks in half-clipped, while
+                // remaining scrollable for long synopses with soft scroll-activated edge fades.
+                val overviewDensity = LocalDensity.current
+                val overviewScroll = remember(meta.id) { androidx.compose.foundation.ScrollState(0) }
+                var overviewMaxHeight by remember(meta.id) { mutableStateOf(100.dp) }
+                val overviewOverflow = overviewScroll.maxValue.takeIf { it != Int.MAX_VALUE } ?: 0
+                val overviewFadePx = with(overviewDensity) { 16.dp.toPx() }
                 Text(
                     text = meta.description,
                     modifier = Modifier
                         .padding(top = 418.dp + laneShift)
                         .width(headingWidth)
-                        .heightIn(max = 100.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .heightIn(max = overviewMaxHeight)
+                        .then(
+                            if (overviewOverflow > 0) {
+                                Modifier
+                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                    .drawWithContent {
+                                        drawContent()
+                                        val fade = overviewFadePx.coerceAtMost(size.height / 3f)
+                                        val scrolled = overviewScroll.value.toFloat()
+                                        val topFade = (scrolled / fade).coerceIn(0f, 1f)
+                                        val remainingBelow = ((overviewOverflow - scrolled) / fade).coerceIn(0f, 1f)
+                                        val bottomFade = topFade * remainingBelow
+                                        if (topFade > 0f) {
+                                            drawRect(
+                                                brush = Brush.verticalGradient(
+                                                    colorStops = arrayOf(
+                                                        0f to Color.Black.copy(alpha = 1f - topFade),
+                                                        fade / size.height to Color.Black,
+                                                    ),
+                                                ),
+                                                blendMode = BlendMode.DstIn,
+                                            )
+                                        }
+                                        if (bottomFade > 0f) {
+                                            drawRect(
+                                                brush = Brush.verticalGradient(
+                                                    colorStops = arrayOf(
+                                                        1f - fade / size.height to Color.Black,
+                                                        1f to Color.Black.copy(alpha = 1f - bottomFade),
+                                                    ),
+                                                ),
+                                                blendMode = BlendMode.DstIn,
+                                            )
+                                        }
+                                    }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .verticalScroll(overviewScroll),
                     style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
+                    onTextLayout = { layout ->
+                        overviewMaxHeight = if (layout.lineCount > 4) {
+                            with(overviewDensity) { layout.getLineBottom(3).toDp() }
+                        } else {
+                            androidx.compose.ui.unit.Dp.Unspecified
+                        }
+                    },
                 )
             }
 
@@ -884,7 +965,7 @@ private fun DetailDesktopHeroOverlay(
                         showEpisodeCounts = castEpisodeCountVisibility.showCounts(meta.genres),
                         showHeader = false,
                         visibleItemCount = 6,
-                        onCastClick = if (activePeopleTab == DetailHeroPeopleTab.Starring) onCastClick else null,
+                        onCastClick = onCastClick,
                         compactDesktopLayout = true,
                     )
                 }
@@ -1106,6 +1187,9 @@ private fun MetaDetails.detailHeroProductionPeople(): List<MetaPerson> {
                     name = name,
                     role = role,
                     photo = detailHeroCrewImage(name, role),
+                    // Carried over from the TMDB people list so the crew opens a person page;
+                    // a name with no match there is looked up by name when clicked.
+                    tmdbId = cast.firstOrNull { it.name.equals(name, ignoreCase = true) && (it.tmdbId ?: 0) > 0 }?.tmdbId,
                 )
             }
     }
@@ -1260,23 +1344,46 @@ private fun DetailHeroMetadataRow(
 /**
  * "Airing · Japanese Series", "British Limited Series", "Cancelled after 2 seasons": a
  * quieter caption under the ratings. The country lives here rather than in the metadata row.
+ * A couple of the genre hover's [tags] close it ("… · Folk Horror · Found footage"), each with the
+ * same hover [card] as the genres; with no status they make the line on their own.
  */
 @Composable
 private fun DetailHeroStatusLine(
-    line: DetailStatusLine,
+    line: DetailStatusLine?,
+    tags: List<String>,
+    card: GenreSubgenres.Card,
     modifier: Modifier = Modifier,
 ) {
-    val text = detailStatusLineText(line) ?: return
-    Text(
-        text = text,
+    val text = line?.let { detailStatusLineText(it) }
+    if (text == null && tags.isEmpty()) return
+    val style = MaterialTheme.typography.bodyLarge
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
         modifier = modifier,
-        style = MaterialTheme.typography.bodyLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontWeight = FontWeight.Medium,
-        textAlign = TextAlign.Center,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (text != null) {
+            // The status gives way first on a narrow hero; the tags are short.
+            Text(
+                text = text,
+                modifier = Modifier.weight(1f, fill = false),
+                style = style,
+                color = color,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        tags.forEachIndexed { index, tag ->
+            if (text != null || index > 0) {
+                Text(text = " · ", style = style, color = color, fontWeight = FontWeight.Medium, maxLines = 1)
+            }
+            NuvioPosterHoverTooltip(title = card.headline, subtitle = card.themeLine) {
+                Text(text = tag, style = style, color = color, fontWeight = FontWeight.Medium, maxLines = 1)
+            }
+        }
+    }
 }
 
 @Composable

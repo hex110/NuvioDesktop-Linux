@@ -59,6 +59,7 @@
   --motion-standard: 180ms;
   --motion-panel: 220ms;
   --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --ease-spring: cubic-bezier(.22, 1, .36, 1);
   --theme-accent: #2f6fed;
   --theme-accent-strong: #3c7bff;
   /* Paint for filled accent surfaces; a gradient when the theme defines a second accent stop. */
@@ -814,8 +815,8 @@ button svg * {
   pointer-events: none;
   transform: translate(-50%, -50%) scale(var(--feedback-hidden-scale));
   transition:
-    opacity 200ms ease,
-    transform 200ms var(--ease-out);
+    opacity 180ms ease,
+    transform 220ms var(--ease-spring);
 }
 
 .gesture-pill.visible {
@@ -1074,29 +1075,44 @@ button svg * {
 
 .next-episode-card {
   position: absolute;
-  right: var(--hp);
-  bottom: calc(var(--overlay-bottom) + env(safe-area-inset-bottom));
+  right: calc(var(--hp) + 18px);
+  bottom: calc(var(--slider-bottom) + var(--slider-touch) + 78px + env(safe-area-inset-bottom));
   z-index: 7;
-  width: min(292px, calc(100vw - (var(--hp) * 2)));
-  display: flex;
-  align-items: center;
-  padding: 8px 9px;
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, .12);
-  background: rgba(25, 25, 25, .89);
+  width: min(284px, calc(100vw - (var(--hp) * 2)));
+  aspect-ratio: 16 / 9;
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, .18);
+  background: rgba(16, 17, 22, .88);
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, .58),
+    inset 0 1px 0 rgba(255, 255, 255, .16);
   color: #fff;
+  text-align: left;
   opacity: 0;
   pointer-events: none;
-  transform: translateX(50%) scale(.98);
+  transform: translateY(10px) scale(.96);
   transition:
     opacity 220ms ease,
-    transform 260ms var(--ease-out);
+    transform 280ms var(--ease-spring),
+    border-color 160ms ease,
+    box-shadow 180ms ease;
 }
 
 .next-episode-card.visible {
   opacity: 1;
   pointer-events: auto;
-  transform: translateX(0) scale(1);
+  transform: translateY(0) scale(1);
+}
+
+.next-episode-card.visible.playable:hover {
+  border-color: rgba(255, 255, 255, .32);
+  box-shadow:
+    0 22px 48px rgba(0, 0, 0, .64),
+    inset 0 1px 0 rgba(255, 255, 255, .24);
+  transform: translateY(-2px) scale(1.015);
 }
 
 .next-episode-card:not(.playable) {
@@ -1104,19 +1120,26 @@ button svg * {
 }
 
 .next-episode-thumb {
-  position: relative;
-  width: 78px;
-  height: 44px;
-  flex: 0 0 auto;
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, .08);
+  border-radius: 0;
+  background: rgba(255, 255, 255, .07);
 }
 
 .next-episode-thumb img {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
+  transition: transform 300ms var(--ease-out);
+}
+
+.next-episode-card.visible.playable:hover .next-episode-thumb img {
+  transform: scale(1.04);
 }
 
 .next-episode-card:not(.has-thumb) .next-episode-thumb img {
@@ -1127,59 +1150,92 @@ button svg * {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(to bottom, rgba(0, 0, 0, 0), rgba(0, 0, 0, .32));
+  z-index: 1;
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, .88) 0%,
+    rgba(0, 0, 0, .54) 40%,
+    rgba(0, 0, 0, .06) 72%,
+    rgba(0, 0, 0, .20) 100%
+  );
+  pointer-events: none;
 }
 
 .next-episode-copy {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
   min-width: 0;
-  flex: 1 1 auto;
-  padding-left: 8px;
+  padding: 0 12px 11px;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, .65);
+}
+
+.next-episode-card.has-progress .next-episode-copy,
+.next-episode-card.searching .next-episode-copy {
+  padding-bottom: 14px;
 }
 
 .next-episode-header {
   display: block;
-  color: rgba(255, 255, 255, .8);
-  font-size: 10px;
+  color: rgba(255, 255, 255, .82);
+  font-size: 10.5px;
   line-height: 1.25;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .next-episode-title {
-  display: block;
+  display: -webkit-box;
   margin-top: 2px;
   color: #fff;
-  font-size: 12px;
+  font-size: 13.5px;
   line-height: 1.25;
-  font-weight: 600;
+  font-weight: 700;
   overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .next-episode-status {
   display: block;
   margin-top: 2px;
-  color: rgba(255, 255, 255, .78);
-  font-size: 10px;
+  color: rgba(255, 255, 255, .74);
+  font-size: 11px;
   line-height: 1.25;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .next-episode-action {
-  display: flex;
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  z-index: 3;
+  display: inline-flex;
   align-items: center;
-  gap: 3px;
-  flex: 0 0 auto;
-  margin-left: 4px;
-  padding: 5px 8px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, .2);
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  background: rgba(16, 17, 22, .72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   color: #fff;
   font-size: 11px;
+  font-weight: 600;
   line-height: 1.2;
   white-space: nowrap;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.next-episode-card.visible.playable:hover .next-episode-action {
+  background: var(--theme-accent-fill);
+  border-color: rgba(255, 255, 255, .26);
+  color: var(--theme-on-accent);
 }
 
 .next-episode-card:not(.playable) .next-episode-action {
@@ -1187,9 +1243,45 @@ button svg * {
 }
 
 .next-episode-action svg {
-  width: 13px;
-  height: 13px;
+  width: 11px;
+  height: 11px;
   color: inherit;
+}
+
+.next-episode-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  display: block;
+  height: 4px;
+  border-radius: 0;
+  background: rgba(255, 255, 255, .20);
+  overflow: hidden;
+}
+
+.next-episode-card:not(.has-progress):not(.searching) .next-episode-progress {
+  display: none;
+}
+
+.next-episode-progress-fill {
+  display: block;
+  width: 0%;
+  height: 100%;
+  border-radius: 0 999px 999px 0;
+  background: var(--theme-accent-fill);
+  transition: width 1050ms linear;
+}
+
+.next-episode-card.searching .next-episode-progress-fill {
+  width: 38% !important;
+  animation: next-episode-progress-shimmer 1100ms ease-in-out infinite;
+}
+
+@keyframes next-episode-progress-shimmer {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(280%); }
 }
 
 .header-actions {
@@ -1456,15 +1548,24 @@ button svg * {
   position: absolute;
   inset: 0;
   z-index: 6;
-  display: block;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
   pointer-events: none;
   opacity: 0;
   background:
     linear-gradient(
       90deg,
-      rgba(0, 0, 0, .85) 0%,
-      rgba(0, 0, 0, .45) 48%,
-      rgba(0, 0, 0, 0) 100%
+      rgba(0, 0, 0, .84) 0%,
+      rgba(0, 0, 0, .48) 48%,
+      rgba(0, 0, 0, .14) 100%
+    ),
+    linear-gradient(
+      0deg,
+      rgba(0, 0, 0, .92) 0%,
+      rgba(0, 0, 0, .40) 34%,
+      rgba(0, 0, 0, .06) 68%,
+      rgba(0, 0, 0, .42) 100%
     );
   transition: opacity 180ms ease;
 }
@@ -1475,32 +1576,52 @@ button svg * {
 }
 
 .pause-metadata-content {
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
+  justify-content: center;
   padding:
-    40px
-    calc(var(--hp) + env(safe-area-inset-right))
-    120px
+    56px
+    calc(var(--hp) + env(safe-area-inset-right) + 48px)
+    32px
     calc(var(--hp) + env(safe-area-inset-left) + 48px);
 }
 
 .pause-kicker {
-  color: #b8b8b8;
-  font-size: 18px;
-  line-height: 1.3;
-  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: rgba(255, 255, 255, .78);
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+
+.pause-kicker::before {
+  content: "";
+  display: block;
+  width: 28px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .82);
+  flex: 0 0 auto;
 }
 
 .pause-logo {
-  width: min(360px, 62vw);
-  height: 96px;
-  margin-top: 12px;
+  width: min(640px, 64vw);
+  height: 168px;
+  margin-top: 0;
   object-fit: contain;
-  object-position: left bottom;
+  object-position: left center;
+  filter: drop-shadow(0 6px 24px rgba(0, 0, 0, .62));
 }
 
+.pause-status-pill[hidden],
+.pause-status-duration[hidden],
+.pause-progress-track[hidden],
 .pause-logo[hidden],
 .pause-title[hidden],
 .pause-source[hidden],
@@ -1516,11 +1637,12 @@ button svg * {
 
 .pause-title {
   max-width: 62%;
-  margin-top: 12px;
+  margin-top: 14px;
   color: #fff;
-  font-size: max(calc(var(--title) * 1.8), 32px);
-  line-height: 1.08;
+  font-size: max(calc(var(--title) * 2.1), 44px);
+  line-height: 1.06;
   font-weight: 800;
+  text-shadow: 0 4px 24px rgba(0, 0, 0, .65);
   overflow: hidden;
   text-overflow: ellipsis;
   display: -webkit-box;
@@ -1528,41 +1650,47 @@ button svg * {
   -webkit-box-orient: vertical;
 }
 
-/* S02E05 • Episode title share a line, so the clamp and spacing live on the wrapper and the two
-   pieces are plain inline runs that wrap together. */
+/* Episode title • Season X Episode X share one flex line. */
 .pause-episode-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  row-gap: 4px;
   max-width: 62%;
-  margin-top: 12px;
-  font-size: 22px;
+  margin-top: 16px;
+  font-size: 26px;
   line-height: 1.25;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-
-.pause-episode-info,
-.pause-episode-separator {
-  color: #ccc;
-  font-weight: 500;
-}
-
-.pause-episode-separator {
-  margin: 0 6px;
 }
 
 .pause-episode-title {
   color: #fff;
   font-weight: 700;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pause-episode-separator {
+  color: rgba(255, 255, 255, .42);
+  font-weight: 400;
+  flex: 0 0 auto;
+}
+
+.pause-episode-info {
+  color: rgba(255, 255, 255, .74);
+  font-weight: 500;
+  flex: 0 0 auto;
 }
 
 .pause-description {
-  width: 62%;
+  width: min(920px, 58vw);
   margin-top: 16px;
-  color: #d6d6d6;
-  font-size: 18px;
-  line-height: 24px;
+  color: rgba(255, 255, 255, .76);
+  font-size: 20px;
+  line-height: 28px;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, .75);
   overflow: hidden;
   text-overflow: ellipsis;
   display: -webkit-box;
@@ -1576,10 +1704,10 @@ button svg * {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  width: 62%;
+  width: min(920px, 58vw);
   min-width: 0;
   margin-top: 14px;
-  color: rgba(255, 255, 255, .55);
+  color: rgba(255, 255, 255, .52);
   font-size: 15px;
   line-height: 1.3;
 }
@@ -1601,11 +1729,11 @@ button svg * {
 @media (max-height: 419px) {
   .pause-metadata-content {
     padding-top: 24px;
-    padding-bottom: 40px;
+    padding-bottom: 20px;
   }
 
   .pause-kicker {
-    font-size: 16px;
+    font-size: 15px;
   }
 
   .pause-logo {
@@ -1616,7 +1744,7 @@ button svg * {
   .pause-title {
     max-width: 82%;
     margin-top: 8px;
-    font-size: max(calc(var(--title) * 1.35), 32px);
+    font-size: max(calc(var(--title) * 1.35), 30px);
     -webkit-line-clamp: 1;
   }
 
@@ -1624,31 +1752,34 @@ button svg * {
     max-width: 82%;
     margin-top: 8px;
     font-size: 18px;
-    -webkit-line-clamp: 1;
   }
 
   .pause-description {
     width: 82%;
     margin-top: 10px;
-    font-size: 16px;
+    font-size: 15px;
     line-height: 20px;
     -webkit-line-clamp: 2;
   }
 
   .pause-source {
     width: 82%;
-    margin-top: 10px;
-    font-size: 14px;
+    margin-top: 8px;
+    font-size: 13px;
   }
 }
 
 @media (max-height: 339px) {
   .pause-metadata-content {
-    padding-bottom: 24px;
+    padding-bottom: 16px;
   }
 
   .pause-logo {
     height: 48px;
+  }
+
+  .pause-cast {
+    display: none;
   }
 }
 
@@ -2323,6 +2454,7 @@ button svg * {
   overflow: hidden;
   text-overflow: ellipsis;
   box-shadow: 0 4px 16px rgba(0,0,0,.36);
+  animation: hud-popover-in 150ms var(--ease-spring) both;
 }
 
 .seek-thumbnail {
@@ -2337,6 +2469,18 @@ button svg * {
   box-shadow: 0 12px 34px rgba(0,0,0,.48);
   pointer-events: none;
   transform: translateX(-50%);
+  animation: hud-popover-in 160ms var(--ease-spring) both;
+}
+
+@keyframes hud-popover-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
 }
 .seek-thumbnail img {
   display: block;
@@ -4879,32 +5023,43 @@ svg {
 }
 
 .next-episode-card {
-  width: min(calc(var(--user-scale) * 292px), calc(100vw - (var(--hp) * 2)));
-  padding: calc(var(--user-scale) * 8px) calc(var(--user-scale) * 9px);
-  border-radius: calc(var(--user-scale) * 16px);
+  width: min(calc(var(--user-scale) * 284px), calc(100vw - (var(--hp) * 2)));
+  padding: 0;
+  border-radius: calc(var(--user-scale) * 12px);
 }
-.next-episode-thumb {
-  width: calc(var(--user-scale) * 78px);
-  height: calc(var(--user-scale) * 44px);
-  border-radius: calc(var(--user-scale) * 9px);
+.next-episode-copy {
+  padding: 0 calc(var(--user-scale) * 12px) calc(var(--user-scale) * 11px);
 }
-.next-episode-copy { padding-left: calc(var(--user-scale) * 8px); }
-.next-episode-header,
-.next-episode-status { font-size: calc(var(--user-scale) * 10px); }
+.next-episode-card.has-progress .next-episode-copy,
+.next-episode-card.searching .next-episode-copy {
+  padding-bottom: calc(var(--user-scale) * 14px);
+}
+.next-episode-header { font-size: calc(var(--user-scale) * 10.5px); }
 .next-episode-title {
   margin-top: calc(var(--user-scale) * 2px);
-  font-size: calc(var(--user-scale) * 12px);
+  font-size: calc(var(--user-scale) * 13.5px);
 }
-.next-episode-status { margin-top: calc(var(--user-scale) * 2px); }
+.next-episode-status {
+  margin-top: calc(var(--user-scale) * 2px);
+  font-size: calc(var(--user-scale) * 11px);
+}
 .next-episode-action {
-  gap: calc(var(--user-scale) * 3px);
-  margin-left: calc(var(--user-scale) * 4px);
-  padding: calc(var(--user-scale) * 5px) calc(var(--user-scale) * 8px);
+  top: calc(var(--user-scale) * 9px);
+  right: calc(var(--user-scale) * 9px);
+  gap: calc(var(--user-scale) * 4px);
+  padding: calc(var(--user-scale) * 4px) calc(var(--user-scale) * 9px);
+  border-radius: calc(var(--user-scale) * 7px);
   font-size: calc(var(--user-scale) * 11px);
 }
 .next-episode-action svg {
-  width: calc(var(--user-scale) * 13px);
-  height: calc(var(--user-scale) * 13px);
+  width: calc(var(--user-scale) * 11px);
+  height: calc(var(--user-scale) * 11px);
+}
+.next-episode-progress {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(var(--user-scale) * 4px);
 }
 
 .center-status {
@@ -4942,60 +5097,193 @@ svg {
   line-height: calc(var(--user-scale) * 18px);
 }
 
+.pause-status-pill {
+  align-self: flex-start;
+  margin-top: calc(var(--user-scale) * 24px);
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--user-scale) * 14px);
+  padding: calc(var(--user-scale) * 10px) calc(var(--user-scale) * 20px);
+  border-radius: 999px;
+  background: rgba(8, 8, 10, .52);
+  border: 1px solid rgba(255, 255, 255, .15);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 calc(var(--user-scale) * 8px) calc(var(--user-scale) * 24px) rgba(0, 0, 0, .35);
+}
+.pause-status-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--user-scale) * 4px);
+  flex: 0 0 auto;
+}
+.pause-status-icon span {
+  display: block;
+  width: calc(var(--user-scale) * 4px);
+  height: calc(var(--user-scale) * 14px);
+  border-radius: calc(var(--user-scale) * 1.5px);
+  background: rgba(255, 255, 255, .92);
+}
+.pause-status-label {
+  color: rgba(255, 255, 255, .62);
+  font-size: calc(var(--user-scale) * 17px);
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+.pause-status-divider {
+  width: 1px;
+  height: calc(var(--user-scale) * 20px);
+  background: rgba(255, 255, 255, .20);
+  flex: 0 0 auto;
+}
+.pause-status-time {
+  color: #fff;
+  font-size: calc(var(--user-scale) * 21px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.pause-status-duration {
+  color: rgba(255, 255, 255, .50);
+  font-size: calc(var(--user-scale) * 19px);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  margin-left: calc(var(--user-scale) * -6px);
+}
+
 .pause-metadata-content {
   padding:
-    calc(var(--user-scale) * 40px)
-    calc(var(--hp) + env(safe-area-inset-right))
-    calc(var(--user-scale) * 120px)
+    calc(var(--user-scale) * 48px)
+    calc(var(--hp) + env(safe-area-inset-right) + calc(var(--user-scale) * 48px))
+    calc(var(--user-scale) * 32px)
     calc(var(--hp) + env(safe-area-inset-left) + calc(var(--user-scale) * 48px));
 }
-.pause-kicker { font-size: calc(var(--user-scale) * 18px); }
+.pause-kicker {
+  gap: calc(var(--user-scale) * 14px);
+  font-size: calc(var(--user-scale) * 20px);
+}
+.pause-kicker::before {
+  width: calc(var(--user-scale) * 30px);
+  height: calc(var(--user-scale) * 2.5px);
+}
 
-/* Top-billed cast, top-left of the pause overlay (the title block owns the bottom-left):
-   a two-column grid filled top-to-bottom, five rows deep. */
+/* Edge-to-edge bottom cast dock (E2a):
+   full-width black-glass bar matching the Source/Episodes panels, with a hairline playback
+   progress lip along its top edge, a centred rotated CAST spine on the left, and evenly
+   distributed 3:4 portrait tiles. */
 .pause-cast {
-  position: absolute;
-  top: calc(var(--user-scale) * 48px);
-  left: calc(var(--hp) + env(safe-area-inset-left) + calc(var(--user-scale) * 48px));
-  max-width: min(calc(var(--user-scale) * 680px), 56vw);
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  gap: calc(var(--user-scale) * 22px);
+  margin: 0;
+  padding:
+    calc(var(--user-scale) * 22px)
+    calc(var(--hp) + env(safe-area-inset-right) + calc(var(--user-scale) * 36px))
+    calc(var(--user-scale) * 24px)
+    env(safe-area-inset-left);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, 0) 40%),
+    rgba(10, 10, 13, .92);
+  border-top: 1px solid rgba(255, 255, 255, .12);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  box-shadow: 0 calc(var(--user-scale) * -12px) calc(var(--user-scale) * 40px) rgba(0, 0, 0, .42);
 }
 .pause-cast[hidden] { display: none; }
+.pause-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -1px;
+  height: calc(var(--user-scale) * 3.5px);
+  background: rgba(255, 255, 255, .10);
+  pointer-events: none;
+}
+.pause-progress-fill {
+  height: 100%;
+  width: 0;
+  background: rgba(255, 255, 255, .88);
+}
+.pause-cast-spine {
+  flex: 0 0 auto;
+  width: calc(var(--hp) + calc(var(--user-scale) * 68px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-right: 1px solid rgba(255, 255, 255, .12);
+}
+.pause-cast-label {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  color: rgba(255, 255, 255, .62);
+  font-size: calc(var(--user-scale) * 18px);
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: 0.34em;
+  text-indent: 0.34em;
+  text-transform: uppercase;
+}
 .pause-cast-list {
+  flex: 1 1 auto;
+  min-width: 0;
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  grid-template-rows: repeat(5, auto);
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, calc(var(--user-scale) * 320px));
-  column-gap: calc(var(--user-scale) * 32px);
-  row-gap: calc(var(--user-scale) * 14px);
-}
-.pause-cast-member {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   gap: calc(var(--user-scale) * 16px);
-  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.pause-cast-list::-webkit-scrollbar { display: none; }
+.pause-cast-member {
+  position: relative;
+  flex: 1 1 0;
+  min-width: calc(var(--user-scale) * 144px);
+  max-width: calc(var(--user-scale) * 224px);
+  height: calc(var(--user-scale) * 228px);
+  border-radius: calc(var(--user-scale) * 12px);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, .15);
+  background: rgba(255, 255, 255, .06);
+  box-shadow: 0 calc(var(--user-scale) * 6px) calc(var(--user-scale) * 18px) rgba(0, 0, 0, .35);
 }
 .pause-cast-photo {
-  flex: 0 0 auto;
-  width: calc(var(--user-scale) * 68px);
-  height: calc(var(--user-scale) * 68px);
-  border-radius: 50%;
-  object-fit: cover;
-  object-position: center 20%;
-  background: rgba(255, 255, 255, .12);
-  box-shadow: 0 calc(var(--user-scale) * 4px) calc(var(--user-scale) * 14px) rgba(0, 0, 0, .35);
   display: grid;
   place-items: center;
-  color: rgba(255, 255, 255, .78);
-  font-size: calc(var(--user-scale) * 20px);
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  background: linear-gradient(160deg, rgba(255, 255, 255, .12), rgba(255, 255, 255, .04));
+  color: rgba(255, 255, 255, .72);
+  font-size: calc(var(--user-scale) * 34px);
   font-weight: 600;
 }
 .pause-cast-text {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  padding:
+    calc(var(--user-scale) * 44px)
+    calc(var(--user-scale) * 12px)
+    calc(var(--user-scale) * 11px);
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, .64) 50%,
+    rgba(0, 0, 0, .94) 100%
+  );
 }
 .pause-cast-name,
 .pause-cast-role {
@@ -5005,38 +5293,42 @@ svg {
 }
 .pause-cast-name {
   color: #fff;
-  font-size: calc(var(--user-scale) * 18px);
-  line-height: 1.3;
+  font-size: calc(var(--user-scale) * 16px);
+  line-height: 1.25;
   font-weight: 600;
 }
 .pause-cast-role {
-  color: #b8b8b8;
-  font-size: calc(var(--user-scale) * 14px);
-  line-height: 1.3;
+  margin-top: calc(var(--user-scale) * 2px);
+  color: rgba(255, 255, 255, .68);
+  font-size: calc(var(--user-scale) * 13px);
+  line-height: 1.25;
 }
 .pause-logo {
-  width: min(calc(var(--user-scale) * 360px), 62vw);
-  height: calc(var(--user-scale) * 96px);
-  margin-top: calc(var(--user-scale) * 12px);
+  width: min(calc(var(--user-scale) * 768px), 68vw);
+  height: calc(var(--user-scale) * 202px);
+  margin-top: 0;
 }
 .pause-title {
-  margin-top: calc(var(--user-scale) * 12px);
-  font-size: max(calc(var(--title) * 1.8), calc(var(--user-scale) * 32px));
+  margin-top: 0;
+  font-size: max(calc(var(--title) * 2.88), calc(var(--user-scale) * 65px));
 }
 .pause-episode-line {
-  margin-top: calc(var(--user-scale) * 12px);
-  font-size: calc(var(--user-scale) * 22px);
+  column-gap: calc(var(--user-scale) * 14px);
+  row-gap: calc(var(--user-scale) * 5px);
+  margin-top: calc(var(--user-scale) * 22px);
+  font-size: calc(var(--user-scale) * 31px);
 }
-.pause-episode-separator { margin: 0 calc(var(--user-scale) * 6px); }
 .pause-description {
+  width: min(calc(var(--user-scale) * 1060px), 62vw);
   margin-top: calc(var(--user-scale) * 16px);
-  font-size: calc(var(--user-scale) * 18px);
-  line-height: calc(var(--user-scale) * 24px);
+  font-size: calc(var(--user-scale) * 24px);
+  line-height: calc(var(--user-scale) * 34px);
 }
 .pause-source {
+  width: min(calc(var(--user-scale) * 1060px), 62vw);
   gap: calc(var(--user-scale) * 8px);
-  margin-top: calc(var(--user-scale) * 14px);
-  font-size: calc(var(--user-scale) * 15px);
+  margin-top: calc(var(--user-scale) * 16px);
+  font-size: calc(var(--user-scale) * 18px);
 }
 
 /* .side-control never got a scaled box, so it kept the flat 48x48 from the desktop transport
@@ -5077,16 +5369,19 @@ svg {
   inset-inline: calc(var(--user-scale) * 14px);
   width: calc(100% - (var(--user-scale) * 28px));
 }
-.scrub::-webkit-slider-runnable-track { height: calc(var(--user-scale) * 3px); }
+.scrub::-webkit-slider-runnable-track {
+  height: calc(var(--user-scale) * 4px);
+  border-radius: 999px;
+}
 /* .scrub is squashed by scaleY(--slider-scale) (.72-.82), which flattened the thumb into an
-   ellipse; the height is authored pre-squash so it lands as a 9px circle. The margin re-centres
-   that taller box on the 3px track in the same unscaled space. The radius must be 50%, not a
+   ellipse; the height is authored pre-squash so it lands as an 11px circle. The margin re-centres
+   that taller box on the 4px track in the same unscaled space. The radius must be 50%, not a
    large px value: on a non-square box 999px clamps to a stadium (straight sides), and a squashed
    stadium is still not a circle -- only a squashed ellipse is. */
 .scrub::-webkit-slider-thumb {
-  width: calc(var(--user-scale) * 9px);
-  height: calc(var(--user-scale) * 9px / var(--slider-scale));
-  margin-top: calc((var(--user-scale) * 3px - var(--user-scale) * 9px / var(--slider-scale)) / 2);
+  width: calc(var(--user-scale) * 11px);
+  height: calc(var(--user-scale) * 11px / var(--slider-scale));
+  margin-top: calc((var(--user-scale) * 4px - var(--user-scale) * 11px / var(--slider-scale)) / 2);
   border-radius: 50%;
   border: 0;
   background: rgba(255, 255, 255, .96);
@@ -5095,17 +5390,22 @@ svg {
     0 calc(var(--user-scale) * 1px) calc(var(--user-scale) * 3px) rgba(0, 0, 0, .36);
   transform: scale(1);
   transition:
-    transform 130ms var(--ease-out),
-    box-shadow 130ms ease,
-    background-color 130ms ease;
+    transform 160ms var(--ease-spring),
+    box-shadow 160ms ease,
+    background-color 140ms ease;
 }
-.scrub:hover::-webkit-slider-thumb { transform: scale(1.22); }
+.scrub:hover::-webkit-slider-thumb {
+  transform: scale(1.26);
+  box-shadow:
+    0 0 0 calc(var(--user-scale) * 2.5px) rgba(255, 255, 255, .12),
+    0 calc(var(--user-scale) * 1px) calc(var(--user-scale) * 4px) rgba(0, 0, 0, .40);
+}
 .scrub:active::-webkit-slider-thumb {
   background: #fff;
-  transform: scale(1.38);
+  transform: scale(1.42);
   box-shadow:
-    0 0 0 calc(var(--user-scale) * 3px) rgba(255, 255, 255, .14),
-    0 calc(var(--user-scale) * 1px) calc(var(--user-scale) * 4px) rgba(0, 0, 0, .42);
+    0 0 0 calc(var(--user-scale) * 4px) rgba(255, 255, 255, .18),
+    0 calc(var(--user-scale) * 1px) calc(var(--user-scale) * 5px) rgba(0, 0, 0, .44);
 }
 .desktop-control-row {
   min-height: calc(var(--user-scale) * 58px);
@@ -5385,6 +5685,8 @@ svg {
 /* Final responsive overrides that must follow the compact PiP and episode-rail rules above. */
 @media (max-height: 419px) {
   .pause-metadata-content { padding-top: calc(var(--user-scale) * 24px); }
+  .pause-cast,
+  .pause-status-pill { display: none; }
 }
 @media (max-height: 339px) {
   .pause-metadata-content { padding-bottom: calc(var(--user-scale) * 24px); }
@@ -5544,6 +5846,9 @@ svg {
 .player.minimal-hud {
   --slider-bottom: calc(var(--user-scale) * 14px);
   --side-icon: calc(var(--user-scale) * var(--control-icon-scale) * 24px);
+}
+.player.minimal-hud .next-episode-card {
+  bottom: calc(var(--slider-bottom) + var(--slider-touch) + 56px + env(safe-area-inset-bottom));
 }
 .player.minimal-hud .timeline-row {
   grid-template-columns: minmax(0, 1fr);
@@ -5707,13 +6012,11 @@ svg {
   gap: calc(var(--user-scale) * 6px);
   padding: 0 calc(var(--user-scale) * 10px);
 }
-/* The skip prompt and next-episode card float just above the bar, so on the pills layout they wear
-   the same pill rather than the near-opaque card the other layouts use, which read as a different
-   UI sitting on top of this one. Same tint, edge and blur as the bar; the skip prompt matches its
-   height too. The next-episode card is taller (it carries a thumbnail), so it stays fully round
-   with a pill-shaped thumbnail to echo the ends. */
-.player.minimal-hud.minimal-pills .skip-prompt,
-.player.minimal-hud.minimal-pills .next-episode-card {
+/* The skip prompt floats just above the bar, so on the pills layout it wears the same pill rather
+   than the near-opaque card the other layouts use, which read as a different UI sitting on top of
+   this one. Same tint, edge, blur and height as the bar. The next-episode card is the same 16:9
+   thumbnail card in every layout (see the end of this file). */
+.player.minimal-hud.minimal-pills .skip-prompt {
   border: 0;
   border-radius: 999px;
   background: rgba(28, 28, 34, .26);
@@ -5733,18 +6036,6 @@ svg {
   margin: 0 calc(var(--user-scale) * 18px) calc(var(--user-scale) * 6px);
   border-radius: 999px;
 }
-.player.minimal-hud.minimal-pills .next-episode-card {
-  padding: calc(var(--user-scale) * 6px) calc(var(--user-scale) * 7px);
-}
-.player.minimal-hud.minimal-pills .next-episode-thumb { border-radius: 999px; }
-.player.minimal-hud.minimal-pills .next-episode-action {
-  border: 0;
-  background: rgba(255, 255, 255, .1);
-  padding: calc(var(--user-scale) * 7px) calc(var(--user-scale) * 12px);
-}
-.player.minimal-hud.minimal-pills .next-episode-card.playable:hover .next-episode-action {
-  background: rgba(255, 255, 255, .18);
-}
 
 /* Ultra layout (the "Player Controls Layout: Ultra Minimal" setting -> .player.ultra-hud).
    The bar is reduced to the seek line flanked by the position and duration readouts, and a
@@ -5758,6 +6049,9 @@ svg {
    grid sizing above must not re-widen the row. */
 .player.ultra-hud {
   --slider-bottom: calc(var(--user-scale) * 10px);
+}
+.player.ultra-hud .next-episode-card {
+  bottom: calc(var(--slider-bottom) + var(--slider-touch) + 54px + env(safe-area-inset-bottom));
 }
 /* The picture carries most of the frame here; the edge gradient only needs to keep the seek line
    and the two glyphs legible. */
@@ -5912,6 +6206,9 @@ svg {
 .player.official-hud {
   --slider-bottom: calc(var(--user-scale) * 28px);
 }
+.player.official-hud .next-episode-card {
+  bottom: calc(var(--slider-bottom) + var(--slider-touch) + 84px + env(safe-area-inset-bottom));
+}
 .player.official-hud .progress {
   left: calc(var(--user-scale) * 28px);
   right: calc(var(--user-scale) * 28px);
@@ -5926,7 +6223,7 @@ svg {
    a 5 CSS px target on a 1080p screen. The row gap below is shortened by the difference so the
    visible track-to-buttons spacing still matches upstream's 16px. */
 .player.official-hud .timeline {
-  height: calc(var(--user-scale) * 22px);
+  height: calc(var(--user-scale) * 26px);
 }
 .player.official-hud .scrub {
   inset: 0;
@@ -5936,7 +6233,7 @@ svg {
   cursor: pointer;
 }
 .player.official-hud .scrub::-webkit-slider-runnable-track {
-  height: calc(var(--user-scale) * 10px);
+  height: calc(var(--user-scale) * 12px);
   border-radius: 999px;
   /* Upstream paints the played part with the theme gradient when there is one, white otherwise;
      the buffered band between played and unplayed is this fork's and is kept. */
@@ -5949,13 +6246,13 @@ svg {
       var(--theme-timeline-buffered, rgba(255, 255, 255, .45)) var(--progress, 0%) var(--buffered, 0%),
       var(--theme-timeline-track) var(--buffered, 0%) 100%);
 }
-/* No handle upstream; the thumb stays as a transparent 10px box so the input still maps its value
+/* No handle upstream; the thumb stays as a transparent 12px box so the input still maps its value
    the same way and drags from anywhere on the strip. */
 .player.official-hud .scrub::-webkit-slider-thumb,
 .player.official-hud .scrub:hover::-webkit-slider-thumb,
 .player.official-hud .scrub:active::-webkit-slider-thumb {
-  width: calc(var(--user-scale) * 10px);
-  height: calc(var(--user-scale) * 10px);
+  width: calc(var(--user-scale) * 12px);
+  height: calc(var(--user-scale) * 12px);
   margin-top: 0;
   opacity: 0;
   box-shadow: none;
@@ -7074,30 +7371,10 @@ svg {
 .iptv-group-row.selected { color: #fff; font-weight: 700; background: var(--theme-selected-surface, rgba(47,111,237,.25)); }
 .iptv-group-count { color: rgba(255,255,255,.5); font-size: 13px; }
 
-/* Next-episode card, one piece: thumbnail and text only. The whole card is the button, so there is
-   no separate Play control. The width stays fixed so the card doesn't grow and shrink with the
-   episode title; long titles ellipsize. Declared last so it applies to every layout, pills
-   included. The action label element stays in the markup because the script still writes to it. */
-.next-episode-card {
-  width: min(calc(var(--user-scale) * 292px), calc(100vw - (var(--hp) * 2)));
-  max-width: none;
-  padding: calc(var(--user-scale) * 6px) calc(var(--user-scale) * 20px) calc(var(--user-scale) * 6px) calc(var(--user-scale) * 6px);
-}
-.next-episode-copy {
-  padding-left: calc(var(--user-scale) * 12px);
-  text-align: left;
-}
-.next-episode-action {
-  display: none;
-}
-/* With no button, the card itself answers the pointer. */
+/* Next-episode card: full-bleed 16:9 thumbnail card, uniform across every HUD layout (including
+   minimal-pills). The whole card is clickable; the frosted top-right badge shows Play/Unaired. */
 .next-episode-card.playable {
   cursor: pointer;
-}
-.next-episode-card.playable:hover {
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22);
-  /* Layered over each layout's own fill rather than replacing it. */
-  background-image: linear-gradient(rgba(255, 255, 255, .07), rgba(255, 255, 255, .07));
 }
 
 /* ── Glass modals ────────────────────────────────────────────────────────────────────────────
@@ -8495,6 +8772,10 @@ svg {
 .context-menu-quick-tile.is-on { background: rgba(255, 255, 255, .14); }
 .context-menu-quick-tile.is-on .context-menu-quick-value { color: #fff; }
 .youtube-video .context-menu-quick-tile[data-youtube-hidden] { display: none; }
+/* The mouse menu lists the quick actions in a "Quick actions" flyout instead (2026-11-16); the centred sheet keeps the
+ * grid and has no flyout row. */
+.player:not(.tv-menus) .context-menu-quick { display: none; }
+.player.tv-menus .context-menu-quick-section { display: none; }
 
 .player.tv-menus .context-menu-quick {
   gap: calc(var(--panel-scale) * 6px);

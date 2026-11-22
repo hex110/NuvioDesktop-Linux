@@ -28,6 +28,11 @@ import com.nuvio.app.features.tracking.resolveContinueWatchingSource
 import com.nuvio.app.features.tracking.resolveLibrarySource
 import com.nuvio.app.features.tracking.trackingProvider
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
+import com.nuvio.app.features.addons.ADDON_LIBRARY_RESOURCE
+import com.nuvio.app.features.addons.AddonEventDispatcher
+import com.nuvio.app.features.addons.AddonLibraryAction
+import com.nuvio.app.features.servers.ServerWatched
+import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -393,8 +398,22 @@ object WatchedRepository {
                                 "${provider.providerId.storageId} no longer has after a reset"
                         }
                     }
-                    if (pruned.size != itemsByKey.size || pruned != itemsByKey) {
-                        itemsByKey = pruned.toMutableMap()
+                    // A full read is the provider's whole history: a row this provider imported that it no longer
+                    // reports was un-marked there, and stays ticked here otherwise (an un-marked episode kept Up
+                    // Next on the one after it through every resync, Nov 16). Delta reads cannot tell, so only then.
+                    val current = if (fullRead) {
+                        pruneUnreportedImports(pruned, provider.providerId.storageId, reportedKeys, imported.size)
+                    } else {
+                        pruned
+                    }
+                    if (current.size != pruned.size) {
+                        log.i {
+                            "Provider history import: dropped ${pruned.size - current.size} imported tick(s) " +
+                                "${provider.providerId.storageId} no longer reports"
+                        }
+                    }
+                    if (current.size != itemsByKey.size || current != itemsByKey) {
+                        itemsByKey = current.toMutableMap()
                         changed = true
                     }
                 }
@@ -654,7 +673,45 @@ object WatchedRepository {
         items.filter { it.isEpisode }.map { it.id }.distinct().forEach {
             ContinueWatchingPreferencesRepository.removeDismissedNextUpKeysForContent(it)
         }
+        val changedItems = if (AddonEventDispatcher.hasEnabledAddonFor(ADDON_LIBRARY_RESOURCE)) {
+            items.filterNot { isWatched(it.id, it.type, it.season, it.episode) }
+        } else {
+            emptyList()
+        }
         markWatched(items = items, remoteSync = WatchedRemoteSync.Manual)
+        emitAddonWatchedEvents(changedItems, AddonLibraryAction.WATCHED)
+    }
+
+    /** Stremio `library` watched/unwatched events for tracking addons (upstream 964ecfd8d). */
+    private fun emitAddonWatchedEvents(items: Collection<WatchedItem>, action: AddonLibraryAction) {
+        items.groupBy { it.type to it.id }.forEach { (key, groupItems) ->
+            val (type, id) = key
+            if (groupItems.any { !it.isEpisode }) {
+                AddonEventDispatcher.library(type = type, id = id, action = action)
+            } else {
+                AddonEventDispatcher.libraryVideos(
+                    type = type,
+                    id = id,
+                    action = action,
+                    videoIds = groupItems.map { item ->
+                        buildPlaybackVideoId(
+                            parentMetaId = item.id,
+                            seasonNumber = item.season,
+                            episodeNumber = item.episode,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    /** Watched state read from a media server: kept here only, sent nowhere. */
+    internal fun markWatchedLocally(items: Collection<WatchedItem>) {
+        markWatched(items = items, remoteSync = WatchedRemoteSync.Skip, syncRemote = false)
+    }
+
+    internal fun unmarkWatchedLocally(items: Collection<WatchedItem>) {
+        unmarkWatched(items = items, syncRemote = false)
     }
 
     internal fun markWatchedFromPlaybackCompletion(item: WatchedItem, syncRemote: Boolean = true) {
@@ -710,7 +767,13 @@ object WatchedRepository {
     }
 
     fun unmarkWatched(items: Collection<WatchedItem>) {
+        val changedItems = if (AddonEventDispatcher.hasEnabledAddonFor(ADDON_LIBRARY_RESOURCE)) {
+            items.filter { isWatched(it.id, it.type, it.season, it.episode) }
+        } else {
+            emptyList()
+        }
         unmarkWatched(items = items, syncRemote = true)
+        emitAddonWatchedEvents(changedItems, AddonLibraryAction.UNWATCHED)
     }
 
     private fun unmarkWatched(
@@ -821,9 +884,16 @@ object WatchedRepository {
     }
 
     private fun pushMarksToServer(
-        items: Collection<WatchedItem>,
+        allItems: Collection<WatchedItem>,
         remoteSync: WatchedRemoteSync,
     ) {
+        // Media servers: a server's own title is marked on that server and nowhere else; a manual
+        // mark on a catalog title is mirrored to the servers that have it (upstream ServerWatched).
+        val (serverItems, items) = allItems.partition(ServerWatched::isServerItem)
+        if (remoteSync == WatchedRemoteSync.Manual) {
+            if (serverItems.isNotEmpty()) syncScope.launch { ServerWatched.apply(serverItems, played = true) }
+            ServerWatched.mirror(items, played = true)
+        }
         syncScope.launch {
             runCatching {
                 if (items.isEmpty()) return@runCatching
@@ -850,7 +920,10 @@ object WatchedRepository {
         }
     }
 
-    private fun pushDeleteToServer(items: Collection<WatchedItem>) {
+    private fun pushDeleteToServer(allItems: Collection<WatchedItem>) {
+        val (serverItems, items) = allItems.partition(ServerWatched::isServerItem)
+        if (serverItems.isNotEmpty()) syncScope.launch { ServerWatched.apply(serverItems, played = false) }
+        ServerWatched.mirror(items, played = false)
         syncScope.launch {
             runCatching {
                 if (items.isEmpty()) return@runCatching
@@ -1266,6 +1339,25 @@ internal fun mergeWatchedItemsAdditively(
         }
     }
     return merged
+}
+
+/**
+ * [items] minus the rows [providerStorageId] imported that its full history ([reportedKeys], alias keys included)
+ * no longer has: episodes un-marked on the service. The user's own ticks (no [WatchedItem.importedFrom]) and other
+ * providers' rows are never touched. An empty read ([reportedCount] 0) removes nothing: a service answering with
+ * nothing at all is far likelier to be failing than to have had every episode un-marked.
+ */
+internal fun pruneUnreportedImports(
+    items: Map<String, WatchedItem>,
+    providerStorageId: String,
+    reportedKeys: Set<String>,
+    reportedCount: Int,
+): Map<String, WatchedItem> {
+    if (reportedCount == 0) return items
+    return items.filterValues { item ->
+        !item.importedFrom.equals(providerStorageId, ignoreCase = true) ||
+            watchedItemKey(item.type, item.id, item.season, item.episode) in reportedKeys
+    }
 }
 
 /**

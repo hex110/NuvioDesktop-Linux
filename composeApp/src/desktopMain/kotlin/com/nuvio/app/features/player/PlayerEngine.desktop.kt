@@ -738,6 +738,11 @@ private fun NativePlayerSurface(
         controller.isAnimeContentDetected = isAnimeContent
     }
 
+    // fork:faststream-optin - the YouTube watch page's FastStream button.
+    LaunchedEffect(controller) {
+        com.nuvio.app.features.youtube.YouTubeFastStream.toggleRequests.collect { on -> controller.setFastStream(on) }
+    }
+
     LaunchedEffect(
         controller,
         playbackAttemptId,
@@ -754,6 +759,17 @@ private fun NativePlayerSurface(
             return@LaunchedEffect
         }
         delay(16L)
+        // A link that may resolve to a provider's placeholder clip waits for the probe, and is not
+        // opened at all when it is one: failover's replacement re-runs this effect instead.
+        if (
+            (isProviderPlaybackEndpoint(sourceUrl) || isExplicitProviderDiagnosticVideoUrl(sourceUrl)) &&
+            !ProviderProbeGate.awaitAttach(sourceUrl)
+        ) {
+            BingeAdvanceLog.i {
+                "desktop attach skipped attemptId=$playbackAttemptId: placeholder link, failover replacing it"
+            }
+            return@LaunchedEffect
+        }
         PlaybackStartTrace.mark("playerAttach")
         // The attach below uses the last reading; this one reaches the profile pass when it lands.
         NvidiaRtxDriverState.refreshAsync()
@@ -800,7 +816,13 @@ private fun NativePlayerSurface(
                     " playbackHost=${PlaybackRedirectResolver.hostOf(resolution.playbackUrl)}" +
                     " redirect=${resolution.outcome.name.lowercase()}/${resolution.hops}" +
                     (if (warmedResolution) " warmed=yes" else "") +
-                    " sourceUrl=${com.nuvio.app.features.iptv.redactIptvCredentials(sourceUrl).takeLast(48)}",
+                    // Media-server links carry their access token in the query (Jellyfin/Emby api_key,
+                    // Plex X-Plex-Token): masked before the tail is taken, as users send these logs in.
+                    " sourceUrl=${
+                        com.nuvio.app.features.iptv.redactIptvCredentials(sourceUrl)
+                            .replace(PlaybackUrlTokenPattern, "$1=***")
+                            .takeLast(48)
+                    }",
             )
         }
         fun attachWith(
@@ -1539,6 +1561,19 @@ private fun NativePlayerSurface(
             }
             latestOnSnapshot.value(snapshot)
             delay(500L)
+        }
+    }
+
+    // fork:usenet - times each seek or stall of a Usenet session to 0.1 s and logs what the
+    // engine did meanwhile (UsenetSeekProbe). Its own loop, so the 500 ms snapshot cadence the
+    // rest of the player relies on is unchanged; nothing runs for other sources.
+    LaunchedEffect(controller, playbackAttemptId, sourceUrl) {
+        if (!com.nuvio.app.features.usenet.UsenetEngine.isSessionUrl(sourceUrl)) return@LaunchedEffect
+        while (true) {
+            if (startedAttemptId.value == playbackAttemptId) {
+                com.nuvio.app.features.usenet.UsenetSeekProbe.onSnapshot(sourceUrl, controller.snapshotOffUiThread())
+            }
+            delay(100L)
         }
     }
 
@@ -2314,3 +2349,6 @@ private fun voicePillText(state: com.nuvio.app.features.voice.VoiceSessionState)
         com.nuvio.app.features.voice.VoiceSessionState.Idle -> null
     }
 }
+
+/** Access tokens in a playback URL query (media servers, generic token params), for log lines. */
+private val PlaybackUrlTokenPattern = Regex("""(?i)\b(api_key|x-plex-token|access_token|token)=[^&#\s]+""")

@@ -73,6 +73,7 @@ import com.nuvio.app.core.ui.NuvioAnimatedWatchedBadge
 import com.nuvio.app.core.ui.NuvioCardDepthSurface
 import com.nuvio.app.core.ui.nuvioCardDepth
 import com.nuvio.app.core.ui.nuvioPosterHighlight
+import com.nuvio.app.core.ui.smoothBorder
 import com.nuvio.app.core.ui.NuvioProgressBar
 import com.nuvio.app.core.ui.NuvioShelfItemSlot
 import com.nuvio.app.core.ui.desktopHorizontalListNavigation
@@ -1227,23 +1228,28 @@ private fun EpisodeHorizontalCard(
             ?.let(::formatEpisodeRating)
     }
     val formattedDate = remember(video.released) { video.released?.let { formatEpisodeThumbnailDate(it) } }
+    val episodeBorderColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (isPickingSource) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            Color.White.copy(alpha = 0.12f)
+        },
+        animationSpec = androidx.compose.animation.core.tween(150),
+        label = "episode_card_border",
+    )
     Box(
         modifier = Modifier
             .width(metrics.cardWidth)
             .height(metrics.cardHeight)
-            .nuvioPosterHighlight(metrics.cornerRadius)
-            .clip(cardShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .nuvioPosterHighlight(metrics.cornerRadius, artworkUrl = video.thumbnail ?: fallbackImage)
             .nuvioCardDepth(cardShape, NuvioCardDepthSurface.Episodes)
-            .border(
+            .smoothBorder(
                 width = if (isPickingSource) 2.dp else 1.dp,
-                color = if (isPickingSource) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    Color.White.copy(alpha = 0.12f)
-                },
+                color = episodeBorderColor,
                 shape = cardShape,
             )
+            .clip(cardShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
             .combinedClickable(
                 enabled = onClick != null || onLongPress != null,
                 onClick = { onClick?.invoke() },
@@ -1528,16 +1534,19 @@ private fun CompactTrailerLandscapeCard(
     height: Dp,
     onClick: () -> Unit,
 ) {
+    val thumbnailUrl = "https://img.youtube.com/vi/${trailer.key}/hqdefault.jpg"
     Box(
         modifier = Modifier
             .width(width)
             .height(height)
+            // The shelf's highlight, as on posters (ahead of the clip: see nuvioPosterHighlight).
+            .nuvioPosterHighlight(12.dp, artworkUrl = thumbnailUrl)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
             .clickable(onClick = onClick),
     ) {
         AsyncImage(
-            model = "https://img.youtube.com/vi/${trailer.key}/hqdefault.jpg",
+            model = thumbnailUrl,
             contentDescription = trailer.displayName ?: trailer.name,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
@@ -1689,10 +1698,14 @@ private fun CompactMetaPreviewLandscapeCard(
     /** False when the row draws the reason below the card instead. */
     showReason: Boolean = true,
 ) {
+    val artworkUrl = item.landscapePoster ?: item.banner ?: item.posterFallback ?: item.poster
     Box(
         modifier = Modifier
             .width(width)
             .height(height)
+            // The shelf's highlight, as on posters (More like this, Collection and Same cast had only the enlarge,
+            // which Glow drops; ahead of the clip: see nuvioPosterHighlight).
+            .nuvioPosterHighlight(12.dp, artworkUrl = artworkUrl)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
             .clickable(onClick = onClick),
@@ -1702,7 +1715,7 @@ private fun CompactMetaPreviewLandscapeCard(
         // same rule the shelf's landscape cards follow (see `landscapeCardTitleOverlay`).
         val artIncludesTitle = !item.landscapePoster.isNullOrBlank()
         AsyncImage(
-            model = item.landscapePoster ?: item.banner ?: item.posterFallback ?: item.poster,
+            model = artworkUrl,
             contentDescription = item.name,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
@@ -2191,7 +2204,7 @@ private fun EpisodeListCard(
         modifier = modifier
             .fillMaxWidth()
             .height(sizing.cardHeight)
-            .nuvioPosterHighlight(sizing.cardRadius)
+            .nuvioPosterHighlight(sizing.cardRadius, artworkUrl = video.thumbnail ?: fallbackImage)
             .clip(cardShape)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
             .border(

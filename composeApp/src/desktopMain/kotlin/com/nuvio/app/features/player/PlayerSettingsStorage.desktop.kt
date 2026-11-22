@@ -35,6 +35,7 @@ internal actual object PlayerSettingsStorage {
     private const val desktopHudButtonOrderKey = "desktop_hud_button_order"
     private const val desktopAlwaysShowClockEnabledKey = "desktop_always_show_clock_enabled"
     private const val desktopPauseOverlaySourceEnabledKey = "desktop_pause_overlay_source_enabled"
+    private const val desktopPauseOverlayEnabledKey = "desktop_pause_overlay_enabled"
     private const val desktopPlaybackSpeedFineIncrementsEnabledKey = "desktop_playback_speed_fine_increments_enabled"
     private const val desktopPlayerScrollZonesEnabledKey = "desktop_player_scroll_zones_enabled"
     private const val desktopPlayerZoneInputKey = "desktop_player_zone_input"
@@ -102,6 +103,7 @@ internal actual object PlayerSettingsStorage {
     private const val skipIntroEnabledKey = "skip_intro_enabled"
     private const val skipAutoAcceptModeKey = "skip_auto_accept_mode"
     private const val skipMovieCreditsToPostCreditsKey = "skip_movie_credits_to_post_credits"
+    private const val skipAutoAcceptOutrosKey = "skip_auto_accept_outros"
     private const val stripSdhSubtitlesKey = "strip_sdh_subtitles"
     private const val automaticSubtitleSyncEnabledKey = "automatic_subtitle_sync_enabled"
     private const val animeSkipEnabledKey = "animeskip_enabled"
@@ -112,6 +114,7 @@ internal actual object PlayerSettingsStorage {
     private const val skipDbApiKeyKey = "skipdb_api_key"
     private const val introSubmitEnabledKey = "intro_submit_enabled"
     private const val streamAutoPlayNextEpisodeEnabledKey = "stream_auto_play_next_episode_enabled"
+    private const val nextEpisodeSkipCountdownKey = "next_episode_skip_countdown"
     private const val streamAutoPlayManualNextEpisodeKey = "stream_auto_play_manual_next_episode"
     private const val streamAutoPlayPreferBingeGroupKey = "stream_auto_play_prefer_binge_group"
     private const val streamAutoPlayReuseBingeGroupKey = "stream_auto_play_reuse_binge_group"
@@ -230,11 +233,13 @@ internal actual object PlayerSettingsStorage {
         skipIntroEnabledKey,
         skipAutoAcceptModeKey,
         skipMovieCreditsToPostCreditsKey,
+        skipAutoAcceptOutrosKey,
         stripSdhSubtitlesKey,
         automaticSubtitleSyncEnabledKey,
         animeSkipEnabledKey,
         animeSkipClientIdKey,
         streamAutoPlayNextEpisodeEnabledKey,
+        nextEpisodeSkipCountdownKey,
         streamAutoPlayManualNextEpisodeKey,
         streamAutoPlayPreferBingeGroupKey,
         streamAutoPlayReuseBingeGroupKey,
@@ -308,6 +313,9 @@ internal actual object PlayerSettingsStorage {
     actual fun loadDesktopPauseOverlaySourceEnabled(): Boolean? = loadBoolean(desktopPauseOverlaySourceEnabledKey)
     actual fun saveDesktopPauseOverlaySourceEnabled(enabled: Boolean) =
         saveBoolean(desktopPauseOverlaySourceEnabledKey, enabled)
+    actual fun loadDesktopPauseOverlayEnabled(): Boolean? = loadBoolean(desktopPauseOverlayEnabledKey)
+    actual fun saveDesktopPauseOverlayEnabled(enabled: Boolean) =
+        saveBoolean(desktopPauseOverlayEnabledKey, enabled)
     actual fun loadDesktopPlaybackSpeedFineIncrementsEnabled(): Boolean? = loadBoolean(desktopPlaybackSpeedFineIncrementsEnabledKey)
     actual fun saveDesktopPlaybackSpeedFineIncrementsEnabled(enabled: Boolean) = saveBoolean(desktopPlaybackSpeedFineIncrementsEnabledKey, enabled)
     actual fun loadDesktopPlayerScrollZonesEnabled(): Boolean? = loadBoolean(desktopPlayerScrollZonesEnabledKey)
@@ -473,6 +481,8 @@ internal actual object PlayerSettingsStorage {
     actual fun saveSkipAutoAcceptMode(mode: String) = saveString(skipAutoAcceptModeKey, mode)
     actual fun loadSkipMovieCreditsToPostCredits(): Boolean? = loadBoolean(skipMovieCreditsToPostCreditsKey)
     actual fun saveSkipMovieCreditsToPostCredits(enabled: Boolean) = saveBoolean(skipMovieCreditsToPostCreditsKey, enabled)
+    actual fun loadSkipAutoAcceptOutros(): Boolean? = loadBoolean(skipAutoAcceptOutrosKey)
+    actual fun saveSkipAutoAcceptOutros(enabled: Boolean) = saveBoolean(skipAutoAcceptOutrosKey, enabled)
     actual fun loadStripSdhSubtitles(): Boolean? = loadBoolean(stripSdhSubtitlesKey)
     actual fun saveStripSdhSubtitles(enabled: Boolean) = saveBoolean(stripSdhSubtitlesKey, enabled)
     actual fun loadAutomaticSubtitleSyncEnabled(): Boolean? = loadBoolean(automaticSubtitleSyncEnabledKey)
@@ -491,6 +501,8 @@ internal actual object PlayerSettingsStorage {
     actual fun saveIntroSubmitEnabled(enabled: Boolean) = saveBoolean(introSubmitEnabledKey, enabled)
     actual fun loadStreamAutoPlayNextEpisodeEnabled(): Boolean? = loadBoolean(streamAutoPlayNextEpisodeEnabledKey)
     actual fun saveStreamAutoPlayNextEpisodeEnabled(enabled: Boolean) = saveBoolean(streamAutoPlayNextEpisodeEnabledKey, enabled)
+    actual fun loadNextEpisodeSkipCountdown(): Boolean? = loadBoolean(nextEpisodeSkipCountdownKey)
+    actual fun saveNextEpisodeSkipCountdown(enabled: Boolean) = saveBoolean(nextEpisodeSkipCountdownKey, enabled)
     actual fun loadStreamAutoPlayManualNextEpisode(): Boolean? = loadBoolean(streamAutoPlayManualNextEpisodeKey)
     actual fun saveStreamAutoPlayManualNextEpisode(enabled: Boolean) = saveBoolean(streamAutoPlayManualNextEpisodeKey, enabled)
     actual fun loadStreamAutoPlayPreferBingeGroup(): Boolean? = loadBoolean(streamAutoPlayPreferBingeGroupKey)
@@ -547,6 +559,8 @@ internal actual object PlayerSettingsStorage {
     actual fun saveDesktopInverseToneMappingEnabled(enabled: Boolean) = saveBoolean("desktop_inverse_tone_mapping_enabled", enabled)
     actual fun loadDesktopInverseToneMappingPeakNits(): Int? = loadInt("desktop_inverse_tone_mapping_peak_nits")
     actual fun saveDesktopInverseToneMappingPeakNits(nits: Int) = saveInt("desktop_inverse_tone_mapping_peak_nits", nits)
+    actual fun loadDesktopMatchDisplayRefreshRate(): Boolean? = loadBoolean("desktop_match_display_refresh_rate")
+    actual fun saveDesktopMatchDisplayRefreshRate(enabled: Boolean) = saveBoolean("desktop_match_display_refresh_rate", enabled)
     actual fun loadDesktopColorProfile(): String? = loadString(desktopColorProfileKey)
     actual fun saveDesktopColorProfile(profile: String) = saveString(desktopColorProfileKey, profile)
     actual fun loadDesktopColorContrast(): Int? = loadInt(desktopColorContrastKey)
@@ -701,11 +715,13 @@ internal actual object PlayerSettingsStorage {
         loadSkipIntroEnabled()?.let { put(skipIntroEnabledKey, encodeSyncBoolean(it)) }
         loadSkipAutoAcceptMode()?.let { put(skipAutoAcceptModeKey, encodeSyncString(it)) }
         loadSkipMovieCreditsToPostCredits()?.let { put(skipMovieCreditsToPostCreditsKey, encodeSyncBoolean(it)) }
+        loadSkipAutoAcceptOutros()?.let { put(skipAutoAcceptOutrosKey, encodeSyncBoolean(it)) }
         loadStripSdhSubtitles()?.let { put(stripSdhSubtitlesKey, encodeSyncBoolean(it)) }
         loadAutomaticSubtitleSyncEnabled()?.let { put(automaticSubtitleSyncEnabledKey, encodeSyncBoolean(it)) }
         loadAnimeSkipEnabled()?.let { put(animeSkipEnabledKey, encodeSyncBoolean(it)) }
         loadAnimeSkipClientId()?.let { put(animeSkipClientIdKey, encodeSyncString(it)) }
         loadStreamAutoPlayNextEpisodeEnabled()?.let { put(streamAutoPlayNextEpisodeEnabledKey, encodeSyncBoolean(it)) }
+        loadNextEpisodeSkipCountdown()?.let { put(nextEpisodeSkipCountdownKey, encodeSyncBoolean(it)) }
         loadStreamAutoPlayManualNextEpisode()?.let { put(streamAutoPlayManualNextEpisodeKey, encodeSyncBoolean(it)) }
         loadStreamAutoPlayPreferBingeGroup()?.let { put(streamAutoPlayPreferBingeGroupKey, encodeSyncBoolean(it)) }
         loadStreamAutoPlayReuseBingeGroup()?.let { put(streamAutoPlayReuseBingeGroupKey, encodeSyncBoolean(it)) }
@@ -798,6 +814,7 @@ internal actual object PlayerSettingsStorage {
         payload.decodeSyncBoolean(skipIntroEnabledKey)?.let(::saveSkipIntroEnabled)
         payload.decodeSyncString(skipAutoAcceptModeKey)?.let(::saveSkipAutoAcceptMode)
         payload.decodeSyncBoolean(skipMovieCreditsToPostCreditsKey)?.let(::saveSkipMovieCreditsToPostCredits)
+        payload.decodeSyncBoolean(skipAutoAcceptOutrosKey)?.let(::saveSkipAutoAcceptOutros)
         payload.decodeSyncBoolean(stripSdhSubtitlesKey)?.let(::saveStripSdhSubtitles)
         payload.decodeSyncBoolean(automaticSubtitleSyncEnabledKey)?.let(::saveAutomaticSubtitleSyncEnabled)
         payload.decodeSyncBoolean(animeSkipEnabledKey)?.let(::saveAnimeSkipEnabled)
@@ -806,6 +823,7 @@ internal actual object PlayerSettingsStorage {
         payload.decodeSyncString(skipDbApiKeyKey)?.let(::saveSkipDbApiKey)
         payload.decodeSyncBoolean(introSubmitEnabledKey)?.let(::saveIntroSubmitEnabled)
         payload.decodeSyncBoolean(streamAutoPlayNextEpisodeEnabledKey)?.let(::saveStreamAutoPlayNextEpisodeEnabled)
+        payload.decodeSyncBoolean(nextEpisodeSkipCountdownKey)?.let(::saveNextEpisodeSkipCountdown)
         payload.decodeSyncBoolean(streamAutoPlayManualNextEpisodeKey)?.let(::saveStreamAutoPlayManualNextEpisode)
         payload.decodeSyncBoolean(streamAutoPlayPreferBingeGroupKey)?.let(::saveStreamAutoPlayPreferBingeGroup)
         payload.decodeSyncBoolean(streamAutoPlayReuseBingeGroupKey)?.let(::saveStreamAutoPlayReuseBingeGroup)

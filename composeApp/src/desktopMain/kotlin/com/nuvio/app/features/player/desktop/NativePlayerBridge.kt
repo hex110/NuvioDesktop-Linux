@@ -89,6 +89,13 @@ internal object NativePlayerBridge {
     external fun requestSeekThumbnail(handle: Long, positionMs: Long)
     /** Linux bridge only (connection-speed sampling); other bridges throw UnsatisfiedLinkError. */
     external fun downloadRateBytesPerSecond(handle: Long): Long
+
+    /**
+     * fork:usenet - while [forSourceUrl] plays, seek thumbnails and the other side decoders open
+     * [auxiliaryUrl] instead (null: the source itself). Applies to the source playing now and to
+     * a create or replace with that source that follows.
+     */
+    external fun setAuxiliarySource(handle: Long, forSourceUrl: String, auxiliaryUrl: String?)
     external fun setCursorHidden(handle: Long, hidden: Boolean)
     external fun setPaused(handle: Long, paused: Boolean)
 
@@ -205,6 +212,12 @@ internal object NativePlayerBridge {
     /** fork:visualiser - makes [decodeAudioSpot] read the local file at [path] instead of the stream; null goes back to the stream. Windows bridge only. */
     external fun setAudioSpotFile(handle: Long, path: String?)
 
+    /**
+     * fork:live-tv-subtitles - runs one mpv command ([args], e.g. "dump-cache", start, end, file) synchronously and returns
+     * mpv's result (negative = error). Windows bridge only: elsewhere it throws UnsatisfiedLinkError.
+     */
+    external fun mpvCommand(handle: Long, args: Array<String>): Int
+
     /** The playing source's size over its duration; negative when unknown. */
     external fun speechSourceBytesPerSecond(handle: Long): Double
 
@@ -264,6 +277,14 @@ internal object NativePlayerBridge {
     external fun pollGamepads(slotMask: Int, out: IntArray): Int
 
     /**
+     * What the PlayStation pads read over raw HID should do themselves, applied on the next
+     * [pollGamepads]: [fullReports] asks a Bluetooth DualSense for its full report (the mic button
+     * is only in that one); [lightMode] 0 leaves the lights alone, 1 turns the light bar off, 2 sets
+     * it to [rgb] (0xRRGGBB); [playerLight] lights the player-1 light while lightMode is not 0.
+     */
+    external fun configureGamepads(fullReports: Boolean, lightMode: Int, rgb: Int, playerLight: Boolean)
+
+    /**
      * Milliseconds since the last keyboard or mouse input anywhere on the desktop (Windows'
      * `GetLastInputInfo`), or -1 if that could not be read. Controllers are not included; see
      * `DesktopScreensaver` for how they are folded in. Same reason for living here as
@@ -310,6 +331,19 @@ internal object NativePlayerBridge {
      * cannot be matched, never a guess from another display. See `DesktopHdrUiCompensation`.
      */
     external fun isWindowDisplayHdr(windowHwnd: Long): Boolean
+
+    /**
+     * Refresh rates the monitor [windowHwnd] sits on offers at its current resolution: element 0
+     * is the current rate, the rest are the choices. Empty when it cannot be read. See
+     * `DisplayRefreshMatch`.
+     */
+    external fun displayRefreshRates(windowHwnd: Long): IntArray
+
+    /**
+     * Temporarily switches that monitor to [hz] (never saved; Windows undoes it if the app ends).
+     * [hz] 0 puts back the user's own mode on whichever monitor was switched.
+     */
+    external fun setDisplayRefreshRate(windowHwnd: Long, hz: Int): Boolean
 
     val controlsPageUrl: String by lazy { controlsPageAssets.url }
     private val controlsPageAssets: ControlsPageAssets by lazy { exportControlsPageAssets() }

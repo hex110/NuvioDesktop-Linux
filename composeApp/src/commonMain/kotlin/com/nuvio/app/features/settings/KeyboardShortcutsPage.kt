@@ -65,7 +65,31 @@ import com.nuvio.app.features.input.gamepadBindingsVersion
 import com.nuvio.app.features.input.gamepadButtonTargetIds
 import com.nuvio.app.features.input.gamepadTargetChoices
 import com.nuvio.app.features.input.panelRingMouseState
+import com.nuvio.app.features.input.ControllerLightBar
+import com.nuvio.app.features.input.controllerLightBarState
+import com.nuvio.app.features.input.setControllerLightBar
+import com.nuvio.app.features.input.controllerPlayerLightState
+import com.nuvio.app.features.input.setControllerPlayerLight
+import nuvio.composeapp.generated.resources.gamepad_lights_section
+import nuvio.composeapp.generated.resources.gamepad_lights_note
+import nuvio.composeapp.generated.resources.gamepad_light_bar
+import nuvio.composeapp.generated.resources.gamepad_light_bar_description
+import nuvio.composeapp.generated.resources.gamepad_light_bar_leave
+import nuvio.composeapp.generated.resources.gamepad_light_bar_off
+import nuvio.composeapp.generated.resources.gamepad_light_bar_accent
+import nuvio.composeapp.generated.resources.gamepad_player_light
+import nuvio.composeapp.generated.resources.gamepad_player_light_description
 import com.nuvio.app.features.input.panelRingPadButtonChoices
+import com.nuvio.app.features.input.ControllerCursorSpeed
+import com.nuvio.app.features.input.controllerCursorButtonChoices
+import com.nuvio.app.features.input.controllerCursorButtonState
+import com.nuvio.app.features.input.controllerCursorSpeedState
+import com.nuvio.app.features.input.setControllerCursorButton
+import com.nuvio.app.features.input.setControllerCursorSpeed
+import com.nuvio.app.features.input.controllerCursorByDefaultState
+import com.nuvio.app.features.input.setControllerCursorByDefault
+import com.nuvio.app.features.input.controllerCursorHintState
+import com.nuvio.app.features.input.setControllerCursorHint
 import com.nuvio.app.features.input.panelRingPadButtonState
 import com.nuvio.app.features.input.panelRingSizeState
 import com.nuvio.app.features.input.resetGamepadButton
@@ -191,6 +215,10 @@ internal fun LazyListScope.keyboardShortcutsContent(isTablet: Boolean) {
 
     // Near the top: one binding for every panel is what spares learning the per-panel keys below.
     item(key = "keyboard-shortcuts-panel-ring") { PanelRingSection(isTablet = isTablet) }
+    if (gamepadSupported()) {
+        item(key = "keyboard-shortcuts-controller-cursor") { ControllerCursorSection(isTablet = isTablet) }
+        item(key = "keyboard-shortcuts-controller-lights") { ControllerLightsSection(isTablet = isTablet) }
+    }
 
     item(key = "keyboard-shortcuts-navigation") {
         LaunchedEffect(Unit) { ensureAppShortcutBindingsLoaded() }
@@ -521,6 +549,103 @@ private fun GamepadRebindDialog(button: GamepadButton, isTablet: Boolean, onDism
                         Text(text = stringResource(Res.string.action_done), maxLines = 1)
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * The controller cursor: hold a stick click to make the left stick the mouse pointer (GamepadCursor on desktop).
+ */
+@Composable
+private fun ControllerCursorSection(isTablet: Boolean) {
+    LaunchedEffect(Unit) { ensureGamepadSettingsLoaded() }
+    val button by controllerCursorButtonState().collectAsState()
+    val speed by controllerCursorSpeedState().collectAsState()
+    val byDefault by controllerCursorByDefaultState().collectAsState()
+    val hint by controllerCursorHintState().collectAsState()
+    SettingsSection(
+        title = stringResource(Res.string.gamepad_cursor_section),
+        isTablet = isTablet,
+        subtitle = stringResource(Res.string.gamepad_cursor_note),
+    ) {
+        SettingsGroup(isTablet = isTablet) {
+            SettingsChoiceRow(
+                title = stringResource(Res.string.gamepad_cursor_button),
+                description = stringResource(Res.string.gamepad_cursor_button_description),
+                options = listOf(SettingsChoiceOption<GamepadButton?>(null, stringResource(Res.string.panel_ring_off))) +
+                    controllerCursorButtonChoices().map { SettingsChoiceOption<GamepadButton?>(it, it.displayName) },
+                selectedValue = button,
+                isTablet = isTablet,
+                onSelected = { setControllerCursorButton(it) },
+            )
+            SettingsGroupDivider(isTablet = isTablet)
+            SettingsSwitchRow(
+                title = stringResource(Res.string.gamepad_cursor_default),
+                description = stringResource(Res.string.gamepad_cursor_default_description),
+                checked = byDefault,
+                isTablet = isTablet,
+                onCheckedChange = { setControllerCursorByDefault(it) },
+            )
+            SettingsGroupDivider(isTablet = isTablet)
+            SettingsSwitchRow(
+                title = stringResource(Res.string.gamepad_cursor_hint),
+                description = stringResource(Res.string.gamepad_cursor_hint_description),
+                checked = hint,
+                isTablet = isTablet,
+                onCheckedChange = { setControllerCursorHint(it) },
+            )
+            SettingsGroupDivider(isTablet = isTablet)
+            SettingsChoiceRow(
+                title = stringResource(Res.string.gamepad_cursor_speed),
+                description = null,
+                options = listOf(
+                    SettingsChoiceOption(ControllerCursorSpeed.Slow, stringResource(Res.string.gamepad_cursor_speed_slow)),
+                    SettingsChoiceOption(ControllerCursorSpeed.Medium, stringResource(Res.string.gamepad_cursor_speed_medium)),
+                    SettingsChoiceOption(ControllerCursorSpeed.Fast, stringResource(Res.string.gamepad_cursor_speed_fast)),
+                ),
+                selectedValue = speed,
+                isTablet = isTablet,
+                onSelected = { setControllerCursorSpeed(it) },
+            )
+        }
+    }
+}
+
+/** A DualSense's light bar and player light, written to the pad itself. */
+@Composable
+private fun ControllerLightsSection(isTablet: Boolean) {
+    LaunchedEffect(Unit) { ensureGamepadSettingsLoaded() }
+    val lightBar by controllerLightBarState().collectAsState()
+    val playerLight by controllerPlayerLightState().collectAsState()
+    SettingsSection(
+        title = stringResource(Res.string.gamepad_lights_section),
+        isTablet = isTablet,
+        subtitle = stringResource(Res.string.gamepad_lights_note),
+    ) {
+        SettingsGroup(isTablet = isTablet) {
+            SettingsChoiceRow(
+                title = stringResource(Res.string.gamepad_light_bar),
+                description = stringResource(Res.string.gamepad_light_bar_description),
+                options = listOf(
+                    SettingsChoiceOption(ControllerLightBar.LeaveAlone, stringResource(Res.string.gamepad_light_bar_leave)),
+                    SettingsChoiceOption(ControllerLightBar.Off, stringResource(Res.string.gamepad_light_bar_off)),
+                    SettingsChoiceOption(ControllerLightBar.Accent, stringResource(Res.string.gamepad_light_bar_accent)),
+                ),
+                selectedValue = lightBar,
+                isTablet = isTablet,
+                onSelected = { setControllerLightBar(it) },
+            )
+            // Leave as is writes nothing, so the player light has nothing to ride on.
+            if (lightBar != ControllerLightBar.LeaveAlone) {
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.gamepad_player_light),
+                    description = stringResource(Res.string.gamepad_player_light_description),
+                    checked = playerLight,
+                    isTablet = isTablet,
+                    onCheckedChange = { setControllerPlayerLight(it) },
+                )
             }
         }
     }

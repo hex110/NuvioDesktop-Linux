@@ -1,5 +1,9 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.features.usenet.UsenetEngine
+import com.nuvio.app.features.usenet.UsenetFailedReleases
+import com.nuvio.app.features.usenet.usenetCompressedSkip
+import com.nuvio.app.features.usenet.usenetUnavailable
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.debrid.DirectDebridPlayableResult
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
@@ -30,7 +34,11 @@ import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.player_error_playback_failed
+import nuvio.composeapp.generated.resources.player_error_unable_to_play_stream
+import nuvio.composeapp.generated.resources.player_failover_trying_next
 import nuvio.composeapp.generated.resources.youtube_resolution_failed
+import nuvio.composeapp.generated.resources.usenet_compressed_skipped
 import org.jetbrains.compose.resources.getString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -109,6 +117,12 @@ internal fun PlayerScreenRuntime.isP2pStream(stream: StreamItem): Boolean =
 internal fun StreamItem.playerSourceIdentityKey(): String? {
     p2pInfoHash?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let { hash ->
         return "torrent:$hash:${p2pFileIdx ?: -1}"
+    }
+    // Usenet: indexers list one release several times, each its own upload with its own missing
+    // articles. Keyed by file name and size, one dead upload marked every copy as tried and
+    // failover skipped them all (FraMeSToR, Nov 17). The NZB link is the upload.
+    nzbUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { nzb ->
+        return "usenet:${stableLinkHash(nzb)}:${fileIdx ?: -1}:${fileMustInclude.orEmpty()}"
     }
 
     val raw = clientResolve?.stream?.raw
@@ -297,7 +311,25 @@ internal fun PlayerScreenRuntime.switchToSource(
     // (the next-episode prewarm reads it), so it must survive the switch — including the deferred
     // one that follows a debrid resolve.
     keepSourcesPanelOpen: Boolean = false,
+    // Failover's: a Usenet release that cannot be opened hands on to the next source instead of
+    // leaving the failed player where it was.
+    onPreparationFailed: (suspend (Throwable) -> Unit)? = null,
 ) {
+    if (
+        resolveServerForPlayer(stream) {
+            switchToSource(it, sourceIdentityKey, resumePositionOverrideMs, keepSourcesPanelOpen)
+        }
+    ) return
+    if (
+        resolveUsenetForPlayer(
+            stream = stream,
+            season = activeSeasonNumber,
+            episode = activeEpisodeNumber,
+            onFailed = onPreparationFailed,
+        ) {
+            switchToSource(it, sourceIdentityKey, resumePositionOverrideMs, keepSourcesPanelOpen)
+        }
+    ) return
     if (
         resolveYouTubeForPlayer(stream) {
             switchToSource(it, sourceIdentityKey, resumePositionOverrideMs, keepSourcesPanelOpen)
@@ -346,8 +378,12 @@ internal fun PlayerScreenRuntime.switchToSource(
     stopActiveP2pStream()
     val currentVideoId = activeVideoId
     // A resolved YouTube URL expires after a few hours, so it is not kept for reuse.
-    if (StreamLinkCacheRepository.shouldSaveLinks(playerSettingsUiState.streamReuseLastLinkEnabled) && currentVideoId != null && stream.ytId.isNullOrBlank()) {
-        saveDirectStreamForReuse(stream, url, currentVideoId, activeSeasonNumber, activeEpisodeNumber, sourceIdentityKey)
+    if (StreamLinkCacheRepository.shouldSaveLinks(playerSettingsUiState.streamReuseLastLinkEnabled) && currentVideoId != null && stream.ytId.isNullOrBlank() && stream.serverTarget == null) {
+        if (stream.nzbUrl != null) {
+            saveUsenetStreamForReuse(stream, currentVideoId, activeSeasonNumber, activeEpisodeNumber, sourceIdentityKey)
+        } else {
+            saveDirectStreamForReuse(stream, url, currentVideoId, activeSeasonNumber, activeEpisodeNumber, sourceIdentityKey)
+        }
     }
     activeSourceAudioUrl = null
     activeSourceHeaders = sanitizePlaybackHeaders(stream.behaviorHints.proxyHeaders?.request)
@@ -365,6 +401,7 @@ internal fun PlayerScreenRuntime.switchToSource(
     activeInitialProgressFraction = null
     if (!keepSourcesPanelOpen) showSourcesPanel = false
     controlsVisible = true
+    externalSubtitles = stream.externalSubtitles
     beginPlaybackAttempt()
     activeSourceUrl = url
 }
@@ -380,15 +417,25 @@ internal fun PlayerScreenRuntime.resetFailoverBudget() {
     failoverJob = null
     failoverInProgress = false
     failoverTriedIdentityKeys.clear()
+    failoverSkipsUsenet = false
 }
 
 internal fun PlayerScreenRuntime.switchToEpisodeStream(
     stream: StreamItem,
     episode: MetaVideo,
     sourceIdentityKey: String? = stream.playerSourceIdentityKey(),
+    // Next-episode autoplay's: a Usenet release that cannot be opened hands on to its next pick
+    // instead of leaving the next-episode card up with nothing loading.
+    onPreparationFailed: (suspend (Throwable) -> Unit)? = null,
 ) {
     val seasonNumber = episode.playbackSeasonNumber()
     val episodeNumber = episode.playbackEpisodeNumber()
+    if (resolveServerForPlayer(stream) { switchToEpisodeStream(it, episode, sourceIdentityKey, onPreparationFailed) }) return
+    if (
+        resolveUsenetForPlayer(stream, seasonNumber, episodeNumber, onFailed = onPreparationFailed) {
+            switchToEpisodeStream(it, episode, sourceIdentityKey)
+        }
+    ) return
     if (resolveYouTubeForPlayer(stream) { switchToEpisodeStream(it, episode, sourceIdentityKey) }) return
     if (
         resolveDebridForPlayer(
@@ -426,14 +473,19 @@ internal fun PlayerScreenRuntime.switchToEpisodeStream(
     stopActiveP2pStream()
     val epVideoId = episode.id
     val resume = resolveEpisodeResume(epVideoId, episode)
-    if (StreamLinkCacheRepository.shouldSaveLinks(playerSettingsUiState.streamReuseLastLinkEnabled) && stream.ytId.isNullOrBlank()) {
-        saveDirectStreamForReuse(stream, url, epVideoId, seasonNumber, episodeNumber, sourceIdentityKey)
+    if (StreamLinkCacheRepository.shouldSaveLinks(playerSettingsUiState.streamReuseLastLinkEnabled) && stream.ytId.isNullOrBlank() && stream.serverTarget == null) {
+        if (stream.nzbUrl != null) {
+            saveUsenetStreamForReuse(stream, epVideoId, seasonNumber, episodeNumber, sourceIdentityKey)
+        } else {
+            saveDirectStreamForReuse(stream, url, epVideoId, seasonNumber, episodeNumber, sourceIdentityKey)
+        }
     }
     activeSourceAudioUrl = null
     activeSourceHeaders = sanitizePlaybackHeaders(stream.behaviorHints.proxyHeaders?.request)
     activeSourceResponseHeaders = sanitizePlaybackResponseHeaders(stream.behaviorHints.proxyHeaders?.response)
     activeStreamType = stream.streamType
     applyEpisodeStreamMetadata(stream, episode, resume, sourceIdentityKey)
+    externalSubtitles = stream.externalSubtitles
     beginPlaybackAttempt()
     activeSourceUrl = url
 }
@@ -505,12 +557,41 @@ private const val STREAM_FAILOVER_POLL_INTERVAL_MS = 250L
  * the list is exhausted, exits via [exitAfterPlaybackFailure]. Returns false when failover is disabled
  * so the caller exits normally.
  */
+/**
+ * Fails over from [placeholderUrl], a provider's placeholder clip, holding it paused until the
+ * replacement plays (see placeholderHeldSourceUrl). Lets it play on if nothing could be started.
+ */
+internal suspend fun PlayerScreenRuntime.failOverFromPlaceholder(placeholderUrl: String) {
+    // The next episodes of this binge open this addon's links last (PlaceholderSourceMemory).
+    placeholderSources.record(activeStream)
+    placeholderHeldSourceUrl = placeholderUrl
+    playerController?.pause()
+    val started = tryFailoverToNextSource(
+        message = getString(Res.string.player_error_unable_to_play_stream),
+        playbackFailedToast = getString(Res.string.player_error_playback_failed),
+        tryingNextToast = getString(Res.string.player_failover_trying_next),
+        trigger = StreamFailoverTrigger.ProviderDiagnosticVideo,
+    )
+    if (started) {
+        // Not opened at all when the attach is still waiting on this answer.
+        ProviderProbeGate.skip(placeholderUrl)
+    } else {
+        ProviderProbeGate.attach(placeholderUrl)
+        if (placeholderHeldSourceUrl == placeholderUrl) {
+            placeholderHeldSourceUrl = null
+            if (shouldPlay) playerController?.play()
+        }
+    }
+}
+
 internal fun PlayerScreenRuntime.tryFailoverToNextSource(
     message: String,
     playbackFailedToast: String,
     tryingNextToast: String,
     trigger: StreamFailoverTrigger = StreamFailoverTrigger.PlaybackError,
     rateLimited: Boolean = false,
+    /** Carried by the retries of one failover, so each resumes where the first meant to. */
+    resumePositionMs: Long? = null,
 ): Boolean {
     // Live TV has no addon sources to fail over to, only the channel's other format.
     if (isIptvPlayback) return tryNextIptvFormat(message)
@@ -566,10 +647,11 @@ internal fun PlayerScreenRuntime.tryFailoverToNextSource(
     // A failed network seek can make mpv publish the file duration as its current position. Capture
     // a known-good resume point before the asynchronous source search so failover cannot inherit
     // that synthetic EOF. During very early startup, fall back to the requested initial resume.
-    val failoverResumePositionMs = selectFailoverResumePositionMs(
+    val failoverResumePositionMs = resumePositionMs ?: selectFailoverResumePositionMs(
         lastTrustedPositionMs = lastTrustedPlaybackPositionMs,
         initialPositionMs = activeInitialPositionMs,
         snapshotPositionMs = playbackSnapshot.positionMs,
+        placeholderPlaying = trigger == StreamFailoverTrigger.ProviderDiagnosticVideo,
     )
 
     failoverJob = scope.launch {
@@ -640,8 +722,10 @@ internal fun PlayerScreenRuntime.tryFailoverToNextSource(
                         contentId = parentMetaId,
                         contentType = contentType ?: parentMetaType,
                     ),
+                    excludeUsenet = failoverSkipsUsenet,
                 )
 
+            val waitForAllProviders = StreamScoreRepository.profile.appliesToFailover()
             var next: StreamItem? = null
             var poll = 0
             while (poll < STREAM_FAILOVER_POLL_COUNT && next == null) {
@@ -651,10 +735,16 @@ internal fun PlayerScreenRuntime.tryFailoverToNextSource(
                 val activeKey = activeSourceIdentityKey
                 val activeSourceLoaded = activeKey == null ||
                     streams.any { it.playerSourceIdentityKey() == activeKey }
-                // An early provider result can appear before the group containing the current
-                // source. Wait for that match (or load completion) so "next" is based on the
-                // Sources panel order instead of accidentally jumping back to its first item.
-                next = if (activeSourceLoaded || !state.isAnyLoading) pickNext(streams) else null
+                // When scoring is active, the highest-ranked stream can live in any provider
+                // (e.g. Built-in Usenet finishing slightly after the failed addon), so wait until
+                // all providers finish (or the poll window expires) before picking. Otherwise wait
+                // until the failed source's own group arrives so "next" follows panel order.
+                val readyToPick = if (waitForAllProviders) {
+                    !state.isAnyLoading
+                } else {
+                    activeSourceLoaded || !state.isAnyLoading
+                }
+                next = if (readyToPick) pickNext(streams) else null
                 if (next != null || state.emptyStateReason != null || (!state.isAnyLoading && state.groups.isNotEmpty())) {
                     break
                 }
@@ -737,6 +827,22 @@ internal fun PlayerScreenRuntime.tryFailoverToNextSource(
                 put("attemptId", failedAttemptId)
                 put("trigger", trigger.wireName)
                 sourceFields.forEach { (key, value) -> put(key, value) }
+                put("label", chosen.streamLabel)
+                chosen.behaviorHints.filename?.let { put("release", it.take(120)) }
+                if (StreamScoreRepository.profile.appliesToFailover()) {
+                    put(
+                        "score",
+                        StreamScorer.score(
+                            chosen,
+                            StreamScoreRepository.profile,
+                            StreamScoreContexts.forPlayback(
+                                isEpisode = activeEpisodeNumber != null,
+                                contentId = parentMetaId,
+                                contentType = contentType ?: parentMetaType,
+                            ),
+                        ).total,
+                    )
+                }
                 put("triedSourceCount", failoverTriedIdentityKeys.size)
             })
             // The active-source effect clears the failure state after the URL changes. Keep it set
@@ -761,13 +867,54 @@ internal fun PlayerScreenRuntime.tryFailoverToNextSource(
             if (!rateLimited && trigger == StreamFailoverTrigger.StartupTimeout) {
                 removeFailedStreamFromCache()
             }
-            switchToSource(chosen, resumePositionOverrideMs = failoverResumePositionMs)
+            switchToSource(
+                chosen,
+                resumePositionOverrideMs = failoverResumePositionMs,
+                onPreparationFailed = { error ->
+                    // The chosen release never opened (it is already in the tried set and the
+                    // failed-release list), so the original failure still stands: walk on.
+                    val unavailable = usenetUnavailable(error)
+                    StreamFailoverLog.event("usenet_open_failed", buildJsonObject {
+                        put("attemptId", failedAttemptId)
+                        put("trigger", trigger.wireName)
+                        put("reason", error.message?.take(120) ?: error::class.simpleName.orEmpty())
+                        put("usenetUnavailable", unavailable)
+                        put("triedSourceCount", failoverTriedIdentityKeys.size)
+                    })
+                    if (unavailable) failoverSkipsUsenet = true
+                    if (playbackAttemptId == failedAttemptId && activeVideoId == currentVideoId) {
+                        // Say why when the engine skipped a compressed 7z, not just that it failed.
+                        val nextToast = if (usenetCompressedSkip(error)) {
+                            getString(Res.string.usenet_compressed_skipped)
+                        } else {
+                            tryingNextToast
+                        }
+                        tryFailoverToNextSource(
+                            message,
+                            playbackFailedToast,
+                            nextToast,
+                            trigger,
+                            rateLimited,
+                            resumePositionMs = failoverResumePositionMs,
+                        )
+                    }
+                },
+            )
         } finally {
             failoverInProgress = false
             failoverJob = null
         }
     }
     return true
+}
+
+/** A short, stable digest of a link (FNV-1a 64), so identity keys do not carry indexer keys. */
+private fun stableLinkHash(text: String): String {
+    var hash = -0x340d631b7bdddcdbL
+    for (c in text) {
+        hash = (hash xor c.code.toLong()) * 0x100000001b3L
+    }
+    return hash.toULong().toString(16)
 }
 
 internal fun nextFailoverStream(
@@ -778,6 +925,8 @@ internal fun nextFailoverStream(
     preferredAudioLanguages: List<String> = emptyList(),
     scoreProfile: StreamScoreProfile = StreamScoreProfile(),
     scoreContext: StreamScoreContext = StreamScoreContext.MOVIE,
+    // After an engine or provider failure no Usenet release can open; skip them all.
+    excludeUsenet: Boolean = false,
 ): StreamItem? {
     // The repository order is the quality/ranking order. Always restart at its top and exclude the
     // failed/tried identities, rather than starting after the failed stream's old index. Autoplay or
@@ -786,8 +935,11 @@ internal fun nextFailoverStream(
     val playableCandidates = streams.filter { stream ->
         val key = stream.playerSourceIdentityKey()
         if (key == null || key == activeIdentityKey || key in triedIdentityKeys) return@filter false
+        // A Usenet release has no URL until the engine opens it; one that already failed to open
+        // this run is not asked for again.
         val isPlayable = !stream.playableDirectUrl.isNullOrBlank() ||
-            (stream.needsLocalDebridResolve && stream.p2pInfoHash != null)
+            (stream.needsLocalDebridResolve && stream.p2pInfoHash != null) ||
+            (stream.needsUsenetPreparation && !excludeUsenet && !UsenetEngine.hasFailed(stream))
         if (!isPlayable) return@filter false
         if (!stream.isSafeAutomaticFailoverSource()) return@filter false
         // Rate-limit scoping: skip a candidate that resolves to the SAME provider as the throttled
@@ -928,10 +1080,19 @@ internal fun selectFailoverResumePositionMs(
     lastTrustedPositionMs: Long,
     initialPositionMs: Long?,
     snapshotPositionMs: Long,
-): Long = lastTrustedPositionMs
-    .takeIf { it > 0L }
-    ?: initialPositionMs?.coerceAtLeast(0L)
-    ?: snapshotPositionMs.coerceAtLeast(0L)
+    /**
+     * The failing source is a provider's placeholder clip: its position is the clip's, not the
+     * episode's, so resume where the source was asked to start (S1E4 started 7 s in, Nov 21).
+     */
+    placeholderPlaying: Boolean = false,
+): Long = if (placeholderPlaying) {
+    initialPositionMs?.coerceAtLeast(0L) ?: 0L
+} else {
+    lastTrustedPositionMs
+        .takeIf { it > 0L }
+        ?: initialPositionMs?.coerceAtLeast(0L)
+        ?: snapshotPositionMs.coerceAtLeast(0L)
+}
 
 /**
  * Opens the Sources panel on a given episode's streams, rather than the playing item's.
@@ -1019,8 +1180,11 @@ internal fun PlayerScreenRuntime.playNextEpisode() {
         sourceAffinity = sourceAffinity,
         currentStreamBingeGroup = currentStreamBingeGroup,
         currentStream = activeStream,
+        placeholderSources = placeholderSources.takeIf { playerSettingsUiState.preloadNextEpisodeSources },
         onDownloadedEpisodeSelected = { item, episode -> switchToDownloadedEpisode(item, episode) },
-        onEpisodeStreamSelected = { stream, episode -> switchToEpisodeStream(stream, episode) },
+        onEpisodeStreamSelected = { stream, episode, onFailed ->
+            switchToEpisodeStream(stream, episode, onPreparationFailed = onFailed)
+        },
         onManualSelectionRequired = { nextVideo ->
             // Auto-select failed: the manual stream list is now the feedback, so drop the card.
             manualEpisodeSwitchInfo = null
@@ -1030,7 +1194,8 @@ internal fun PlayerScreenRuntime.playNextEpisode() {
         onSourceNameChanged = { nextEpisodeAutoPlaySourceName = it },
         onCountdownChanged = { nextEpisodeAutoPlayCountdown = it },
         onNextEpisodeCardVisibleChanged = { showNextEpisodeCard = it },
-        skipSourceCountdown = playerSettingsUiState.streamAutoPlayNextEpisodeEnabled,
+        skipSourceCountdown = playerSettingsUiState.streamAutoPlayNextEpisodeEnabled ||
+            playerSettingsUiState.nextEpisodeSkipCountdown,
     )?.let { job ->
         nextEpisodeAutoPlayJob = job
     } ?: run {
@@ -1077,7 +1242,9 @@ internal fun PlayerScreenRuntime.autoPlaySelectedEpisode(episode: MetaVideo) {
         currentStreamBingeGroup = currentStreamBingeGroup,
         currentStream = activeStream,
         onDownloadedEpisodeSelected = { item, video -> switchToDownloadedEpisode(item, video) },
-        onEpisodeStreamSelected = { stream, video -> switchToEpisodeStream(stream, video) },
+        onEpisodeStreamSelected = { stream, video, onFailed ->
+            switchToEpisodeStream(stream, video, onPreparationFailed = onFailed)
+        },
         onManualSelectionRequired = { video ->
             // Auto-select failed: the manual stream list is now the feedback, so drop the card.
             manualEpisodeSwitchInfo = null
@@ -1185,7 +1352,25 @@ private fun PlayerScreenRuntime.applyEpisodeStreamMetadata(
     controlsVisible = true
 }
 
-private fun PlayerScreenRuntime.saveDirectStreamForReuse(
+/** A Usenet release is saved by its NZB: the engine URL it played from ends with its session. */
+internal fun PlayerScreenRuntime.saveUsenetStreamForReuse(
+    stream: StreamItem,
+    videoId: String,
+    season: Int?,
+    episode: Int?,
+    sourceIdentityKey: String?,
+) {
+    val cacheKey = StreamLinkCacheRepository.contentKey(
+        type = contentType ?: parentMetaType,
+        videoId = videoId,
+        parentMetaId = parentMetaId,
+        season = season,
+        episode = episode,
+    )
+    StreamLinkCacheRepository.saveUsenet(cacheKey, stream, sourceIdentityKey)
+}
+
+internal fun PlayerScreenRuntime.saveDirectStreamForReuse(
     stream: StreamItem,
     url: String,
     videoId: String,

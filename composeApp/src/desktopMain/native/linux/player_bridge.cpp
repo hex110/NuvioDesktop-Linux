@@ -2899,6 +2899,18 @@ JNIEXPORT jint JNICALL NP(decodeAudioUrl)(JNIEnv *env, jobject, jstring, jobject
 }
 JNIEXPORT void JNICALL NP(setAudioSpotFile)(JNIEnv *, jobject, jlong, jstring) {}
 
+// Umbra 2026-11-22 sync: Windows-bridge work, stubbed so the JNI contract holds.
+// setAuxiliarySource (Usenet: thumbnails read a second URL) is a no-op, so Linux seek
+// thumbnails keep opening the source itself. mpvCommand returns -1 ("error"), which Live TV
+// subtitles already treat as "no cache dump"; its decodeAudioUrl step is not ported here either.
+// configureGamepads drives PlayStation HID reports that pollGamepads (a stub above) never reads.
+// Refresh-rate matching is Win32 display-mode switching: no rates, never switched.
+JNIEXPORT void JNICALL NP(setAuxiliarySource)(JNIEnv *, jobject, jlong, jstring, jstring) {}
+JNIEXPORT jint JNICALL NP(mpvCommand)(JNIEnv *, jobject, jlong, jobjectArray) { return -1; }
+JNIEXPORT void JNICALL NP(configureGamepads)(JNIEnv *, jobject, jboolean, jint, jint, jboolean) {}
+JNIEXPORT jintArray JNICALL NP(displayRefreshRates)(JNIEnv *env, jobject, jlong) { return env->NewIntArray(0); }
+JNIEXPORT jboolean JNICALL NP(setDisplayRefreshRate)(JNIEnv *, jobject, jlong, jint) { return JNI_FALSE; }
+
 // Music Stage's rounded video corners and the glass bezel window are Win32 window-region and
 // layered-window work; the video stays square and bezel-less here.
 JNIEXPORT void JNICALL NP(setCornerRadius)(JNIEnv *, jobject, jlong, jint) {}

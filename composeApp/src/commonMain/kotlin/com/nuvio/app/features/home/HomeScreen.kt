@@ -63,6 +63,7 @@ import com.nuvio.app.core.ui.rememberHoldToSelectState
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.Modifier
@@ -240,6 +241,7 @@ import com.nuvio.app.features.home.components.homeHeroLayout
 import com.nuvio.app.features.home.components.homeTvLazyScrollTarget
 import androidx.compose.foundation.lazy.LazyListState
 import com.nuvio.app.features.watchprogress.ContinueWatchingSectionStyle
+import com.nuvio.app.features.watchprogress.isUpcoming
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
@@ -260,6 +262,7 @@ import kotlinx.coroutines.CancellationException
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.nuvio.app.core.i18n.localizedString
 
@@ -678,6 +681,18 @@ fun HomeScreen(
         stringResource(Res.string.compose_catalog_subtitle_library)
     }
 
+    // Media servers' libraries as Library rows (upstream's server shelves), read from each server
+    // while the Library tab is open; a server that cannot be reached simply has no row.
+    var libraryServerSections by remember { mutableStateOf<List<HomeCatalogSection>>(emptyList()) }
+    val libraryServersRevision by remember {
+        com.nuvio.app.features.servers.ServerRepository.ensureLoaded()
+        com.nuvio.app.features.servers.ServerRepository.uiState
+    }.collectAsStateWithLifecycle()
+    LaunchedEffect(contentMode is HomeContentMode.Library, libraryServersRevision.revision) {
+        if (contentMode !is HomeContentMode.Library) return@LaunchedEffect
+        libraryServerSections = loadLibraryServerSections()
+    }
+
     // Compute effective sections and hero items based on content mode.
     val effectiveSections: List<HomeCatalogSection> = remember(
         displayMode, contentMode, searchQuery, discoverUiState, discoverRecommendations,
@@ -692,6 +707,7 @@ fun HomeScreen(
         watchedUiState.watchedKeys,
         homeUiState.sections, searchUiState.sections, libraryUiState.sections, libraryDisplaySettings.sortOption,
         libraryPlaylists, filteredLibrarySections, libraryTitleFacts, libraryFiltersActive,
+        libraryServerSections,
     ) {
         when (displayMode) {
             is HomeContentMode.Normal -> buildList {
@@ -781,6 +797,9 @@ fun HomeScreen(
                 } else {
                     sections
                 }
+            }.let { sections ->
+                // The filter bar narrows saved titles only; server rows step aside while it is on.
+                if (libraryFiltersActive) sections else sections + libraryServerSections
             }.ensureUniqueKeys()
             is HomeContentMode.Catalogs -> displayMode.sections.ensureUniqueKeys()
             // Row 1 is the addon catalog browser lifted out of Search; the generated
@@ -1816,7 +1835,12 @@ fun HomeScreen(
             .sorted()
     }
 
-    val catalogRefreshKey = remember(availableManifests) {
+    val serversUiState by remember {
+        com.nuvio.app.features.servers.ServerRepository.ensureLoaded()
+        com.nuvio.app.features.servers.ServerRepository.uiState
+    }.collectAsStateWithLifecycle()
+    val hasServerLibraries = serversUiState.enabledConnections.any { it.selectedLibraries.isNotEmpty() }
+    val catalogRefreshKey = remember(availableManifests, serversUiState.revision) {
         availableManifests
             .map { manifest ->
                 buildString {
@@ -1831,6 +1855,8 @@ fun HomeScreen(
                 }
             }
             .sorted()
+            // A server added, removed or given other libraries changes Home's rows too.
+            .let { keys -> if (hasServerLibraries) keys + "servers:${serversUiState.revision}" else keys }
     }
 
     LaunchedEffect(catalogRefreshKey) {
@@ -2773,6 +2799,8 @@ fun HomeScreen(
     }
 
     val tvSectionCount = (if (heroFocusable) 1 else 0) + tvRows.size
+    // Basic and Adaptive only: TV Mode's wheel already steps a row per notch.
+    val snapScrollActive = isDesktop && !tvModeEnabled && homeSettingsUiState.snapScrollingEnabled
     val homeSelectHold = rememberHoldToSelectState()
     LaunchedEffect(tvRows.size) {
         setImmersiveRowIndex(getImmersiveRowIndex().coerceIn(0, (tvRows.size - 1).coerceAtLeast(0)))
@@ -2798,6 +2826,36 @@ fun HomeScreen(
                 scrollOffset = target.scrollOffset,
             )
         }
+    }
+
+    /**
+     * Snap scroll steps from the row on screen, not from wherever focus was last left: the user
+     * may have dragged the scrollbar, used the keyboard elsewhere or hovered another row since.
+     * Leaves focus alone when the focused section is already where a step would have put it.
+     */
+    fun syncTvFocusSectionToScroll() {
+        val visible = currentListState.layoutInfo.visibleItemsInfo
+        if (visible.isEmpty() || tvSectionCount == 0) return
+        fun distance(section: Int): Int? {
+            val target = homeTvLazyScrollTarget(
+                sectionIndex = section,
+                heroFocusable = heroFocusable,
+                adaptiveHeroHeightPx = adaptiveHeroScrollClearancePx,
+            )
+            val item = visible.firstOrNull { it.index == target.itemIndex } ?: return null
+            return abs(item.offset + target.scrollOffset)
+        }
+        val current = distance(tvFocus.sectionIndex)
+        if (current != null && current <= SNAP_WHEEL_ALIGNED_PX) return
+        val nearest = (0 until tvSectionCount)
+            .mapNotNull { section -> distance(section)?.let { section to it } }
+            .minByOrNull { it.second }
+            ?.first
+            ?: return
+        val carriedItemIndex = tvFocus.itemIndex
+        tvFocus.sectionIndex = nearest
+        tvFocus.itemIndex = carriedItemIndex
+            .coerceIn(0, (tvItemCountForSection(nearest) - 1).coerceAtLeast(0))
     }
 
     fun syncImmersiveTvFocusSection() {
@@ -3497,7 +3555,7 @@ fun HomeScreen(
                 return items.getOrNull(focusedIndex.coerceAtMost(items.size - 1))
             }
             val sameRow = tvRows.getOrNull(tvFocusedRowIndex)?.metaItems.orEmpty()
-            val models = listOfNotNull(
+            val landingItems = listOfNotNull(
                 sameRow.getOrNull(focusedIndex + itemStep),
                 landingCard(tvFocusedRowIndex + rowStep),
                 sameRow.getOrNull(focusedIndex - itemStep),
@@ -3506,14 +3564,20 @@ fun HomeScreen(
                 val enriched = heroEnrichmentMap[canonicalHeroKey(raw.type, raw.id)]
                 val normalized = raw.withNormalizedHeroBackdrop()
                 when {
-                    enriched != null -> heroBackdropModel(enriched)
+                    enriched != null -> enriched
                     isHomeMode || normalized.hasFinalHeroBackdrop(
                         tmdbSettingsUiState.heroImageSource == HeroImageSource.TmdbMoviesTvdbShows,
-                    ) -> heroBackdropModel(normalized)
+                    ) -> normalized
                     else -> null
                 }
-            }.distinct()
+            }
+            val models = landingItems.mapNotNull(::heroBackdropModel).distinct()
             HeroBackdropPrefetcher.request(platformContext, imageLoader, models)
+            // The wash's own URL for each (what onActiveItemChanged hands it), so it can decode its
+            // blurred copy ahead too and switch with the hero instead of after it.
+            com.nuvio.app.core.ui.HeroAmbientWashPrefetch.upcoming.value = landingItems
+                .mapNotNull { it.banner ?: it.poster }
+                .distinct()
         }
     }
 
@@ -3802,6 +3866,21 @@ fun HomeScreen(
                                     // jumps to another row under the menu.
                                     if (browseFilterMenuOpen) return@onPointerEvent
                                     val change = event.changes.firstOrNull() ?: return@onPointerEvent
+                                    // Sideways (a tilt wheel, a trackpad, or Shift with the wheel, which
+                                    // is what the phone remote's sideways scroll sends): over the shelf
+                                    // the row scrolls itself and has consumed it; anywhere else it walks
+                                    // along the one row on screen, as Left and Right do.
+                                    val sideways = change.scrollDelta.x != 0f || event.keyboardModifiers.isShiftPressed
+                                    if (sideways) {
+                                        if (change.isConsumed) return@onPointerEvent
+                                        val delta = if (change.scrollDelta.x != 0f) change.scrollDelta.x else change.scrollDelta.y
+                                        val step = delta.compareTo(0f)
+                                        if (step != 0 && tvRows.isNotEmpty()) {
+                                            change.consume()
+                                            handleHomeTvKey(if (step > 0) HomeTvKey.Right else HomeTvKey.Left)
+                                        }
+                                        return@onPointerEvent
+                                    }
                                     val direction = change.scrollDelta.y.compareTo(0f)
                                     if (direction != 0) {
                                         change.consume()
@@ -3819,6 +3898,31 @@ fun HomeScreen(
                                                 immersiveWheelLocked = false
                                             }
                                         }
+                                    }
+                                }
+                            } else if (snapScrollActive) {
+                                // Snap scroll (Basic/Adaptive): one notch is one Up/Down step, so a
+                                // row always lands where the keyboard would put it (in Adaptive,
+                                // just under the hero instead of half under it). Initial pass, so the
+                                // list's own wheel scrolling never sees the notch; sideways and
+                                // Shift deltas are left to the rows.
+                                Modifier.onPointerEvent(PointerEventType.Scroll, PointerEventPass.Initial) { event ->
+                                    if (browseFilterMenuOpen) return@onPointerEvent
+                                    val change = event.changes.firstOrNull() ?: return@onPointerEvent
+                                    if (event.keyboardModifiers.isShiftPressed) return@onPointerEvent
+                                    val delta = change.scrollDelta
+                                    if (abs(delta.y) < abs(delta.x)) return@onPointerEvent
+                                    val direction = delta.y.compareTo(0f)
+                                    if (direction == 0 || tvSectionCount == 0) return@onPointerEvent
+                                    change.consume()
+                                    if (immersiveWheelLocked) return@onPointerEvent
+                                    immersiveWheelLocked = true
+                                    syncTvFocusSectionToScroll()
+                                    withCarriedTvItemIndex { tvFocus.moveSection(direction, tvSectionCount) }
+                                    scrollToFocusedTvSection()
+                                    tvCoroutineScope.launch {
+                                        delay(SNAP_WHEEL_LOCK_MS)
+                                        immersiveWheelLocked = false
                                     }
                                 }
                             } else {
@@ -3976,6 +4080,7 @@ fun HomeScreen(
                     accent = activeHeroAccent,
                     onAccentChanged = { activeHeroAccent = it },
                     label = "home_hero_ambient_background",
+                    prefetchNeighbours = true,
                     modifier = Modifier.frameBudgetProbe("ambient"),
                 )
             }
@@ -4236,7 +4341,7 @@ fun HomeScreen(
             }
 
             when {
-                !hasActiveAddons && !hasRenderableCollectionRows -> {
+                !hasActiveAddons && !hasServerLibraries && !hasRenderableCollectionRows -> {
                     if (isShowingHomeContent && continueWatchingPreferences.isVisible && continueWatchingRowItems.isNotEmpty()) {
                         item(key = HOME_CONTINUE_WATCHING_SECTION_KEY) {
                             HomeContinueWatchingSection(
@@ -5003,6 +5108,7 @@ fun HomeScreen(
                             // menu owns the wheel, or its list can never scroll.
                             enabled = isDesktop &&
                                 homeSettingsUiState.smoothScrollingEnabled &&
+                                !snapScrollActive &&
                                 !browseFilterMenuOpen,
                         ),
                     horizontalPadding = 0.dp,
@@ -5037,6 +5143,7 @@ fun HomeScreen(
                         // the page should not move under it anyway.
                         enabled = isDesktop &&
                             homeSettingsUiState.smoothScrollingEnabled &&
+                            !snapScrollActive &&
                             !browseFilterMenuOpen,
                     ),
                 horizontalPadding = 0.dp,
@@ -5781,10 +5888,7 @@ internal fun splitContinueWatchingRows(
     nowEpochMs: Long = WatchProgressClock.nowEpochMs(),
 ): HomeContinueWatchingRows {
     val (upcoming, watchable) = if (separateUpcomingRow) {
-        items.partition { item ->
-            item.isNextUp && com.nuvio.app.features.watchprogress.parseReleaseDateToEpochMs(item.released)
-                ?.let { releaseEpochMs -> releaseEpochMs > nowEpochMs } == true
-        }
+        items.partition { item -> item.isUpcoming(nowEpochMs) }
     } else {
         emptyList<ContinueWatchingItem>() to items
     }
@@ -6781,3 +6885,8 @@ internal suspend fun resolveFocusedHeroItem(
     )
     return enriched to "searchLibraryEnrich"
 }
+
+/** Snap scroll: how long one notch holds off the next (about one row step's scroll). */
+private const val SNAP_WHEEL_LOCK_MS = 260L
+/** A row this close to where a step would leave it counts as "on screen" for snap scroll. */
+private const val SNAP_WHEEL_ALIGNED_PX = 24
