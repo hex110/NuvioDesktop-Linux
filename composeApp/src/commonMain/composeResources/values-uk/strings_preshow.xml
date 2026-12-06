@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_discover_ai_provider_groq">Groq</string>
+    <string name="settings_ai_trivia_enabled">Цікавинки перед сеансом</string>
+    <string name="settings_ai_trivia_enabled_description">Показувати слайди з цікавинками перед початком фільму. Якщо вище налаштовано постачальника ШІ, він пише слайди й коротку вікторину (один запит на фільм, коли ви натискаєте «Відтворити»; кожен результат зберігається, тож повторний перегляд безкоштовний). Без нього або якщо він недоступний, слайди беруться зі статті про фільм у Вікіпедії.</string>
+    <string name="preshow_starting">Запуск вашого передсеансу…</string>
+    <string name="preshow_starting_hint">Esc — пропустити</string>
+    <string name="trivia_skip">Пропустити</string>
+    <string name="trivia_hint_question">Вгору / вниз — вибрати · Enter — відповісти · Esc — пропустити передсеанс</string>
+    <string name="trivia_held">Утримується · вгору / вниз — продовжити</string>
+    <string name="trivia_not_right">Неправильно?</string>
+    <string name="trivia_origin_ai">Написано ШІ</string>
+    <string name="trivia_origin_wikipedia">З Вікіпедії</string>
+    <string name="trivia_origin_metadata">З відомостей про фільм</string>
+    <string name="trivia_question_progress">Питання %1$d з %2$d</string>
+    <string name="trivia_correct">Правильно</string>
+    <string name="trivia_incorrect">Не зовсім</string>
+    <string name="trivia_category_production">Виробництво</string>
+    <string name="trivia_category_cast">Акторський склад</string>
+    <string name="trivia_category_legacy">Спадщина</string>
+    <string name="trivia_category_awards">Нагороди</string>
+    <string name="trivia_category_trivia">Цікавинки</string>
+    <string name="settings_preroll_trailers">Трейлери перед сеансом</string>
+    <string name="settings_preroll_trailers_description">Відтворювати трейлери схожих тайтлів (із «Схоже») перед початком фільму. Escape пропускає всі.</string>
+    <string name="settings_preroll_trailers_off">Вимк.</string>
+    <string name="settings_preshow_keep_audio_alive">Не давати аудіовиходу засинати</string>
+    <string name="settings_preshow_keep_audio_alive_description">Відтворює нечутний сигнал під час передсеансу, щоб HDMI-ресивер не скидав вхід між трейлерами, що може спричиняти провал звуку та спалах Dolby на початку кожного.</string>
+    <string name="settings_music_keep_audio_alive">Не давати аудіовиходу засинати для музики</string>
+    <string name="settings_music_keep_audio_alive_description">Відтворює нечутний сигнал під час музики, щоб HDMI-ресивер не скидав вхід між треками. Спробуйте, якщо чуєте провал звуку або бачите спалах індикатора формату під час зміни треку.</string>
+    <string name="compose_settings_page_preshow">Передсеанс</string>
+    <string name="settings_preshow_description">Що відтворюється перед початком фільму, підсумок перед серією та картки після титрів.</string>
+    <string name="settings_preshow_section_trailers">Трейлери</string>
+    <string name="settings_preshow_section_trivia">Цікавинки</string>
+    <string name="settings_preshow_trivia_needs_ai">Постачальника ШІ не налаштовано, тому цікавинки беруться з Вікіпедії й без вікторини. Щоб отримувати цікавинки від ШІ, налаштуйте постачальника (OpenAI, Groq, Anthropic та інші), модель і ключ у «Огляді», розділ ШІ.</string>
+    <string name="settings_theme_song_section">Музичні теми</string>
+    <string name="settings_theme_song_trivia">Музична тема під час цікавинок</string>
+    <string name="settings_theme_song_trivia_description">Тихо відтворює головну тему фільму чи серіалу, поки на екрані картки з цікавинками. Вона шукається на YouTube і може бути не для кожного тайтла.</string>
+    <string name="settings_theme_song_details">Музична тема на екрані відомостей</string>
+    <string name="settings_theme_song_details_description">Відтворює головну тему на тлі сторінки відомостей про фільм чи серіал. Мовчить, поки трейлер у головному блоці грає зі звуком.</string>
+    <string name="settings_theme_song_volume">Гучність музичної теми</string>
+</resources>

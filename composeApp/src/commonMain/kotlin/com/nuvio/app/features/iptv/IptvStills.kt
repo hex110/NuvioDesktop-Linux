@@ -56,7 +56,7 @@ internal object IptvStills {
                     val uid = ch.primary.uid
                     (now - (_stills.value[uid]?.at ?: 0L)) >= REFRESH_MS && (now - (failedAt[uid] ?: 0L)) >= RETRY_MS
                 }.minByOrNull { _stills.value[it.primary.uid]?.at ?: 0L }
-                if (due == null || pl.type == IptvPlaylistType.Stalker || IptvPlaybackSession.active.value != null) {
+                if (due == null || pl.type == IptvPlaylistType.Stalker || pl.type == IptvPlaylistType.Addon || IptvPlaybackSession.active.value != null) {
                     delay(IDLE_MS)
                     continue
                 }
@@ -64,7 +64,7 @@ internal object IptvStills {
                 val settings = IptvRepository.settings.value
                 val allowed = IptvRepository.contentState(pl.id).value.content?.account?.allowedFormats.orEmpty()
                 val candidate = iptvStreamCandidates(pl, channel, settings.preferredFormat, allowed).firstOrNull()
-                val bytes = candidate?.takeIf { it.url.startsWith("http", ignoreCase = true) }?.let { c ->
+                val bytes = candidate?.takeIf { com.nuvio.app.features.streams.RemoteSourceUrls.isWebUrl(it.url) }?.let { c ->
                     withContext(Dispatchers.Default) { runCatching { IptvStillGrabber.grab(c.url, IPTV_DEFAULT_HEADERS + channel.requestHeaders()) }.getOrNull() }
                 }
                 if (bytes != null && bytes.size > 1000) {

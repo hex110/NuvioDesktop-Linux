@@ -12,6 +12,7 @@ internal object IptvSources {
         IptvPlaylistType.Xtream -> XtreamClient.load(playlist)
         IptvPlaylistType.M3u -> loadM3u(playlist)
         IptvPlaylistType.Stalker -> StalkerClient.load(playlist)
+        IptvPlaylistType.Addon -> IptvAddonClient.load(playlist)
     }
 
     private suspend fun loadM3u(playlist: IptvPlaylist): IptvPlaylistContent {
@@ -29,8 +30,9 @@ internal object IptvSources {
         )
     }
 
-    /** Downloads and reads an XMLTV guide (`.xml` or `.xml.gz`), keeping only [channels]' programmes. */
+    /** Downloads and reads an XMLTV guide (`.xml` or `.xml.gz`), or an add-on's native EPG. */
     suspend fun loadGuide(url: String, channels: List<IptvChannel>): XmltvGuide {
+        if (IptvAddonUrls.isEpgUrl(url)) return IptvAddonClient.loadGuide(url, channels)
         if (!isHttpUrl(url)) throw IptvSourceException(IptvSourceException.Kind.BadUrl, "Bad guide URL")
         val context = coroutineContext
         return IptvHttp.get(url, IPTV_DEFAULT_HEADERS) { input ->

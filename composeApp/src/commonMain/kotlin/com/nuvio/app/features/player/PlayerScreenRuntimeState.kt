@@ -426,6 +426,13 @@ internal class PlayerScreenRuntime(
     /** Asking a Stalker portal for the link of the channel being switched to; the next switch cancels it. */
     var iptvLinkJob: kotlinx.coroutines.Job? = null
 
+    /**
+     * A catch-up seek that reopened the recording: the programme position asked for and when. Steps pressed before the
+     * new link plays count from it, not from the position the old link had reached.
+     */
+    var iptvRecordingSeekMs: Long = -1L
+    var iptvRecordingSeekAtMs: Long = 0L
+
     // fork:youtube-mode - a YouTube tab video's related videos (shown in the Episodes panel) and its
     // comments (in the Sources panel, as such a video has no other source); see PlayerScreenRuntimeYouTube.
     var youTubeRelated by mutableStateOf<List<com.nuvio.app.features.youtube.YouTubeVideo>>(emptyList())

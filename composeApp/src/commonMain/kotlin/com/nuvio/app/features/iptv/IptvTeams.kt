@@ -43,18 +43,68 @@ object IptvTeamRules {
     private val LIVE = Regex("""^(?:live|live:|live -)\s+""", RegexOption.IGNORE_CASE)
     private val RIGHT_END = Regex("""\s*(?:[(:,|\[]|\s-\s|\s–\s).*$""")
 
-    /** The two sides of "Premier League: Man Utd v Chelsea (Live)", or nothing when the title is not a fixture. */
-    fun teamsIn(title: String, kind: String?): List<String> {
-        if (kind == IptvProgrammeKind.FILM) return emptyList()
-        val split = VERSUS.find(title) ?: return emptyList()
-        val left = title.substring(0, split.range.first)
+    /** fork:live-tv-us-sports - US guides write the away side first: "Detroit Lions at Atlanta Falcons", "DET @ ATL". */
+    private val AWAY_AT_HOME = Regex("""\s+(?:at|@)\s+""", RegexOption.IGNORE_CASE)
+    private val US_SPORTS = setOf("American Football", "Basketball", "Ice Hockey", "Baseball")
+
+    /** The last word or two of NFL, NBA, WNBA, NHL and MLB team names, as [teamNameKey] writes them. */
+    private val US_NICKNAMES = setOf(
+        // NFL
+        "cardinals", "falcons", "ravens", "bills", "panthers", "bears", "bengals", "browns", "cowboys", "broncos", "lions",
+        "packers", "texans", "colts", "jaguars", "chiefs", "raiders", "chargers", "rams", "dolphins", "vikings", "patriots",
+        "saints", "giants", "jets", "eagles", "steelers", "49ers", "seahawks", "buccaneers", "titans", "commanders",
+        // NBA
+        "hawks", "celtics", "nets", "hornets", "bulls", "cavaliers", "mavericks", "nuggets", "pistons", "warriors", "rockets",
+        "pacers", "clippers", "lakers", "grizzlies", "heat", "bucks", "timberwolves", "pelicans", "knicks", "thunder", "magic",
+        "76ers", "suns", "trail blazers", "kings", "spurs", "raptors", "jazz", "wizards",
+        // WNBA
+        "dream", "sky", "sun", "wings", "fever", "aces", "sparks", "lynx", "liberty", "mercury", "storm", "mystics", "valkyries",
+        "tempo", "fire",
+        // NHL
+        "ducks", "bruins", "sabres", "flames", "hurricanes", "blackhawks", "avalanche", "blue jackets", "stars", "red wings",
+        "oilers", "wild", "canadiens", "predators", "devils", "islanders", "rangers", "senators", "flyers", "penguins", "sharks",
+        "kraken", "blues", "lightning", "maple leafs", "mammoth", "canucks", "golden knights", "capitals",
+        // MLB
+        "diamondbacks", "braves", "orioles", "red sox", "cubs", "white sox", "reds", "guardians", "rockies", "tigers", "astros",
+        "royals", "angels", "dodgers", "marlins", "brewers", "twins", "mets", "yankees", "athletics", "phillies", "pirates",
+        "padres", "mariners", "rays", "blue jays", "nationals",
+    )
+
+    private fun usTeamName(side: String): Boolean {
+        val key = teamNameKey(side)
+        return US_NICKNAMES.any { key == it || key.endsWith(" $it") }
+    }
+
+    /** Sky's "Live NFL Packers @ Saints": the league is not part of the away side's name. */
+    private val LEAGUE_WORD = Regex("""^(?:nfl|nba|wnba|nhl|mlb|ncaa)\s+""", RegexOption.IGNORE_CASE)
+
+    private fun sidesAround(title: String, split: IntRange): List<String> {
+        val left = title.substring(0, split.first)
             .substringAfterLast(':').substringAfterLast(" - ").substringAfterLast(" – ")
-            .trim().replace(LIVE, "").trim()
-        val right = title.substring(split.range.last + 1).replace(RIGHT_END, "").trim()
+            .trim().replace(LIVE, "").trim().replace(LEAGUE_WORD, "").trim()
+        val right = title.substring(split.last + 1).replace(RIGHT_END, "").trim()
             .replace(Regex("""\s+live$""", RegexOption.IGNORE_CASE), "").trim()
         return listOf(left, right).filter { side ->
             side.length in 2..40 && side.any { it.isLetter() } && side.split(' ').count { it.isNotBlank() } <= 5
         }
+    }
+
+    /**
+     * The two sides of "Premier League: Man Utd v Chelsea (Live)", or nothing when the title is not a fixture.
+     * "Away at Home" and "Away @ Home" come back home first, like every other fixture. "at" is an everyday word, so it
+     * only splits a title when [context] (the whole title, when [title] is a part of it) names a US sport or both sides
+     * end in a US team's nickname ("Live at the Apollo" stays a show).
+     */
+    fun teamsIn(title: String, kind: String?, context: String = title): List<String> {
+        if (kind == IptvProgrammeKind.FILM) return emptyList()
+        VERSUS.find(title)?.let { return sidesAround(title, it.range) }
+        val split = AWAY_AT_HOME.find(title) ?: return emptyList()
+        val sides = sidesAround(title, split.range)
+        if (sides.size != 2) return emptyList()
+        // "BOS @ DET": two team codes either side of an @ is a game whatever else the title says.
+        val codes = split.value.trim() == "@" && sides.all { side -> side.length in 2..4 && side.all { it.isUpperCase() } }
+        val usGame = codes || IptvSportTitle.sportOf(context) in US_SPORTS || sides.all(::usTeamName)
+        return if (usGame) sides.reversed() else emptyList()
     }
 
     /** [stats] after [event] for [entry] at [now]: each side of a fixture gets the game. */

@@ -41,6 +41,16 @@ internal object DebridSourceInspector {
     }
 
     /**
+     * A key that could list sources is saved, whether or not link resolving is on. Lets the menu
+     * offer Inspect to someone one switch away from it, and say which switch, rather than hide it.
+     */
+    fun hasListingKey(): Boolean {
+        val credential = DebridSettingsRepository.snapshot().activeResolverCredential ?: return false
+        return credential.provider.supports(DebridProviderCapability.LocalTorrentResolve) &&
+            credential.apiKey.isNotBlank()
+    }
+
+    /**
      * @param allowUncached adds the magnet to the provider even when it is not already cached, and
      * waits for the metadata to come back, instead of refusing with [DebridSourceResult.NotCached].
      * Only for user-initiated inspections: it starts a real transfer on the account and costs a

@@ -136,6 +136,8 @@ internal fun LazyListScope.simklSettingsContent(
 
 }
 
+private const val SIMKL_REDIRECT_URI = "http://127.0.0.1/auth/simkl"
+
 @Composable
 private fun SimklCredentialsCard(
     isTablet: Boolean,
@@ -153,6 +155,12 @@ private fun SimklCredentialsCard(
             placeholder = stringResource(Res.string.settings_simkl_client_id),
             summarizeAsConfigured = true,
             isTablet = isTablet,
+            suggestedValue = SettingsSuggestedValue(
+                label = stringResource(Res.string.settings_simkl_redirect_uri_label),
+                value = SIMKL_REDIRECT_URI,
+                copyLabel = stringResource(Res.string.settings_simkl_copy_redirect),
+                allowUse = false,
+            ),
             onSave = { clientId -> SimklSettingsRepository.setClientId(clientId) },
         )
     }

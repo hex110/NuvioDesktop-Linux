@@ -95,7 +95,17 @@ import com.nuvio.app.features.player.primarySubtitleTargetsForSettings
 import com.nuvio.app.features.player.preferredMpvMediaTitle
 import com.nuvio.app.features.player.resolvePreferredAudioLanguageTargets
 import com.nuvio.app.features.player.toStorageHexString
+import com.nuvio.app.features.usenet.UsenetEngine
+import com.nuvio.app.features.usenet.UsenetEngineUrls
+import com.nuvio.app.features.usenet.formatUsenetMpvDiagnostics
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -126,6 +136,8 @@ internal class NativePlayerController(
     private val host: NativePlayerHost,
 ) : PlayerEngineController, AutoSyncPlayerController {
     private var diagnosticsOverlayEnabled = false
+    private val usenetDiagnosticsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var usenetDiagnosticsJob: Job? = null
     private data class AnimeShaderChoice(
         val mode: DesktopAnimeMode,
         val customShaderPath: String = "",
@@ -412,12 +424,13 @@ internal class NativePlayerController(
                         add("@nuvio-anime-true-hdr=yes")
                     }
                 }
-                // youtube-dl has nothing to add for a provider endpoint or a debrid CDN link, and
-                // when mpv cannot open one it hands the URL to ytdl_hook, whose "youtube-dl failed:
-                // not found" errors then bury the real failure in the playback log.
+                // youtube-dl has nothing to add for a provider endpoint, debrid CDN link, or
+                // built-in Usenet loopback stream; leaving ytdl_hook active runs 3 hook passes on
+                // every open and buries real open failures behind "youtube-dl failed: not found".
                 if (isProviderPlaybackEndpoint(sourceUrl) ||
                     isExplicitProviderDiagnosticVideoUrl(sourceUrl) ||
-                    PlaybackRedirectResolver.isDirectMediaHost(sourceUrl)
+                    PlaybackRedirectResolver.isDirectMediaHost(sourceUrl) ||
+                    com.nuvio.app.features.usenet.UsenetEngine.isSessionUrl(sourceUrl)
                 ) {
                     add("ytdl=no")
                 }
@@ -435,6 +448,16 @@ internal class NativePlayerController(
                 }
                 // Imported subtitle fonts (Settings > Playback): libass loads every font in here.
                 subtitleFontsDirectory()?.let { add("sub-fonts-dir=${it.absolutePath}") }
+                if (enableUserMpvOptions && DesktopHostOs.current == DesktopHostOs.WINDOWS) {
+                    val knownDurationMs = com.nuvio.app.features.player.OriginalLanguageCache.currentVideoId
+                        ?.let { com.nuvio.app.features.watchprogress.WatchProgressRepository.progressForVideo(it)?.durationMs }
+                        ?: 0L
+                    guardedInitialStartOption(
+                        sourceUrl = sourceUrl,
+                        initialPositionMs = resumePositionMs,
+                        knownDurationMs = knownDurationMs,
+                    )?.let(::add)
+                }
                 // Live TV: reconnect options and, with an IPTV proxy set, the local relay. Before the
                 // user's options so an mpv.conf can still override them.
                 addAll(com.nuvio.app.features.iptv.iptvMpvOptions(sourceUrl))
@@ -449,7 +472,17 @@ internal class NativePlayerController(
                     // held to that rate, as the trailer and music players already found.
                     addAll(com.nuvio.app.features.home.components.youtubeStreamMpvOptions(sourceUrl))
                 }
-                if (enableUserMpvOptions) addAll(buildDesktopUserMpvOptions(initialPlaybackSpeed))
+                if (enableUserMpvOptions) {
+                    val persistedTrackPreference = com.nuvio.app.features.player.OriginalLanguageCache.currentParentMetaId
+                        ?.let(com.nuvio.app.features.player.PlayerTrackPreferenceStorage::load)
+                    addAll(
+                        buildDesktopUserMpvOptions(
+                            initialPlaybackSpeed = initialPlaybackSpeed,
+                            animeSvpEnabled = animeSvpEnabled && PlayerSettingsRepository.uiState.value.desktopAnimeSvpEnabled,
+                            persistedTrackPreference = persistedTrackPreference,
+                        ),
+                    )
+                }
                 // After the buffer preset in the user options, which also sets demuxer-max-back-bytes
                 // and cache-pause-wait.
                 addAll(com.nuvio.app.features.iptv.iptvLiveBufferMpvOptions(sourceUrl))
@@ -552,11 +585,19 @@ internal class NativePlayerController(
                 // Live TV over HLS with subtitles plays a local copy of its master playlist so the
                 // provider's repeated subtitle cues can be dropped (IptvHlsSubtitleServer). One
                 // playlist fetch, made here off the UI thread and outside the lifecycle lock.
-                val mpvSourceUrl = if (com.nuvio.app.features.iptv.IptvPlaybackSession.isIptvUrl(pending.sourceUrl)) {
+                val isIptv = com.nuvio.app.features.iptv.IptvPlaybackSession.isIptvUrl(pending.sourceUrl)
+                val mpvSourceUrl = if (isIptv) {
                     com.nuvio.app.features.iptv.IptvHlsSubtitleServer.playbackUrlFor(pending.sourceUrl, pending.headerLines)
                 } else {
                     // fork:faststream-optin - the loopback copy while FastStream is on for this stream.
                     com.nuvio.app.features.youtube.YouTubeFastStream.playbackUrl(pending.sourceUrl)
+                }
+                // ClearKey DASH channels (inline kid:key or remote license URL) resolve off the UI
+                // thread so FFmpeg's dash demuxer receives cenc_decryption_key before loadfile.
+                val iptvClearKeyOptions = if (isIptv) {
+                    com.nuvio.app.features.iptv.resolveIptvClearKeyMpvOptions(pending.sourceUrl, pending.headerLines)
+                } else {
+                    emptyList()
                 }
                 val mpvAudioUrl = com.nuvio.app.features.youtube.YouTubeFastStream.playbackAudio(pending.sourceAudioUrl)
                 synchronized(nativeProcessLifecycleLock) {
@@ -619,7 +660,7 @@ internal class NativePlayerController(
                             nvidiaRtxHdrEnabled = pending.nvidiaRtxHdrEnabled,
                             isAnimeContent = pending.isAnimeContent,
                             animeSvpFilter = pending.animeSvpFilter,
-                            extraMpvOptions = pending.extraMpvOptions.toTypedArray(),
+                            extraMpvOptions = (pending.extraMpvOptions + iptvClearKeyOptions).toTypedArray(),
                             eventSink = generationEventSink,
                         )
                         if (newHandle == 0L) error("Native player did not return a handle.")
@@ -698,8 +739,10 @@ internal class NativePlayerController(
             return false
         }
         livePending = pending
-        // The bridge put the prefetch limits back to the instance's starting (preset) values.
+        // The bridge put the prefetch limits and runtimePropertyBaseline (including subtitle
+        // style overrides applied via setMpvProperty) back to the instance's starting values.
         meteredPrefetchFrozen = false
+        subtitleStyleAppliedHandle = 0L
         if (pending.tracePlaybackStart) PlaybackStartTrace.mark("nativeSourceReplaced")
         playerReuseLog.i { "next source loaded into the live player" }
         // The controls page stays: clear what a freshly loaded page would not have.
@@ -725,12 +768,14 @@ internal class NativePlayerController(
             }
         }
         lastResizeMode?.let { setResizeMode(it, lastQuickAutoCrop) }
+        if (parkedBlackout) applyParkedBlackout(current)
         applyPendingSubtitleConfiguration(current)
         if (pendingVideoRedraw) {
             pendingVideoRedraw = false
             NativePlayerBridge.forceVideoRedraw(current)
         }
         updateControls(controlsState)
+        syncUsenetDiagnosticsPoller()
     }
 
     private fun takePlayerHandle(): Long = synchronized(handleLock) {
@@ -859,6 +904,8 @@ internal class NativePlayerController(
             // when a player action is bound to the same key: that action wins, as in the dispatcher.
             voiceKeyCode = AppShortcutsRepository.keyCode(AppShortcutAction.VoiceCommand)
                 .takeIf { PlayerShortcutsRepository.actionForKeyCode(it) == null } ?: 0,
+            // A rebound Dismiss key, turned into Escape by the page while it has the keyboard (DismissKeyRemap).
+            dismissKeyCode = com.nuvio.app.core.ui.DismissKeyRemap.playerDismissKeyCode(),
             playerShortcutKeyCodes = PlayerShortcutAction.entries.associate { action ->
                 action.id to PlayerShortcutsRepository.keyCode(action)
             },
@@ -938,6 +985,33 @@ internal class NativePlayerController(
     fun setCornerRadius(radiusPx: Int) {
         val current = handle.takeIf { it != 0L } ?: return
         runCatching { NativePlayerBridge.setCornerRadius(current, radiusPx) }
+    }
+
+    /**
+     * Hero trailers: covers the picture with a black OSD overlay while the surface is parked at 1px before its reveal.
+     * Grown to full size at the reveal, the window showed its last 1px frame stretched across it (Windows scales the
+     * old buffer until mpv draws at the new size), a frame of one flat colour from a single pixel of the video
+     * (2026-11-24). An OSD overlay, not a colour adjustment, so Auto Crop's grabs (screenshot-raw "video", no OSD) still
+     * see the real picture. Applied again on each attach.
+     */
+    @Volatile
+    private var parkedBlackout = false
+
+    fun setParkedBlackout(on: Boolean) {
+        parkedBlackout = on
+        handle.takeIf { it != 0L }?.let(::applyParkedBlackout)
+    }
+
+    private fun applyParkedBlackout(current: Long) {
+        val args = if (parkedBlackout) {
+            arrayOf("osd-overlay", PARKED_BLACKOUT_OVERLAY_ID, "ass-events", PARKED_BLACKOUT_ASS, "100", "100", "0", "no", "no")
+        } else {
+            arrayOf("osd-overlay", PARKED_BLACKOUT_OVERLAY_ID, "none", "", "0", "0", "0", "no", "no")
+        }
+        try {
+            NativePlayerBridge.mpvCommand(current, args)
+        } catch (_: UnsatisfiedLinkError) {
+        }
     }
 
     fun setMpvProperty(key: String, value: String) {
@@ -1542,6 +1616,27 @@ internal class NativePlayerController(
         NativePlayerBridge.runJavaScript(current, "window.nuvioShowVolumePill && window.nuvioShowVolumePill($percentage, $muted)")
     }
 
+    /**
+     * Files dropped on the player: each subtitle file loads and the last one is selected, with the user's subtitle
+     * style applied. Anything else is left alone (a video dropped on the rest of the app opens; during playback the
+     * app takes no new video), with a pill saying only subtitles can be added.
+     */
+    private fun loadDroppedFiles() {
+        val current = handle.takeIf { it != 0L } ?: return
+        val paths = runCatching { json.decodeFromString<List<String>>(NativePlayerBridge.takeDroppedFiles(current)) }
+            .getOrDefault(emptyList())
+        if (paths.isEmpty()) return
+        val subtitles = paths.filter { droppedSubtitleFile(it) }
+        if (subtitles.isEmpty()) {
+            showPresetPill(localizedString(Res.string.player_hud_drop_subtitles_only), File(paths.first()).name)
+            return
+        }
+        subtitles.forEach { NativePlayerBridge.addLocalSubtitleFile(current, it) }
+        applyPendingSubtitleConfiguration(current)
+        droppedFilesLog.i { "Loaded ${subtitles.size} dropped subtitle file(s)" }
+        showPresetPill(localizedString(Res.string.player_hud_subtitle_dropped), File(subtitles.last()).name)
+    }
+
     private fun handlePlayerEvent(type: String, value: Double) {
         if (disposed) return
         if (type == "playbackRestart") {
@@ -1699,6 +1794,10 @@ internal class NativePlayerController(
                     "thumbnail=${item?.thumbnail?.ifBlank { "<none>" } ?: "<unknown item>"} " +
                     "fallback=${controlsState.episodes.episodeFallbackThumbnail.ifBlank { "<none>" }}"
             }
+            return
+        }
+        if (type == "filesDropped") {
+            loadDroppedFiles()
             return
         }
         if (type == "keyboardPanelOpened") {
@@ -2070,6 +2169,9 @@ internal class NativePlayerController(
         disposed = true
         autoSync.dispose()
         finishThroughputSample()
+        usenetDiagnosticsJob?.cancel()
+        usenetDiagnosticsJob = null
+        usenetDiagnosticsScope.cancel()
         autoFastStreamTimer.stop()
         attachGeneration.incrementAndGet()
         pendingSource?.takeIf { it.fastStreamEligible }?.let { closing ->
@@ -2289,6 +2391,43 @@ internal class NativePlayerController(
         if (diagnosticsOverlayEnabled == enabled) return
         NativePlayerBridge.toggleStatsOverlay(current)
         diagnosticsOverlayEnabled = enabled
+        syncUsenetDiagnosticsPoller()
+    }
+
+    /**
+     * Feeds live Usenet session diagnostics into mpv's `user-data/nuvio-usenet` property (read by
+     * `player-scripts/stats.lua`) only while the diagnostics overlay is open on a Usenet session.
+     */
+    private fun syncUsenetDiagnosticsPoller() {
+        usenetDiagnosticsJob?.cancel()
+        usenetDiagnosticsJob = null
+        val (current, enabled, sourceUrl) = synchronized(handleLock) {
+            Triple(handle, diagnosticsOverlayEnabled, livePending?.sourceUrl)
+        }
+        if (current == 0L) return
+        val usenetUrl = sourceUrl?.takeIf { UsenetEngineUrls.isSession(it) }
+        if (disposed || !enabled || usenetUrl == null) {
+            NativePlayerBridge.setMpvProperty(current, "user-data/nuvio-usenet", "")
+            return
+        }
+        usenetDiagnosticsJob = usenetDiagnosticsScope.launch {
+            var lastMissing = -1L
+            var lastErrors = -1L
+            while (isActive && !disposed) {
+                val activeHandle = synchronized(handleLock) {
+                    if (diagnosticsOverlayEnabled && handle == current && livePending?.sourceUrl == usenetUrl) current else 0L
+                }
+                if (activeHandle == 0L) break
+                val live = UsenetEngine.liveStats(usenetUrl)
+                if (live != null) {
+                    val payload = formatUsenetMpvDiagnostics(live, lastMissing, lastErrors)
+                    NativePlayerBridge.setMpvProperty(activeHandle, "user-data/nuvio-usenet", payload)
+                    lastMissing = live.missing
+                    lastErrors = live.errors
+                }
+                delay(1_000L)
+            }
+        }
     }
 
     /**
@@ -2356,6 +2495,7 @@ internal class NativePlayerController(
                     language = track.language,
                     trackId = track.id,
                 ),
+                formatBadge = com.nuvio.app.features.player.subtitleFormatBadgeForCodec(track.codec),
             )
         }
 
@@ -2400,7 +2540,15 @@ internal class NativePlayerController(
         }.getOrDefault(emptyList())
     }
 
-    override fun setSubtitleUri(url: String) = autoSync.attachWithoutAutoSync(url)
+    override fun setSubtitleUri(url: String) {
+        // mpv opens a subtitle the moment it is added, so a share path would sign in to that host.
+        val verdict = com.nuvio.app.features.player.PlaybackSourcePolicy.checkInProcess(url)
+        if (verdict is com.nuvio.app.features.player.PlaybackSourcePolicy.Verdict.Rejected) {
+            Logger.withTag("PlaybackSourcePolicy").w { "Refusing subtitle source: ${verdict.reason}" }
+            return
+        }
+        autoSync.attachWithoutAutoSync(url)
+    }
 
     private fun attachSubtitleNow(url: String) {
         handle.takeIf { it != 0L }?.let { current ->
@@ -2593,7 +2741,12 @@ internal class NativePlayerController(
 
     private fun applyPendingSubtitleConfiguration(current: Long) {
         pendingSubtitleDelayMs?.let { delayMs -> NativePlayerBridge.setSubtitleDelayMs(current, delayMs) }
-        pendingSubtitleStyle?.let { style -> applySubtitleStyle(current, style) }
+        pendingSubtitleStyle?.let { style ->
+            if (subtitleStyleAppliedHandle != current) {
+                applySubtitleStyle(current, style)
+                subtitleStyleAppliedHandle = current
+            }
+        }
     }
 
     private fun applySubtitleStyle(current: Long, style: SubtitleStyleState) {
@@ -2733,7 +2886,7 @@ internal class NativePlayerController(
             // The chip's fill and border as StreamBadgeChip draws them in the stream list.
             val fill = badgeFillCssColorOrNull(badge.tagColor, badge.tagStyle).orEmpty()
             val border = badge.borderColor.toBadgeCssColorOrNull().orEmpty()
-            "{\"name\":${badge.name.toJsonString()},\"imageURL\":${badge.imageURL.toJsonString()}," +
+            "{\"name\":${badge.name.toJsonString()},\"imageURL\":${hudImage(badge.imageURL).toJsonString()}," +
                 "\"backgroundColor\":${fill.toJsonString()},\"borderColor\":${border.toJsonString()}}"
         }
         NativePlayerBridge.runJavaScript(current, "window.nuvioSetPlayerBadges && window.nuvioSetPlayerBadges($payload)")
@@ -2981,7 +3134,50 @@ private const val AUDIO_PASSTHROUGH_SPDIF_CODECS = "ac3,dts,eac3,truehd,dts-hd,d
  * applied (native side) just before mpv_initialize so they override Nuvio's built-in options.
  * Passthrough is emitted first so a custom `audio-spdif=` line in the options box can still win.
  */
-private fun buildDesktopUserMpvOptions(initialPlaybackSpeed: Float): List<String> {
+private fun mpvLanguageTokensFor(raw: String?): List<String> {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+    val lower = trimmed.lowercase()
+    val normalized = com.nuvio.app.features.player.normalizeLanguageCode(trimmed)?.lowercase()
+    val base = lower.substringBefore('-', missingDelimiterValue = "").takeIf { it.isNotEmpty() }
+    return buildList {
+        add(lower)
+        if (!normalized.isNullOrBlank() && normalized !in this) add(normalized)
+        if (base != null && base !in this) add(base)
+    }
+}
+
+/**
+ * Guarded `@nuvio-start-seconds=<sec>` option for `loadfile` so mpv opens directly at the resume
+ * position without fetching/decoding t=0 first. Strictly limited to sources that cannot be a
+ * provider placeholder clip (built-in Usenet, local files, local P2P) with a known duration well
+ * below the 90% near-EOF reset threshold (< 80%), so cross-cut duration differences cannot land
+ * at EOF or trigger false completion.
+ */
+internal fun guardedInitialStartOption(
+    sourceUrl: String,
+    initialPositionMs: Long,
+    knownDurationMs: Long,
+): String? {
+    if (initialPositionMs <= 0L || knownDurationMs <= 0L) return null
+    if (initialPositionMs.toDouble() / knownDurationMs.toDouble() >= 0.80) return null
+    val isTrustedNonPlaceholder =
+        com.nuvio.app.features.usenet.UsenetEngine.isSessionUrl(sourceUrl) ||
+            !sourceUrl.contains("://") ||
+            sourceUrl.startsWith("file://", ignoreCase = true) ||
+            (
+                sourceUrl.startsWith("http://127.0.0.1:", ignoreCase = true) &&
+                    !com.nuvio.app.features.iptv.IptvPlaybackSession.isIptvUrl(sourceUrl)
+                )
+    if (!isTrustedNonPlaceholder) return null
+    val seconds = initialPositionMs.toDouble() / 1000.0
+    return "$MPV_INITIAL_START_SECONDS_OPTION_PREFIX${String.format(java.util.Locale.US, "%.3f", seconds)}"
+}
+
+internal fun buildDesktopUserMpvOptions(
+    initialPlaybackSpeed: Float,
+    animeSvpEnabled: Boolean = false,
+    persistedTrackPreference: com.nuvio.app.features.player.PersistedPlayerTrackPreference? = null,
+): List<String> {
     val settings = PlayerSettingsRepository.uiState.value
     return buildList {
         add("@nuvio-config-mode=${settings.desktopMpvConfigMode.name.lowercase()}")
@@ -3015,26 +3211,41 @@ private fun buildDesktopUserMpvOptions(initialPlaybackSpeed: Float): List<String
         }
         // Let mpv select an embedded preferred-language subtitle as part of file loading. Waiting
         // for the Compose-side track poll is unnecessarily fragile for tracks already present in
-        // the container, and can leave `sid=no` active if startup takes longer than that poll.
-        // Per-title persisted selection still runs afterward and can override this default.
-        val preferredSubtitleLanguages = primarySubtitleTargetsForSettings(settings)
-            .filterNot { it.equals("forced", ignoreCase = true) || it.equals("none", ignoreCase = true) }
-            .distinct()
-        if (useNuvioOptions && preferredSubtitleLanguages.isNotEmpty()) {
+        // the container, and switching tracks post-seek forces mpv to run a -11 s MKV refresh seek.
+        // Put the series' persisted subtitle language first in slang (or keep sid=no when disabled);
+        // the post-load pass still refines same-language track-name mismatches (e.g. SDH vs clean).
+        val subtitlePersistedDisabled =
+            persistedTrackPreference?.subtitleType == com.nuvio.app.features.player.PersistedSubtitleSelectionType.DISABLED
+        val persistedSubtitleTokens =
+            if (persistedTrackPreference?.subtitleType == com.nuvio.app.features.player.PersistedSubtitleSelectionType.INTERNAL) {
+                mpvLanguageTokensFor(persistedTrackPreference.subtitleLanguage)
+            } else {
+                emptyList()
+            }
+        val preferredSubtitleLanguages = (
+            persistedSubtitleTokens +
+                primarySubtitleTargetsForSettings(settings)
+                    .filterNot { it.equals("forced", ignoreCase = true) || it.equals("none", ignoreCase = true) }
+            ).distinct()
+        if (useNuvioOptions && !subtitlePersistedDisabled && preferredSubtitleLanguages.isNotEmpty()) {
             add("slang=${preferredSubtitleLanguages.joinToString(",")}")
             add("sid=auto")
         }
         // Select embedded audio while mpv loads the file. Otherwise a container's default flag
         // can start Polish (or another language) even though an English track is already present.
-        val preferredAudioLanguages = resolvePreferredAudioLanguageTargets(
-            preferredAudioLanguage = settings.preferredAudioLanguage,
-            secondaryPreferredAudioLanguage = settings.secondaryPreferredAudioLanguage,
-            deviceLanguages = DeviceLanguagePreferences.preferredLanguageCodes(),
-            // Options are built before the player screen's own meta fetch can have finished, so an
-            // "Original" preference relies on the detail screen having recorded it. When it has
-            // not, the Compose-side track pass corrects the choice once tracks are published.
-            originalLanguage = OriginalLanguageCache.current,
-        )
+        val persistedAudioTokens = mpvLanguageTokensFor(persistedTrackPreference?.audioLanguage)
+        val preferredAudioLanguages = (
+            persistedAudioTokens +
+                resolvePreferredAudioLanguageTargets(
+                    preferredAudioLanguage = settings.preferredAudioLanguage,
+                    secondaryPreferredAudioLanguage = settings.secondaryPreferredAudioLanguage,
+                    deviceLanguages = DeviceLanguagePreferences.preferredLanguageCodes(),
+                    // Options are built before the player screen's own meta fetch can have finished, so an
+                    // "Original" preference relies on the detail screen having recorded it. When it has
+                    // not, the Compose-side track pass corrects the choice once tracks are published.
+                    originalLanguage = OriginalLanguageCache.current,
+                )
+            ).distinct()
         if (useNuvioOptions && preferredAudioLanguages.isNotEmpty()) {
             add("alang=${preferredAudioLanguages.joinToString(",")}")
             add("aid=auto")
@@ -3060,11 +3271,26 @@ private fun buildDesktopUserMpvOptions(initialPlaybackSpeed: Float): List<String
         // Curated overrides from the "Advanced (mpv)" menu, before the raw options box so a
         // hand-typed line can still win over a menu selection for the same property.
         if (useNuvioOptions) {
-            settings.desktopMpvPropertyOverrides.forEach { (key, value) ->
+            val overrides = settings.desktopMpvPropertyOverrides
+            overrides.forEach { (key, value) ->
                 if (key !in DESKTOP_PROFILE_OWNED_OVERRIDE_KEYS) add("$key=$value")
             }
+            // Stream-independent profile-owned properties applied before loadfile so mpv does not
+            // have to reconfigure display-resample/interpolation/target-contrast after FILE_LOADED.
+            if (overrides[DESKTOP_DISPLAY_PANEL_OVERRIDE_KEY] == DESKTOP_DISPLAY_PANEL_OLED) {
+                add("target-contrast=inf")
+            }
+            desktopInterpolationProperties(
+                choice = overrides[DESKTOP_INTERPOLATION_OVERRIDE_KEY],
+                svpActive = animeSvpEnabled,
+                audioPassthrough = settings.desktopAudioPassthroughEnabled,
+            ).forEach { (key, value) -> add("$key=$value") }
+            val filmGrainChoice = overrides[DESKTOP_FILM_GRAIN_OVERRIDE_KEY]
+            if (filmGrainChoice in setOf(DESKTOP_FILM_GRAIN_NONE, DESKTOP_FILM_GRAIN_LIGHT, DESKTOP_FILM_GRAIN_HEAVY)) {
+                add("deband-grain=${desktopDebandGrain(filmGrainChoice, "0")}")
+            }
             // Audio profile and headphone surround share one `af` chain.
-            desktopAudioFilterChain(settings.desktopMpvPropertyOverrides)
+            desktopAudioFilterChain(overrides)
                 .takeIf { it.isNotEmpty() }
                 ?.let { add("af=$it") }
         }
@@ -3210,6 +3436,7 @@ private val compactPressLog = Logger.withTag("PlayerPip")
 private val playerReuseLog = Logger.withTag("PlayerReuse")
 
 internal const val MPV_TRACE_ID_OPTION_PREFIX = "@nuvio-trace-id="
+internal const val MPV_INITIAL_START_SECONDS_OPTION_PREFIX = "@nuvio-start-seconds="
 
 /**
  * Loading the next source into the live player (see NativePlayerController.canReuseLivePlayer) is
@@ -3229,7 +3456,9 @@ private val nativePlayerReuseEnabled: Boolean by lazy {
  */
 internal fun mpvOptionsAllowSourceReplacement(liveOptions: List<String>, nextOptions: List<String>): Boolean {
     fun instanceLevel(options: List<String>) = options.filterNot { option ->
-        option.startsWith(MPV_TRACE_ID_OPTION_PREFIX) || option.startsWith("force-media-title=")
+        option.startsWith(MPV_TRACE_ID_OPTION_PREFIX) ||
+            option.startsWith(MPV_INITIAL_START_SECONDS_OPTION_PREFIX) ||
+            option.startsWith("force-media-title=")
     }
     return instanceLevel(liveOptions) == instanceLevel(nextOptions)
 }
@@ -3238,6 +3467,16 @@ internal fun mpvOptionsAllowSourceReplacement(liveOptions: List<String>, nextOpt
 private const val PIP_CLOSE_SETTLE_MS = 400
 
 private val episodeArtworkLog = Logger.withTag("PlayerEpisodeArtwork")
+private val droppedFilesLog = Logger.withTag("PlayerDroppedFiles")
+
+/** Subtitle formats mpv reads that a viewer may drop on the player. */
+internal val DROPPED_SUBTITLE_EXTENSIONS = setOf("srt", "ass", "ssa", "vtt", "sub", "sup", "idx", "smi", "ttml", "lrc")
+
+/** Whether [path] is a subtitle file that can be loaded into the player (not a folder, not a video). */
+internal fun droppedSubtitleFile(path: String): Boolean {
+    val file = File(path)
+    return file.extension.lowercase() in DROPPED_SUBTITLE_EXTENSIONS && file.isFile
+}
 
 /**
  * Guards the hand-built controls payload, which is assembled by [toControlsJson] as a raw string
@@ -3287,6 +3526,7 @@ internal fun PlayerControlsState.toControlsJson(
     playerShortcutKeyCodes: Map<String, Int>,
     skipIntervalKeyLabel: String,
     voiceKeyCode: Int = 0,
+    dismissKeyCode: Int = 0,
     miniPlayer: Boolean = false,
     watchPage: Boolean = false,
     miniPlayerClosable: Boolean = false,
@@ -3307,7 +3547,7 @@ internal fun PlayerControlsState.toControlsJson(
         append(',')
         appendJsonField("pauseOverlayWatchingLabel", pauseOverlay.pauseOverlayWatchingLabel)
         append(',')
-        appendJsonField("pauseOverlayLogo", pauseOverlay.pauseOverlayLogo.orEmpty())
+        appendJsonField("pauseOverlayLogo", hudImage(pauseOverlay.pauseOverlayLogo.orEmpty()))
         append(',')
         appendJsonField("pauseOverlayEpisodeInfo", pauseOverlay.pauseOverlayEpisodeInfo)
         append(',')
@@ -3391,11 +3631,11 @@ internal fun PlayerControlsState.toControlsJson(
         append(',')
         appendJsonField("seekThumbnailsLocalSource", seekPreview.seekThumbnailsLocalSource)
         append(',')
-        appendJsonField("seekrVttUrl", seekPreview.seekrVttUrl)
+        appendJsonField("seekrVttUrl", hudImage(seekPreview.seekrVttUrl))
         append(',')
         appendJsonField("seekrScale", seekPreview.seekrScale)
         append(',')
-        appendJsonField("storyboardUrl", seekPreview.storyboardUrl)
+        appendJsonField("storyboardUrl", hudImage(seekPreview.storyboardUrl))
         append(',')
         appendJsonField("storyboardWidth", seekPreview.storyboardWidth)
         append(',')
@@ -3638,6 +3878,8 @@ internal fun PlayerControlsState.toControlsJson(
         append(',')
         appendJsonField("voiceKeyCode", voiceKeyCode)
         append(',')
+        appendJsonField("dismissKeyCode", dismissKeyCode)
+        append(',')
         appendJsonMapField("playerShortcutKeyCodes", playerShortcutKeyCodes)
         append(',')
         appendJsonField("uiScalePercent", hud.uiScalePercent)
@@ -3658,9 +3900,9 @@ internal fun PlayerControlsState.toControlsJson(
         append(',')
         appendJsonField("showOpeningOverlay", opening.showOpeningOverlay)
         append(',')
-        appendJsonField("openingArtwork", opening.openingArtwork.orEmpty())
+        appendJsonField("openingArtwork", hudImage(opening.openingArtwork.orEmpty()))
         append(',')
-        appendJsonField("openingLogo", opening.openingLogo.orEmpty())
+        appendJsonField("openingLogo", hudImage(opening.openingLogo.orEmpty()))
         append(',')
         appendJsonField("openingTitle", opening.openingTitle)
         append(',')
@@ -3704,7 +3946,7 @@ internal fun PlayerControlsState.toControlsJson(
         append(',')
         appendJsonField("nextEpisodeTitle", nextEpisode.nextEpisodeTitle)
         append(',')
-        appendJsonField("nextEpisodeThumbnail", nextEpisode.nextEpisodeThumbnail)
+        appendJsonField("nextEpisodeThumbnail", hudImage(nextEpisode.nextEpisodeThumbnail))
         append(',')
         appendJsonField("nextEpisodeStatus", nextEpisode.nextEpisodeStatus)
         append(',')
@@ -3758,7 +4000,7 @@ internal fun PlayerControlsState.toControlsJson(
         append(',')
         appendJsonArrayField("episodeItems", episodes.episodeItems) { appendEpisodeItemJson(it) }
         append(',')
-        appendJsonField("episodeFallbackThumbnail", episodes.episodeFallbackThumbnail)
+        appendJsonField("episodeFallbackThumbnail", hudImage(episodes.episodeFallbackThumbnail))
         append(',')
         appendJsonArrayField("episodeSeasons", episodes.episodeSeasons) { appendSeasonItemJson(it) }
         append(',')
@@ -3834,7 +4076,7 @@ internal fun PlayerControlsState.toControlsJson(
         append(',')
         appendJsonField("heroTrailerBackgroundColor", heroTrailer.backgroundColor)
         append(',')
-        appendJsonField("heroTrailerLogoUrl", heroTrailer.logoUrl)
+        appendJsonField("heroTrailerLogoUrl", hudImage(heroTrailer.logoUrl))
         append(',')
         appendJsonField("heroTrailerTitle", heroTrailer.title)
         append(',')
@@ -3857,6 +4099,12 @@ internal fun PlayerControlsState.toControlsJson(
         appendJsonField("streamFailoverEnabled", hud.streamFailoverEnabled)
         append(',')
         appendJsonField("postShowInput", heroTrailer.postShowInput)
+        append(',')
+        appendJsonField("heroTrailerRevealCoverUrl", hudImage(heroTrailer.revealCoverUrl))
+        append(',')
+        appendJsonField("heroTrailerRevealCoverPosition", heroTrailer.revealCoverPosition)
+        append(',')
+        appendJsonField("heroTrailerRevealed", heroTrailer.revealed)
         append('}')
     }
 
@@ -3869,6 +4117,14 @@ private fun PlayerControlsState.nativeControlsStructureKey(): PlayerControlsStat
         // Volatile data (driven by the overlay volume slider); not a structural change.
         heroTrailer = heroTrailer.copy(volume = 0),
     )
+
+/**
+ * Artwork and preview addresses the HUD loads (`img.src`, `fetch`). The HUD is a file: page in WebView2,
+ * so a share address from an addon (`file://host/x.png`, a UNC path) would make Windows sign in to that
+ * host. Those are blanked, as NetworkShareImageGuard does for the Compose image loader.
+ */
+private fun hudImage(value: String): String =
+    if (value.isNotEmpty() && com.nuvio.app.core.ui.isNetworkShareAddress(value)) "" else value
 
 private fun StringBuilder.appendJsonField(name: String, value: String) {
     append('"').append(name).append("\":")
@@ -3945,7 +4201,7 @@ private fun StringBuilder.appendPartyChatMessageJson(message: com.nuvio.app.feat
     append(',')
     appendJsonField("color", message.color)
     append(',')
-    appendJsonField("avatarUrl", message.avatarUrl)
+    appendJsonField("avatarUrl", hudImage(message.avatarUrl))
     append(',')
     appendJsonField("body", message.body)
     append(',')
@@ -3998,7 +4254,7 @@ private fun StringBuilder.appendPartyMemberJson(member: PlayerControlPartyMember
     append(',')
     appendJsonField("color", member.color)
     append(',')
-    appendJsonField("avatarUrl", member.avatarUrl)
+    appendJsonField("avatarUrl", hudImage(member.avatarUrl))
     append(',')
     appendJsonField("status", member.status)
     append(',')
@@ -4048,6 +4304,10 @@ private fun StringBuilder.appendIptvStateJson(iptv: com.nuvio.app.features.playe
     append(',')
     appendJsonField("rewindWindowMs", iptv.rewindWindowMs)
     append(',')
+    appendJsonField("recordingDurationMs", iptv.recordingDurationMs)
+    append(',')
+    appendJsonField("recordingOffsetMs", iptv.recordingOffsetMs)
+    append(',')
     appendJsonField("channelsLabel", iptv.channelsLabel)
     append(',')
     appendJsonField("groupsLabel", iptv.groupsLabel)
@@ -4076,7 +4336,7 @@ private fun StringBuilder.appendIptvStateJson(iptv: com.nuvio.app.features.playe
         append(',')
         appendJsonField("name", channel.name)
         append(',')
-        appendJsonField("logo", channel.logo)
+        appendJsonField("logo", hudImage(channel.logo))
         append(',')
         appendJsonField("nowTitle", channel.nowTitle)
         append(',')
@@ -4184,7 +4444,7 @@ private fun StringBuilder.appendSourceItemJson(item: PlayerControlSourceItem) {
         append('{')
         appendJsonField("name", badge.name)
         append(',')
-        appendJsonField("imageUrl", badge.imageUrl)
+        appendJsonField("imageUrl", hudImage(badge.imageUrl))
         append(',')
         appendJsonField("backgroundColor", badge.backgroundColor)
         append(',')
@@ -4219,7 +4479,7 @@ private fun StringBuilder.appendEpisodeItemJson(item: PlayerControlEpisodeItem) 
     append(',')
     appendJsonField("overview", item.overview)
     append(',')
-    appendJsonField("thumbnail", item.thumbnail)
+    appendJsonField("thumbnail", hudImage(item.thumbnail))
     append(',')
     appendJsonField("season", item.season)
     append(',')
@@ -4243,7 +4503,7 @@ private fun StringBuilder.appendCastItemJson(item: PlayerControlCastItem) {
     append(',')
     appendJsonField("role", item.role)
     append(',')
-    appendJsonField("photo", item.photo)
+    appendJsonField("photo", hudImage(item.photo))
     append('}')
 }
 
@@ -4258,6 +4518,8 @@ private fun StringBuilder.appendAddonSubtitleItemJson(item: PlayerControlAddonSu
     appendJsonField("languageLabel", item.languageLabel)
     append(',')
     appendJsonField("addonName", item.addonName)
+    append(',')
+    appendJsonField("formatBadge", item.formatBadge)
     append(',')
     appendJsonField("isSelected", item.isSelected)
     append(',')
@@ -4284,6 +4546,12 @@ private fun StringBuilder.appendBuiltInSubtitleItemJson(item: PlayerControlBuilt
     appendJsonField("index", item.index)
     append(',')
     appendJsonField("label", item.label)
+    append(',')
+    appendJsonField("id", item.id)
+    append(',')
+    appendJsonField("languageLabel", item.languageLabel)
+    append(',')
+    appendJsonField("formatBadge", item.formatBadge)
     append(',')
     appendJsonField("isSelected", item.isSelected)
     append('}')
@@ -4369,3 +4637,9 @@ private fun String.toJsonString(): String =
         }
         append('"')
     }
+
+/** The OSD overlay slot [NativePlayerController.setParkedBlackout] uses, clear of any other overlay ids. */
+private const val PARKED_BLACKOUT_OVERLAY_ID = "58"
+
+/** A black box over the whole 100x100 OSD. */
+private const val PARKED_BLACKOUT_ASS = "{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H000000&\\p1}m 0 0 l 100 0 100 100 0 100"

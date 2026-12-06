@@ -85,6 +85,59 @@ internal fun <T> findPreferredTrackIndex(
     return -1
 }
 
+/**
+ * [findPreferredTrackIndex] for audio, reading each track's regional variant from its name when the
+ * tag leaves it out. Releases with both Spanish dubs often tag both `spa` and only the names say
+ * "European Spanish" and "Latin American Spanish"; going by the tag alone, a viewer who asked for
+ * es-419 got whichever came first, which is usually Castilian.
+ */
+internal fun findPreferredAudioTrackIndex(
+    tracks: List<AudioTrack>,
+    targets: List<String>,
+    isRejected: (AudioTrack) -> Boolean = { false },
+): Int = findPreferredTrackIndex(
+    tracks = tracks,
+    targets = targets,
+    language = { track -> trackLanguageWithVariant(track.language, track.label) },
+    isRejected = isRejected,
+)
+
+private val LatinAmericanSpanishWords = listOf(
+    "latin", "latam", "419", "hispanoam", "mexic", "lat am",
+)
+private val NonWordRun = Regex("[^\\p{L}\\p{N}]+")
+private val CastilianSpanishWords = listOf(
+    "castellano", "castilian", "european", "europe", "espana", "españa", "spain", "iberian", "es es",
+)
+private val BrazilianPortugueseWords = listOf("brazil", "brasil", "pt br", "ptbr", "pob")
+private val EuropeanPortugueseWords = listOf("portugal", "european", "europeu", "iberian", "pt pt")
+
+/**
+ * The track's language, narrowed to es-419 / pt-BR (or plain es / pt) by its name when the tag is
+ * only the bare language. A tag that already names a region is left alone: it is the container's
+ * own answer and outranks a free-text title.
+ */
+internal fun trackLanguageWithVariant(language: String?, label: String?): String? {
+    val normalized = normalizeLanguageCode(language)
+    val base = normalized ?: return null
+    if (base != "es" && base != "pt") return language
+    val text = " " + label.orEmpty().lowercase().replace(NonWordRun, " ") + " "
+    fun says(words: List<String>) = words.any { text.contains(it) }
+    return when (base) {
+        "es" -> when {
+            says(LatinAmericanSpanishWords) && !says(CastilianSpanishWords) -> "es-419"
+            else -> language
+        }
+        else -> when {
+            says(BrazilianPortugueseWords) && !says(EuropeanPortugueseWords) -> "pt-BR"
+            else -> language
+        }
+    }
+}
+
+/** The track's title without the "(channels, codec)" the native bridge appends, which can change as mpv probes. */
+private fun trackTitleStem(label: String): String = label.substringBefore(" (").trim()
+
 private fun languageMatches(trackLanguage: String?, targetLanguage: String, exactOnly: Boolean): Boolean =
     if (exactOnly) {
         languageMatchesPreferenceExactly(trackLanguage, targetLanguage)
@@ -458,10 +511,21 @@ internal fun findPersistedAudioTrackIndex(
     // Match stable language/name metadata first; use the id only for legacy entries without it.
     preference.audioLanguage?.takeIf { it.isNotBlank() }?.let { language ->
         val languageTracks = tracks.filter { languageMatchesPreference(it.language, language) }
+        // Two dubs of one language (Castilian and Latin American Spanish) both pass the loose match
+        // above, and taking the first of them undid a saved Latin American choice on every return.
+        val savedVariant = normalizeLanguageCode(trackLanguageWithVariant(language, preference.audioName))
+        val variantTracks = languageTracks
+            .filter { normalizeLanguageCode(trackLanguageWithVariant(it.language, it.label)) == savedVariant }
+            .ifEmpty { languageTracks }
         preference.audioName?.takeIf { it.isNotBlank() }?.let { name ->
-            languageTracks.firstOrNull { it.label.equals(name, ignoreCase = true) }?.let { return it.index }
+            variantTracks.firstOrNull { it.label.equals(name, ignoreCase = true) }?.let { return it.index }
+            val stem = trackTitleStem(name)
+            if (stem.isNotEmpty()) {
+                variantTracks.firstOrNull { trackTitleStem(it.label).equals(stem, ignoreCase = true) }
+                    ?.let { return it.index }
+            }
         }
-        languageTracks.firstOrNull()?.let { return it.index }
+        variantTracks.firstOrNull()?.let { return it.index }
     }
     preference.audioName?.takeIf { it.isNotBlank() }?.let { name ->
         tracks.firstOrNull { it.label.equals(name, ignoreCase = true) }?.let { return it.index }

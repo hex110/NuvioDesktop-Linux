@@ -18,6 +18,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -239,6 +241,13 @@ internal object StreamPrefetchService {
             return
         }
 
+        val canPrefetchUsenet =
+            com.nuvio.app.features.usenet.BuiltInUsenet.canPrefetch(target.type, effectiveVideoId)
+        if (!canPrefetchUsenet && !StreamSearchService.hasSearchableProviders(target.type, effectiveVideoId)) {
+            log.d { "prefetch skipped (no searchable providers) for $contentKey" }
+            return
+        }
+
         if (!consumeSweepBudget(now)) {
             log.d { "prefetch skipped (${PrefetchDecision.BudgetReached}) for $contentKey" }
             return
@@ -265,72 +274,102 @@ internal object StreamPrefetchService {
             }
         }
 
-        val groups = try {
-            StreamSearchService.searchGrouped(
-                type = target.type,
-                videoId = target.videoId,
-                parentMetaId = target.parentMetaId,
-                season = target.season,
-                episode = target.episode,
-                // One title, queried the way the streams screen would query it. Pacing this would
-                // only make it slower without making it lighter — the request count is identical.
-                pacing = ProviderPacing.Concurrent,
-                observer = observer,
-            )
-        } finally {
-            // Belt and braces: anything still claimed here never reached onProviderFinished, and a
-            // waiter blocked on a claim nobody completes is worse than one that fetches for itself.
-            val stranded = synchronized(claimed) { claimed.toList().also { claimed.clear() } }
-            stranded.forEach { StreamPrefetchCache.releaseInFlight(contentKey, it, null) }
-        }
-
-        var stored = 0
-        // Kept because link preparation needs the *annotated* rows, not the raw ones: its candidate
-        // filter accepts a torrent only once a cache check has marked it CACHED, so handing it the
-        // pre-annotation groups silently produced no candidates at all.
-        val annotatedGroups = mutableListOf<AddonStreamGroup>()
-        for (group in groups) {
-            // A provider that errored has nothing to publish; one that answered with nothing was
-            // already published by the observer and has nothing to annotate.
-            if (group.error != null || group.streams.isEmpty()) continue
-            // Annotating here rather than on hydrate is what lets the interactive path skip its own
-            // availability call: pre-annotated rows report no pending check.
-            val annotated = runCatchingUnlessCancelled {
-                if (LocalDebridAvailabilityService.hasPendingCacheCheck(listOf(group), setOf(group.addonId))) {
-                    LocalDebridAvailabilityService
-                        .annotateCachedAvailability(listOf(group), setOf(group.addonId))
-                        .firstOrNull()
-                        ?: group
-                } else {
-                    group
+        // The Usenet preload runs beside the addon sweep but nothing addon-side waits for it: an
+        // opted-in indexer can take many seconds (TMDB namesake lookup, priority fallback), and
+        // holding the annotation, the caches and the debrid link preparation behind it left the
+        // link cold for a Play pressed in between.
+        coroutineScope {
+            val usenetDeferred = if (canPrefetchUsenet) {
+                async {
+                    runCatchingUnlessCancelled {
+                        com.nuvio.app.features.usenet.BuiltInUsenet.prefetch(
+                            type = target.type,
+                            videoId = effectiveVideoId,
+                            season = effectiveSeason,
+                            episode = effectiveEpisode,
+                        )
+                    }.getOrNull()
                 }
-            }.getOrDefault(group)
+            } else {
+                null
+            }
+            val groups = try {
+                StreamSearchService.searchGrouped(
+                    type = target.type,
+                    videoId = target.videoId,
+                    parentMetaId = target.parentMetaId,
+                    season = target.season,
+                    episode = target.episode,
+                    // One title, queried the way the streams screen would query it. Pacing this would
+                    // only make it slower without making it lighter — the request count is identical.
+                    pacing = ProviderPacing.Concurrent,
+                    observer = observer,
+                )
+            } finally {
+                // Belt and braces: anything still claimed here never reached onProviderFinished, and a
+                // waiter blocked on a claim nobody completes is worse than one that fetches for itself.
+                val stranded = synchronized(claimed) { claimed.toList().also { claimed.clear() } }
+                stranded.forEach { StreamPrefetchCache.releaseInFlight(contentKey, it, null) }
+            }
 
-            annotatedGroups += annotated
-            StreamPrefetchCache.put(
+            var stored = 0
+            // Kept because link preparation needs the *annotated* rows, not the raw ones: its candidate
+            // filter accepts a torrent only once a cache check has marked it CACHED, so handing it the
+            // pre-annotation groups silently produced no candidates at all.
+            val annotatedGroups = mutableListOf<AddonStreamGroup>()
+            for (group in groups) {
+                // A provider that errored has nothing to publish; one that answered with nothing was
+                // already published by the observer and has nothing to annotate.
+                if (group.error != null || group.streams.isEmpty()) continue
+                // Annotating here rather than on hydrate is what lets the interactive path skip its own
+                // availability call: pre-annotated rows report no pending check.
+                val annotated = runCatchingUnlessCancelled {
+                    if (LocalDebridAvailabilityService.hasPendingCacheCheck(listOf(group), setOf(group.addonId))) {
+                        LocalDebridAvailabilityService
+                            .annotateCachedAvailability(listOf(group), setOf(group.addonId))
+                            .firstOrNull()
+                            ?: group
+                    } else {
+                        group
+                    }
+                }.getOrDefault(group)
+
+                annotatedGroups += annotated
+                StreamPrefetchCache.put(
+                    contentKey = contentKey,
+                    providerId = annotated.addonId.toCacheProviderId(),
+                    streams = annotated.streams,
+                )
+                stored += annotated.streams.size
+            }
+            // A Continue Watching card's answers are offered to the long-lived cache too; its gates
+            // decide. Failed providers are left out, empty answers kept, as for the prefetch cache.
+            CwStreamCache.offer(
                 contentKey = contentKey,
-                providerId = annotated.addonId.toCacheProviderId(),
-                streams = annotated.streams,
+                answers = groups.filter { it.error == null }.associate { it.addonId.toCacheProviderId() to it.streams },
             )
-            stored += annotated.streams.size
-        }
-        // A Continue Watching card's answers are offered to the long-lived cache too; its gates
-        // decide. Failed providers are left out, empty answers kept, as for the prefetch cache.
-        CwStreamCache.offer(
-            contentKey = contentKey,
-            answers = groups.filter { it.error == null }.associate { it.addonId.toCacheProviderId() to it.streams },
-        )
+            // Debrid preparation has nothing to do with Usenet rows, so it starts on the addon rows now.
+            prepareTopLink(target, annotatedGroups.toList(), effectiveSeason, effectiveEpisode, settings)
 
-        log.i {
-            "prefetched $stored streams across ${groups.count { it.streams.isNotEmpty() }} providers " +
-                "for $contentKey (${target.trigger})"
-        }
+            val usenetGroup = usenetDeferred?.await()
+            val usenetStored = usenetGroup?.streams?.size ?: 0
+            if (usenetGroup != null && usenetStored > 0) {
+                annotatedGroups += usenetGroup
+            }
+            val providerCount = groups.count { it.streams.isNotEmpty() } + if (usenetStored > 0) 1 else 0
+            log.i {
+                "prefetched ${stored + usenetStored} streams across $providerCount providers " +
+                    "for $contentKey (${target.trigger})" +
+                    if (usenetStored > 0) " ($usenetStored Usenet, held in the indexer search cache)" else ""
+            }
 
-        target.onSwept?.let { onSwept ->
-            runCatchingUnlessCancelled { onSwept(annotatedGroups.toList()) }
-                .onFailure { log.w(it) { "prefetch onSwept failed for $contentKey" } }
+            // Autoplay's next-episode pick weighs every source it will choose from, Usenet included,
+            // and has the whole episode to wait for it.
+            target.onSwept?.let { onSwept ->
+                runCatchingUnlessCancelled { onSwept(annotatedGroups.toList()) }
+                    .onFailure { log.w(it) { "prefetch onSwept failed for $contentKey" } }
+            }
         }
-        prepareTopLink(target, annotatedGroups, effectiveSeason, effectiveEpisode, settings)
     }
 
     /**
@@ -487,6 +526,21 @@ internal object StreamPrefetchService {
 
     internal fun recordAttempt(contentKey: String, nowMs: Long) {
         synchronized(stateLock) { attemptedAtMsByContentKey[contentKey] = nowMs }
+    }
+
+    /**
+     * Keeps a provider answer an interactive load (the picker, failover, the player's Sources panel)
+     * fetched live, as if a sweep had fetched it. The next load of the same target (failover, the
+     * Sources panel, a replay) is then served from memory, and the target counts as attempted, so
+     * the Details sweep after leaving the player does not search it again while the answers are
+     * fresh. Before 2026-12-05 only sweeps wrote here, and that sweep re-sent every request and
+     * spent one of the four budget slots on a title just played.
+     */
+    fun keepInteractiveAnswer(contentKey: String, providerId: String, streams: List<StreamItem>) {
+        if (PlayerSettingsRepository.uiState.value.streamPrefetchCacheMinutes <= 0 || providerId.isBlank()) return
+        val now = epochMs()
+        StreamPrefetchCache.put(contentKey, providerId.toCacheProviderId(), streams)
+        recordAttempt(contentKey, now)
     }
 
     /**

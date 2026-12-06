@@ -19,6 +19,33 @@ class PlaybackRedirectResolverTest {
 
     private val now: ZonedDateTime = ZonedDateTime.of(2026, 9, 14, 19, 0, 0, 0, ZoneOffset.UTC)
 
+    /** The placeholder probe's CDN answer reaches the attach without a second resolve. */
+    @Test
+    fun seededResolutionIsTakenOnceWithMatchingHeaders() = kotlinx.coroutines.runBlocking {
+        val source = "https://comet.example/playback/abc?torrent_name=x&name=y"
+        val pinned = PlaybackRedirectResolution(
+            source,
+            "https://nexus-1.neur.tb-cdn.st/dl/abc",
+            1,
+            PlaybackRedirectResolution.Outcome.Pinned,
+        )
+        PlaybackRedirectResolver.seed(source, emptyMap(), pinned)
+        assertEquals(null, PlaybackRedirectResolver.takeWarmed(source, mapOf("User-Agent" to "other")))
+
+        PlaybackRedirectResolver.seed(source, emptyMap(), pinned)
+        assertEquals(pinned, PlaybackRedirectResolver.takeWarmed(source, emptyMap()))
+        assertEquals(null, PlaybackRedirectResolver.takeWarmed(source, emptyMap()))
+    }
+
+    @Test
+    fun openedPlaybackUrlFollowsTheLastAttach() {
+        val source = "https://comet.example/playback/opened"
+        PlaybackRedirectResolver.noteOpened(source, "https://nexus-2.neur.tb-cdn.st/dl/x")
+        assertEquals("https://nexus-2.neur.tb-cdn.st/dl/x", PlaybackRedirectResolver.openedPlaybackUrl(source))
+        PlaybackRedirectResolver.noteOpened(source, source)
+        assertEquals(null, PlaybackRedirectResolver.openedPlaybackUrl(source))
+    }
+
     /** Debridio's real header: `s-maxage` is consulted before `max-age`, and 300 > 0 caches. */
     @Test
     fun sharedMaxAgeIsCacheable() {

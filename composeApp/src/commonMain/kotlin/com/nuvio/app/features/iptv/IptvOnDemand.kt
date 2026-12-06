@@ -52,9 +52,9 @@ object IptvOnDemandRules {
     }
 
     /** What to look up for [entry]; null for a title too short to match safely. */
-    fun query(entry: IptvEpgEntry): IptvOnDemandQuery? {
-        val film = entry.kind == IptvProgrammeKind.FILM
-        val (title, yearInTitle) = if (film) IptvOnNow.filmQuery(entry.title) else entry.title.trim() to null
+    fun query(entry: IptvEpgEntry, filmHint: Boolean = false): IptvOnDemandQuery? {
+        val film = filmHint || entry.kind == IptvProgrammeKind.FILM
+        val (title, yearInTitle) = if (film || entry.kind == null) IptvOnNow.filmQuery(entry.title) else entry.title.trim() to null
         if (IptvDecide.normalise(title).length < 3) return null
         // The numbers from the guide's own field, else from its description or title ("S3 E22 The One With ...").
         val (season, episode) = listOf(entry.episode, entry.desc, entry.title)

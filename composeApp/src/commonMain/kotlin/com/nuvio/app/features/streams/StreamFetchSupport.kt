@@ -143,7 +143,8 @@ internal fun PluginRuntimeResult.toStreamItem(
     return StreamItem(
         name = name ?: title,
         description = subtitleParts.joinToString(" • ").ifBlank { null },
-        url = url,
+        // A scraper is third-party JavaScript: network streams, magnets and torrent links only.
+        url = url?.takeIf(RemoteSourceUrls::isPlayableLink),
         infoHash = infoHash,
         sourceName = scraper.name,
         audioLanguages = listOfNotNull(language?.takeIf { it.isNotBlank() }),

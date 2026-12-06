@@ -202,7 +202,8 @@ object LiveScoreEngine {
 
     private suspend fun discover(settings: LiveScoreSettings, followedComps: List<LiveCompetition>) {
         // Favourites wherever they play: the sport's "all leagues" feed.
-        val favouriteSports = settings.favourites.map { it.sport }.toSet()
+        // Sports with no "all" feed (US sports) are read league by league below instead.
+        val favouriteSports = settings.favourites.map { it.sport }.filterTo(mutableSetOf()) { LiveScoreCatalog.espnAllPath(it) != null }
         for (sport in favouriteSports) {
             val path = LiveScoreCatalog.espnAllPath(sport) ?: continue
             if (sport == LiveSport.Mma) continue
@@ -210,8 +211,11 @@ object LiveScoreEngine {
                 parseEspnScoreboard(text, sport).forEach { observe(it, settings) }
             }
         }
+        val leagueFavourites = settings.favourites.map { it.sport }.distinct()
+            .filter { LiveScoreCatalog.espnAllPath(it) == null }
+            .flatMap(LiveScoreCatalog::leaguesOf)
         // Followed competitions: each one's own scoreboard (small), unless the "all" feed already covered the sport.
-        followedComps
+        (followedComps + leagueFavourites).distinct()
             .filter { it.espnPath != null && it.sport !in favouriteSports && it.sport != LiveSport.Mma }
             .forEach { competition ->
                 fetchEspn("${competition.espnPath}/scoreboard", competition.sport)?.let { text ->

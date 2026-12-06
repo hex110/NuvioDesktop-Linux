@@ -36,6 +36,23 @@ class IptvSportArtTest {
     }
 
     @Test
+    fun `US away-at-home titles read as fixtures, home first`() {
+        val nfl = parse("NFL Football: Detroit Lions at Atlanta Falcons", IptvProgrammeKind.SPORT)
+        assertEquals("NFL Football", nfl.competition)
+        assertEquals(listOf("Atlanta Falcons", "Detroit Lions"), nfl.sides)
+        assertEquals("Atlanta Falcons v Detroit Lions", nfl.headline)
+        assertEquals("American Football", nfl.sport)
+
+        val nba = parse("NBA Basketball : Boston Celtics @ Detroit Pistons ᴸⁱᵛᵉ")
+        assertEquals(listOf("Detroit Pistons", "Boston Celtics"), nba.sides)
+        assertEquals("Basketball", nba.sport)
+        assertTrue(nba.live)
+
+        assertEquals("Ice Hockey", parse("NHL Hockey: Florida Panthers at Montreal Canadiens").sport)
+        assertNull(IptvSportTitle.parse("Comedy Central Live at the Apollo", null))
+    }
+
+    @Test
     fun `not every title is a fixture`() {
         assertNull(IptvSportTitle.parse("Live 2 Hunt With Cody & Kelsy : Never Too Late", IptvProgrammeKind.SPORT))
         assertNull(IptvSportTitle.parse("Kramer vs Kramer", IptvProgrammeKind.FILM))

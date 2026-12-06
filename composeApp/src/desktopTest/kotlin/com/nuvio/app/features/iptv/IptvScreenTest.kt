@@ -90,12 +90,14 @@ class IptvScreenTest {
             var played: PlayerLaunch? = null
             scope.launch { played = IptvPlaybackRequests.requests.first() }
 
+            skipFirstRun(playlist.id)
             runComposeUiTest {
                 setContent {
                     NuvioTheme(darkTheme = true, appTheme = AppTheme.CRIMSON) {
                         IptvScreen(onOpenSettings = {})
                     }
                 }
+                openChannelList()
                 waitForIdle()
                 onNodeWithText("World News HD").assertExists()
                 onNodeWithText("Evening Bulletin", substring = true).assertExists()

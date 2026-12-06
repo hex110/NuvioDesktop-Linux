@@ -10,8 +10,13 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -30,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
@@ -69,6 +75,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -213,6 +220,23 @@ import com.nuvio.app.core.i18n.localizedString
 private fun dominantBackdropBlendColor(dominantColor: Color, backgroundColor: Color): Color =
     backgroundColor.blendTowards(dominantColor, fraction = 0.42f)
 
+/**
+ * The colour extracted from each backdrop this session, so reopening a title (or going back to it)
+ * paints its colour on the first frame instead of working it out again. Small and in memory only.
+ */
+private object DominantBackdropColorCache {
+    private const val MAX = 200
+    private val colors = object : LinkedHashMap<String, Color>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Color>?): Boolean = size > MAX
+    }
+
+    fun get(url: String): Color? = synchronized(colors) { colors[url] }
+
+    fun put(url: String, color: Color) {
+        synchronized(colors) { colors[url] = color }
+    }
+}
+
 private fun Color.blendTowards(target: Color, fraction: Float): Color {
     val clamped = fraction.coerceIn(0f, 1f)
     return Color(
@@ -247,8 +271,27 @@ fun MetaDetailsScreen(
     val startupOverlay by StartupOverlayCoordinator.visibleOverlay.collectAsStateWithLifecycle()
     val streamPickerRequest by StreamPickerController.request.collectAsStateWithLifecycle()
     val streamPickerClosedCount by StreamPickerController.closedCount.collectAsStateWithLifecycle()
-    val repositoryMeta = uiState.meta?.takeIf { it.type == type && it.id == id }
-        ?: MetaDetailsRepository.peek(type, id)
+    // By request, not only by id: the loaded record often carries the addon's id (tt…) on a tmdb:
+    // route, and missing it here showed the seed and the cache's records in turn instead.
+    val matchingUiMeta = uiState.meta?.takeIf {
+        (it.type == type && it.id == id) || MetaDetailsRepository.stateBelongsTo(type, id)
+    }
+    val cachedFullMeta = if (matchingUiMeta == null) MetaDetailsRepository.peek(type, id) else null
+    // A failed load shows its error and Retry, not the preview: the seed would stand in for a page
+    // that is never coming (no episodes, Play ignored) and hide the error branch below.
+    val loadFailedForRoute = uiState.errorMessage != null && uiState.failedRequestKey == "$type:$id"
+    val seedFallbackMeta = if (matchingUiMeta == null && cachedFullMeta == null && !loadFailedForRoute) {
+        MetaDetailsRepository.peekSeed(type, id)
+    } else {
+        null
+    }
+    val repositoryMeta = matchingUiMeta ?: cachedFullMeta ?: seedFallbackMeta
+    val isSeedPreview = when {
+        matchingUiMeta != null -> uiState.isSeed
+        cachedFullMeta != null -> false
+        seedFallbackMeta != null -> true
+        else -> false
+    }
     // Collection parts take the poster service here; More Like This already has it from the repository.
     val collectionItems = rememberCustomPosters(
         repositoryMeta?.collectionItems.orEmpty(),
@@ -264,43 +307,34 @@ fun MetaDetailsScreen(
         MetaScreenSettingsRepository.uiState
     }.collectAsStateWithLifecycle()
     val homeSettingsUiState by HomeCatalogSettingsRepository.uiState.collectAsStateWithLifecycle()
-    val traktAuthUiState by remember {
-        TraktAuthRepository.ensureLoaded()
-        TraktAuthRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val traktSettingsUiState by remember {
-        TraktSettingsRepository.ensureLoaded()
-        TraktSettingsRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val tmdbSettingsUiState by remember {
-        TmdbSettingsRepository.ensureLoaded()
-        TmdbSettingsRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val libraryUiState by remember {
-        LibraryRepository.ensureLoaded()
-        LibraryRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val watchedUiState by remember {
-        WatchedRepository.ensureLoaded()
-        WatchedRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val watchProgressUiState by remember {
-        WatchProgressRepository.ensureLoaded()
-        WatchProgressRepository.uiState
-    }.collectAsStateWithLifecycle()
+    // Load heavy / PREWARM_AFTER_HOME stores (nuvio_library, nuvio_local_library, nuvio_downloads,
+    // nuvio_trakt_library, nuvio_simkl_list_cache) off the first composition frame so opening
+    // Details never blocks the UI thread on disk reads or evicted stores.
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            TraktAuthRepository.ensureLoaded()
+            TraktSettingsRepository.ensureLoaded()
+            TmdbSettingsRepository.ensureLoaded()
+            LibraryRepository.ensureLoaded()
+            WatchedRepository.ensureLoaded()
+            WatchProgressRepository.ensureLoaded()
+            com.nuvio.app.features.tracking.TrackingRatingSourceRepository.ensureLoaded()
+            LocalLibraryRepository.ensureLoaded()
+            DownloadsRepository.ensureLoaded()
+            DiscoverAiSettingsRepository.ensureLoaded()
+            TraktCommentsSettings.ensureLoaded()
+        }
+    }
+    val traktAuthUiState by TraktAuthRepository.uiState.collectAsStateWithLifecycle()
+    val traktSettingsUiState by TraktSettingsRepository.uiState.collectAsStateWithLifecycle()
+    val tmdbSettingsUiState by TmdbSettingsRepository.uiState.collectAsStateWithLifecycle()
+    val libraryUiState by LibraryRepository.uiState.collectAsStateWithLifecycle()
+    val watchedUiState by WatchedRepository.uiState.collectAsStateWithLifecycle()
+    val watchProgressUiState by WatchProgressRepository.uiState.collectAsStateWithLifecycle()
     val connectedTrackingProviders by TrackingProviderRegistry.connectedProviderIds.collectAsStateWithLifecycle()
-    val ratingSource by remember {
-        com.nuvio.app.features.tracking.TrackingRatingSourceRepository.ensureLoaded()
-        com.nuvio.app.features.tracking.TrackingRatingSourceRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val localLibraryUiState by remember {
-        LocalLibraryRepository.ensureLoaded()
-        LocalLibraryRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val downloadsUiState by remember {
-        DownloadsRepository.ensureLoaded()
-        DownloadsRepository.uiState
-    }.collectAsStateWithLifecycle()
+    val ratingSource by com.nuvio.app.features.tracking.TrackingRatingSourceRepository.uiState.collectAsStateWithLifecycle()
+    val localLibraryUiState by LocalLibraryRepository.uiState.collectAsStateWithLifecycle()
+    val downloadsUiState by DownloadsRepository.uiState.collectAsStateWithLifecycle()
     val networkStatusUiState by NetworkStatusRepository.uiState.collectAsStateWithLifecycle()
     var autoLoadAttempted by remember(type, id) { mutableStateOf(false) }
     var randomPlayAutoPlayHandled by remember(type, id, autoPlayOnLoad) { mutableStateOf(false) }
@@ -312,14 +346,8 @@ fun MetaDetailsScreen(
     // The recap panel's boundary, and its open/closed state in one value: a recap is entirely
     // described by where it stops.
     var recapBoundary by remember(type, id) { mutableStateOf<RecapBoundary?>(null) }
-    val recapSettings by remember {
-        DiscoverAiSettingsRepository.ensureLoaded()
-        DiscoverAiSettingsRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val commentsEnabled by remember {
-        TraktCommentsSettings.ensureLoaded()
-        TraktCommentsSettings.enabled
-    }.collectAsStateWithLifecycle()
+    val recapSettings by DiscoverAiSettingsRepository.uiState.collectAsStateWithLifecycle()
+    val commentsEnabled by TraktCommentsSettings.enabled.collectAsStateWithLifecycle()
     var comments by remember(type, id) { mutableStateOf<List<TraktCommentReview>>(emptyList()) }
     var commentsCurrentPage by remember(type, id) { mutableIntStateOf(0) }
     var commentsPageCount by remember(type, id) { mutableIntStateOf(0) }
@@ -483,8 +511,8 @@ fun MetaDetailsScreen(
         )
     }
 
-    LaunchedEffect(type, id, displayedMeta, uiState.isLoading, autoLoadAttempted) {
-        if (!autoLoadAttempted && displayedMeta == null && !uiState.isLoading) {
+    LaunchedEffect(type, id, displayedMeta, isSeedPreview, autoLoadAttempted) {
+        if (!autoLoadAttempted && (displayedMeta == null || isSeedPreview)) {
             autoLoadAttempted = true
             MetaDetailsRepository.load(type, id)
         }
@@ -494,6 +522,7 @@ fun MetaDetailsScreen(
         type,
         id,
         displayedMeta?.id,
+        isSeedPreview,
         uiState.isLoading,
         traktSettingsUiState.moreLikeThisSource,
         traktAuthUiState.mode,
@@ -501,12 +530,12 @@ fun MetaDetailsScreen(
         tmdbSettingsUiState.useMoreLikeThis,
         tmdbSettingsUiState.language,
     ) {
-        if (displayedMeta != null && !uiState.isLoading) {
+        if (displayedMeta != null && !isSeedPreview && !uiState.isLoading) {
             MetaDetailsRepository.load(type, id)
         }
     }
 
-    LaunchedEffect(networkStatusUiState.condition, displayedMeta, uiState.isLoading, type, id) {
+    LaunchedEffect(networkStatusUiState.condition, displayedMeta, isSeedPreview, uiState.isLoading, type, id) {
         when (networkStatusUiState.condition) {
             NetworkCondition.NoInternet,
             NetworkCondition.ServersUnreachable,
@@ -517,7 +546,7 @@ fun MetaDetailsScreen(
             NetworkCondition.Online -> {
                 if (!observedOfflineState) return@LaunchedEffect
                 observedOfflineState = false
-                if (displayedMeta == null && !uiState.isLoading) {
+                if ((displayedMeta == null || isSeedPreview) && !uiState.isLoading) {
                     MetaDetailsRepository.load(type, id)
                 }
             }
@@ -541,7 +570,7 @@ fun MetaDetailsScreen(
                 )
             }
 
-            displayedMeta == null && uiState.errorMessage != null -> {
+            displayedMeta == null && loadFailedForRoute -> {
                 Column(
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -1124,7 +1153,17 @@ fun MetaDetailsScreen(
                     heroTrailerManualPlayback = false
                     heroTrailerDismissed = true
                 }
+                // "anime" too: the repository treats it as TV (Kitsu addons), and an anime seed
+                // with no episodes yet must not start the bare show id.
+                val isSeriesLikeMeta = remember(meta.type, hasEpisodes) {
+                    hasEpisodes || meta.type.trim().lowercase() in setOf("series", "show", "tv", "tvshow", "anime")
+                }
                 val onPrimaryPlayClick: () -> Unit = primaryPlay@{
+                    // While a series seed is still hydrating its episode list, ignore Play clicks
+                    // rather than falling through to the bare show id or showing a false toast.
+                    if (isSeedPreview && isSeriesLikeMeta && seriesAction == null) {
+                        return@primaryPlay
+                    }
                     // A show with episodes but no episode to start (nothing released yet) must not
                     // fall through to the bare show id below: that searches streams for "any
                     // episode" and records progress no episode can ever match.
@@ -1180,12 +1219,12 @@ fun MetaDetailsScreen(
                     meta.id,
                     seriesAction?.videoId,
                     hasEpisodes,
+                    isSeriesLikeMeta,
                 ) {
                     if (!autoPlayOnLoad || randomPlayAutoPlayHandled || onPlay == null) {
                         return@LaunchedEffect
                     }
-                    val isSeries = meta.type == "series" || hasEpisodes
-                    if (isSeries && seriesAction == null) return@LaunchedEffect
+                    if (isSeriesLikeMeta && seriesAction == null) return@LaunchedEffect
                     randomPlayAutoPlayHandled = true
                     onAutoPlayOnLoadConsumed?.invoke()
                     onPrimaryPlayClick()
@@ -1239,7 +1278,7 @@ fun MetaDetailsScreen(
                 // Search ahead for the one episode the play button would start, so pressing it
                 // skips the scrape. Keyed on the resolved target rather than on `meta`, which
                 // changes for reasons that do not move the play button.
-                val primaryTargetIsSeries = meta.type == "series" || hasEpisodes
+                val primaryTargetIsSeries = isSeriesLikeMeta
                 DisposableEffect(meta.id) {
                     onDispose { StreamPrefetchService.cancel() }
                 }
@@ -1285,6 +1324,9 @@ fun MetaDetailsScreen(
                                 // The configured preference already routes a normal click to the
                                 // picker, so the normal handler is the one that opens it.
                                 onPrimaryPlayClick()
+                                return@playSecondary
+                            }
+                            if (isSeedPreview && isSeriesLikeMeta && seriesAction == null) {
                                 return@playSecondary
                             }
                             if (hasEpisodes && seriesAction == null) {
@@ -2209,9 +2251,12 @@ fun MetaDetailsScreen(
                     }
                     val backdropUrl = meta.background ?: meta.poster
                     val backgroundMode = metaScreenSettingsUiState.backgroundMode
+                    // Not held for deferredMetaWorkAllowed: the colour is the page's background, so
+                    // waiting for the deferred work made it arrive visibly after the page (2026-11-23).
                     val dominantColorEnabled = backgroundMode == MetaScreenBackgroundMode.DominantColor &&
-                        deferredMetaWorkAllowed &&
                         !backdropUrl.isNullOrBlank()
+                    // A title opened before this session has its colour at once.
+                    val cachedDominantColor = remember(backdropUrl) { backdropUrl?.let(DominantBackdropColorCache::get) }
                     val colorScheme = MaterialTheme.colorScheme
                     var dominantBackdropPainter by remember(meta.id, backdropUrl) { mutableStateOf<Painter?>(null) }
                     var dominantBackdropImageBitmap by remember(meta.id, backdropUrl) { mutableStateOf<ImageBitmap?>(null) }
@@ -2230,9 +2275,15 @@ fun MetaDetailsScreen(
                         if (dominantColorEnabled) {
                             when {
                                 imageBitmap != null -> runCatching { dominantImageBitmapColorState.updateFrom(imageBitmap) }
-                                    .onSuccess { dominantBackdropReady = true }
+                                    .onSuccess {
+                                        dominantBackdropReady = true
+                                        backdropUrl?.let { DominantBackdropColorCache.put(it, dominantImageBitmapColorState.color) }
+                                    }
                                 painter != null -> runCatching { dominantPainterColorState.updateFrom(painter) }
-                                    .onSuccess { dominantBackdropReady = true }
+                                    .onSuccess {
+                                        dominantBackdropReady = true
+                                        backdropUrl?.let { DominantBackdropColorCache.put(it, dominantPainterColorState.color) }
+                                    }
                             }
                         }
                     }
@@ -2241,11 +2292,19 @@ fun MetaDetailsScreen(
                     } else {
                         dominantPainterColorState.color
                     }
-                    val dominantBackdropColor = if (dominantColorEnabled && dominantBackdropReady) {
-                        dominantBackdropBlendColor(extractedDominantColor, colorScheme.background)
-                    } else {
-                        colorScheme.background
+                    val dominantBackdropTarget = when {
+                        !dominantColorEnabled -> colorScheme.background
+                        dominantBackdropReady -> dominantBackdropBlendColor(extractedDominantColor, colorScheme.background)
+                        cachedDominantColor != null -> dominantBackdropBlendColor(cachedDominantColor, colorScheme.background)
+                        else -> colorScheme.background
                     }
+                    // A first visit still works the colour out from the backdrop; it fades in rather than
+                    // snapping, and a cached one is already the target on the first frame.
+                    val dominantBackdropColor by animateColorAsState(
+                        targetValue = dominantBackdropTarget,
+                        animationSpec = tween(durationMillis = 320),
+                        label = "detail_dominant_backdrop",
+                    )
                     Box(modifier = Modifier.fillMaxSize()) {
                         when (backgroundMode) {
                             MetaScreenBackgroundMode.Normal -> Unit
@@ -2258,7 +2317,7 @@ fun MetaDetailsScreen(
                                 )
                                 Box(Modifier.fillMaxSize().background(colorScheme.background.copy(alpha = 0.92f)))
                             }
-                            MetaScreenBackgroundMode.DominantColor -> if (deferredMetaWorkAllowed) {
+                            MetaScreenBackgroundMode.DominantColor -> {
                                 Box(Modifier.fillMaxSize().background(dominantBackdropColor))
                             }
                         }
@@ -2292,7 +2351,15 @@ fun MetaDetailsScreen(
                                 }
                                 Box(modifier = Modifier.fillMaxWidth()) {
                                     DetailHero(
-                                        meta = meta,
+                                        // On an unhydrated seed without a backdrop, avoid falling
+                                        // back to stretching the portrait poster across the hero
+                                        // only to swap it out ~200ms later when the real backdrop
+                                        // arrives.
+                                        meta = if (isSeedPreview && meta.background == null) {
+                                            meta.copy(poster = null)
+                                        } else {
+                                            meta
+                                        },
                                         isTablet = isTablet,
                                         contentMaxWidth = if (useDesktopDetailLayout) 760.dp else contentMaxWidth,
                                         viewportHeight = viewportHeight,
@@ -2404,8 +2471,14 @@ fun MetaDetailsScreen(
                                     val showDesktopEpisodesOverlay = useDesktopDetailLayout &&
                                         hasEpisodes &&
                                         MetaScreenSectionKey.EPISODES in enabledHeroSections
+                                    val showDesktopEpisodesLoadingPlaceholder = useDesktopDetailLayout &&
+                                        !hasEpisodes &&
+                                        isSeedPreview &&
+                                        isSeriesLikeMeta &&
+                                        MetaScreenSectionKey.EPISODES in enabledHeroSections
                                     val showDesktopRelatedOverlay = useDesktopDetailLayout &&
                                         !hasEpisodes &&
+                                        !showDesktopEpisodesLoadingPlaceholder &&
                                         (
                                             MetaScreenSectionKey.TRAILERS in enabledHeroSections && meta.trailers.isNotEmpty() ||
                                                 MetaScreenSectionKey.COLLECTION in enabledHeroSections && meta.collectionItems.isNotEmpty() ||
@@ -2472,6 +2545,15 @@ fun MetaDetailsScreen(
                                             focusedSameCastIndex = tvFocusInfo.focusedSameCastIndex,
                                             sameCastLabelPlacement = metaScreenSettingsUiState.sameCastLabelPlacement,
                                             episodeSearchQuery = episodeSearchQuery,
+                                        )
+                                    } else if (showDesktopEpisodesLoadingPlaceholder) {
+                                        DetailSeriesLoadingPlaceholder(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .fillMaxWidth()
+                                                .padding(start = 64.dp, end = 64.dp, bottom = 30.dp)
+                                                .height(276.dp)
+                                                .zIndex(2f),
                                         )
                                     } else if (showDesktopRelatedOverlay) {
                                         DetailCompactMediaSelector(
@@ -4011,3 +4093,74 @@ private fun detailTabletContentMaxWidth(maxWidth: Dp, isTablet: Boolean): Dp =
     } else {
         (maxWidth * 0.6f).coerceIn(520.dp, 680.dp)
     }
+
+@Composable
+private fun DetailSeriesLoadingPlaceholder(
+    modifier: Modifier = Modifier,
+) {
+    val pulse = rememberInfiniteTransition(label = "detailsEpisodesSkeletonPulse")
+    val alpha by pulse.animateFloat(
+        initialValue = 0.06f,
+        targetValue = 0.14f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "detailsEpisodesSkeletonAlpha",
+    )
+    val tileColor = Color.White.copy(alpha = alpha)
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                modifier = Modifier
+                    .width(96.dp)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(tileColor),
+            )
+            Box(
+                modifier = Modifier
+                    .width(88.dp)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(tileColor.copy(alpha = alpha * 0.7f)),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            repeat(5) {
+                Column(
+                    modifier = Modifier.width(248.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(tileColor),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(164.dp)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(tileColor),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(108.dp)
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(tileColor.copy(alpha = alpha * 0.7f)),
+                    )
+                }
+            }
+        }
+    }
+}

@@ -132,6 +132,7 @@ import com.nuvio.app.features.librarypvr.ManualGrabSession
 import com.nuvio.app.features.librarypvr.ManualInspectResult
 import com.nuvio.app.features.librarypvr.SeasonPackGrabService
 import com.nuvio.app.features.librarypvr.SeasonPackInspectResult
+import com.nuvio.app.features.librarypvr.SeasonSearchSummary
 import com.nuvio.app.features.librarypvr.SeasonPackSelectionDialog
 import com.nuvio.app.features.librarypvr.StreamPackGrabService
 import com.nuvio.app.features.librarypvr.LibraryDestinationFolders
@@ -145,6 +146,7 @@ import com.nuvio.app.features.locallibrary.LocalFolderType
 import com.nuvio.app.features.metadata.isAnimeNativeId
 import com.nuvio.app.features.metadata.nativeAnimeEntryEpisode
 import com.nuvio.app.features.locallibrary.LocalLibraryRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import com.nuvio.app.features.player.PlaybackStartTrace
 import com.nuvio.app.features.player.PlayerSettingsRepository
@@ -264,6 +266,8 @@ fun StreamsScreen(
 
     val tracedStreamSelection: (StreamItem, Long?, Float?) -> Unit = { stream, position, fraction ->
         PlaybackStartTrace.markPendingOrActive("sourceSelected")
+        // The redirect walk runs while the player screen opens, not after its first paint.
+        com.nuvio.app.features.player.PlaybackSourceWarmup.warmSelected(stream)
         onStreamSelected(stream, position, fraction)
     }
     val uiState by StreamsRepository.uiState.collectAsStateWithLifecycle()
@@ -375,8 +379,25 @@ fun StreamsScreen(
     // Only the picker panel offers two columns; the full-screen layouts stay a single list.
     val twoColumns = isPanel && panelTwoColumnsFit && streamBadgeSettings.listTwoColumns
     // Applied last, over whichever list the chip selected, so it also re-orders the HTPC tab.
-    val displayGroups = remember(filterGroups, listSortOrder, listCachedFirst) {
-        StreamListSort.apply(filterGroups, listSortOrder, listCachedFirst)
+    // Settings > Playback's audio languages, read only for the Preferred language sort.
+    val listSortLanguages = remember(listSortOrder, parentMetaId, type, isEpisode) {
+        if (listSortOrder == StreamListSortOrder.LANGUAGE) {
+            StreamScoreContexts.forPlayback(
+                isEpisode = isEpisode,
+                contentId = parentMetaId,
+                contentType = type,
+            ).preferredLanguages
+        } else {
+            emptyList()
+        }
+    }
+    val displayGroups = remember(filterGroups, listSortOrder, listCachedFirst, listSortLanguages) {
+        StreamListSort.apply(
+            groups = filterGroups,
+            order = listSortOrder,
+            cachedFirst = listCachedFirst,
+            preferredLanguages = listSortLanguages,
+        )
     }
     val selectableStreams = remember(displayGroups, debridSettings.canResolvePlayableLinks) {
         orderedStreams(displayGroups)
@@ -567,42 +588,92 @@ fun StreamsScreen(
             videoId = videoId.takeIf { isEpisode },
         )
     }
-    fun startSeasonDownload(stream: StreamItem, folder: LocalFolder) {
-        downloadScope.launch {
-            NuvioToastController.show(getString(Res.string.streams_download_season_inspecting))
-            val message = when (
-                val result = SeasonPackGrabService.inspect(
+    suspend fun runSeasonDownload(
+        stream: StreamItem,
+        folder: LocalFolder,
+        target: SeasonPackGrabService.Target,
+        season: Int?,
+        toastTitle: String,
+    ) {
+        NuvioToastController.show(
+            getString(Res.string.streams_download_season_inspecting),
+            durationMillis = 10_000L,
+            title = toastTitle,
+        )
+        val message = when (
+            // A Usenet pack holds the whole season in one NZB: no per-episode search.
+            val result = if (stream.needsUsenetPreparation) {
+                SeasonPackGrabService.usenetPack(
                     stream = stream,
                     folder = folder,
-                    season = librarySeasonNumber,
+                    season = season,
                     currentEpisode = libraryEpisodeNumber,
-                    target = libraryTarget,
+                    target = target,
                 )
-            ) {
-                is SeasonPackInspectResult.Success -> {
-                    val queued = SeasonPackGrabService.enqueue(
-                        session = result.session,
-                        target = libraryTarget,
-                        folder = folder,
-                    )
-                    if (queued > 0) {
-                        getString(Res.string.streams_download_season_queued, queued, folder.displayName)
-                    } else {
-                        getString(Res.string.streams_download_season_no_files)
-                    }
-                }
-                SeasonPackInspectResult.NoVideoFiles ->
-                    getString(Res.string.streams_download_season_no_files)
-                SeasonPackInspectResult.InvalidLink ->
-                    getString(Res.string.streams_download_season_invalid_link)
-                // Carry the provider's own wording through — a bare "failed" gave no way to tell a
-                // wrong provider from an expired link from a rejected request.
-                is SeasonPackInspectResult.Failed -> result.message
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { getString(Res.string.streams_download_season_failed_reason, it) }
-                    ?: getString(Res.string.streams_download_season_failed)
+            } else {
+                SeasonPackGrabService.inspect(
+                    stream = stream,
+                    folder = folder,
+                    season = season,
+                    currentEpisode = libraryEpisodeNumber,
+                    target = target,
+                    // Re-shown for each episode: a search takes ~3 s per episode, and with
+                    // nothing on screen for that long it looked stalled and got clicked again.
+                    onProgress = { checked, total ->
+                        NuvioToastController.show(
+                            getString(Res.string.streams_download_season_progress, checked, total),
+                            durationMillis = 10_000L,
+                            title = toastTitle,
+                        )
+                    },
+                )
             }
-            NuvioToastController.show(message)
+        ) {
+            is SeasonPackInspectResult.Success -> {
+                val queued = SeasonPackGrabService.enqueue(
+                    session = result.session,
+                    target = target,
+                    folder = folder,
+                )
+                seasonDownloadResultMessage(result.session.summary, queued, folder.displayName)
+            }
+            SeasonPackInspectResult.NoVideoFiles ->
+                getString(Res.string.streams_download_season_no_files)
+            SeasonPackInspectResult.InvalidLink ->
+                getString(Res.string.streams_download_season_invalid_link)
+            // Carry the provider's own wording through — a bare "failed" gave no way to tell a
+            // wrong provider from an expired link from a rejected request.
+            is SeasonPackInspectResult.Failed -> result.message
+                ?.takeIf { it.isNotBlank() }
+                ?.let { getString(Res.string.streams_download_season_failed_reason, it) }
+                ?: getString(Res.string.streams_download_season_failed)
+        }
+        // Long enough to read the episode lists it can carry.
+        NuvioToastController.show(message, durationMillis = 8_000L, title = toastTitle)
+    }
+
+    fun startSeasonDownload(stream: StreamItem, folder: LocalFolder) {
+        val target = libraryTarget
+        val season = librarySeasonNumber
+        val searchKey = SeasonPackGrabService.searchKey(target.contentId, season)
+        downloadScope.launch {
+            // The whole run shows under one title, so its toasts read as one story even when
+            // another action's toast lands in between.
+            val toastTitle = season?.let { getString(Res.string.streams_download_season_toast_title, target.title, it) }
+                ?: target.title
+            if (!SeasonPackGrabService.tryBeginSearch(searchKey)) {
+                NuvioToastController.show(
+                    getString(Res.string.streams_download_season_already_running),
+                    durationMillis = 4_000L,
+                    title = toastTitle,
+                )
+                return@launch
+            }
+            try {
+                runSeasonDownload(stream, folder, target, season, toastTitle)
+            } finally {
+                SeasonPackGrabService.endSearch(searchKey)
+            }
         }
     }
 
@@ -666,6 +737,25 @@ fun StreamsScreen(
     }
 
     fun startSingleLibraryDownload(stream: StreamItem, folder: LocalFolder) {
+        if (stream.needsUsenetPreparation) {
+            // Opened in a download session of its own, as the library downloader does, so a
+            // release that cannot open says so now rather than as a failed row later.
+            downloadScope.launch {
+                val opened = try {
+                    com.nuvio.app.features.usenet.UsenetEngine.openForDownload(stream, seasonNumber, episodeNumber)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    NuvioToastController.show(
+                        e.message?.takeIf { it.isNotBlank() }
+                            ?: getString(Res.string.library_pvr_usenet_open_failed),
+                    )
+                    return@launch
+                }
+                startSingleLibraryDownload(opened, folder)
+            }
+            return
+        }
         resolvePlayableStreamThen(
             stream = stream,
             season = seasonNumber,
@@ -696,7 +786,10 @@ fun StreamsScreen(
                     contentId = parentMetaId,
                     videoId = videoId.takeIf { isEpisode },
                 ),
-            ) ?: return@resolvePlayableStreamThen
+            ) ?: run {
+                com.nuvio.app.features.usenet.UsenetEngine.releaseDownload(playable.playableDirectUrl)
+                return@resolvePlayableStreamThen
+            }
             SeasonPackGrabService.prepareLibraryMatch(folder, libraryTarget)
             val result = DownloadsRepository.enqueueFromStream(
                 contentType = type,
@@ -719,6 +812,7 @@ fun StreamsScreen(
                 isAutomaticDownload = true,
                 preserveExistingFileUntilSuccess = true,
             )
+            if (!result.isSuccess) com.nuvio.app.features.usenet.UsenetEngine.releaseDownload(playable.playableDirectUrl)
             NuvioToastController.show(result.toastMessage())
         }
     }
@@ -753,10 +847,36 @@ fun StreamsScreen(
             // for everything else: usenet, sources with no torrent identity, and Real-Debrid, which
             // has no listing capability at all.
             LibraryDownloadMode.Season ->
-                if (canListSourceContents(stream)) {
+                if (canListSourceContents(stream).also { listable ->
+                        co.touchlab.kermit.Logger.withTag("SeasonDownload").i {
+                            "download season S$librarySeasonNumber: " +
+                                (if (listable) "pack listing" else "per-episode search") +
+                                " (sourceIdentified=${stream.canInspectSource} " +
+                                "debridKeyInNuvio=${DebridSourceInspector.canInspect()} usenet=${stream.needsUsenetPreparation})"
+                        }
+                    }
+                ) {
                     startPackInspect(stream, folder, fallbackToSeasonSearch = true)
                 } else {
                     startSeasonDownload(stream, folder)
+                }
+            // Shows the listing and stops: an inspect that could not list the source used to fall
+            // through to the season search, which on a one-episode torrent quietly queued that
+            // episode instead of opening anything.
+            LibraryDownloadMode.Inspect ->
+                if (!canListSourceContents(stream) && DebridSourceInspector.hasListingKey()) {
+                    // The key is there; reading the listing goes through link resolving, which is off.
+                    downloadScope.launch {
+                        NuvioToastController.show(
+                            getString(
+                                Res.string.streams_inspect_needs_link_resolving,
+                                getString(Res.string.settings_debrid_enable),
+                            ),
+                            durationMillis = 5_000L,
+                        )
+                    }
+                } else {
+                    startPackInspect(stream, folder, fallbackToSeasonSearch = false)
                 }
             LibraryDownloadMode.Single -> startSingleLibraryDownload(stream, folder)
         }
@@ -766,7 +886,7 @@ fun StreamsScreen(
         if (!AppFeaturePolicy.downloadsEnabled || downloadFolderCandidates.isEmpty()) {
             // A season grab exists to file episodes into the library; handing one episode's URL to
             // the browser is not a substitute for it the way it is for a single-file download.
-            if (mode == LibraryDownloadMode.Season) {
+            if (mode != LibraryDownloadMode.Single) {
                 downloadScope.launch {
                     NuvioToastController.show(getString(Res.string.streams_download_pack_no_folder))
                 }
@@ -951,6 +1071,9 @@ fun StreamsScreen(
             onDownload = { stream ->
                 routeDownload(stream, LibraryDownloadMode.Single)
             },
+            // A Usenet release only downloads into a library folder: its engine link is not one a
+            // browser could be handed.
+            canDownloadUsenet = AppFeaturePolicy.downloadsEnabled && downloadFolderCandidates.isNotEmpty(),
             onOpenInBrowser = if (AppFeaturePolicy.downloadsEnabled) {
                 { stream ->
                     resolvePlayableStreamThen(
@@ -991,6 +1114,11 @@ fun StreamsScreen(
             // specific toast, so once a library exists a genuine pack row never silently disappears.
             onDownloadSeason = if (isEpisode && AppFeaturePolicy.downloadsEnabled && downloadFolderCandidates.isNotEmpty()) {
                 { stream -> routeDownload(stream, LibraryDownloadMode.Season) }
+            } else {
+                null
+            },
+            onInspectSource = if (isEpisode && AppFeaturePolicy.downloadsEnabled && downloadFolderCandidates.isNotEmpty()) {
+                { stream -> routeDownload(stream, LibraryDownloadMode.Inspect) }
             } else {
                 null
             },
@@ -1249,7 +1377,51 @@ fun StreamsScreen(
     }
 }
 
-private enum class LibraryDownloadMode { Single, Season }
+/**
+ * [Inspect] opens the source's file listing for the user to pick from and never queues anything by
+ * itself; [Season] queues the season, by the listing when it can be read and by searching each
+ * episode otherwise.
+ */
+private enum class LibraryDownloadMode { Single, Season, Inspect }
+
+/**
+ * The end of a season search, in the order the user needs it: what was queued, then why the rest
+ * was not. A count alone ("Queued 1 episodes") left a run that found one episode looking like a
+ * failure, and repeat runs that found everything already queued looking like empty packs.
+ */
+private suspend fun seasonDownloadResultMessage(
+    summary: SeasonSearchSummary,
+    queued: Int,
+    folderName: String,
+): String {
+    val lines = mutableListOf<String>()
+    when {
+        queued > 0 -> lines += getString(
+            Res.string.streams_download_season_queued_of,
+            queued,
+            summary.totalEpisodes.coerceAtLeast(queued),
+            folderName,
+        )
+        summary.notFound.isEmpty() && summary.alreadyPresent.isNotEmpty() ->
+            return getString(Res.string.streams_download_season_all_present)
+        summary.notFound.isEmpty() -> return getString(Res.string.streams_download_season_no_files)
+    }
+    if (summary.singleEpisodeRelease) {
+        lines += getString(Res.string.streams_download_season_single_release)
+    } else if (summary.notFound.isNotEmpty()) {
+        lines += getString(
+            Res.string.streams_download_season_not_found,
+            SeasonPackGrabService.episodeList(summary.notFound),
+        )
+    }
+    if (summary.alreadyPresent.isNotEmpty()) {
+        lines += getString(
+            Res.string.streams_download_season_already_have,
+            SeasonPackGrabService.episodeList(summary.alreadyPresent),
+        )
+    }
+    return lines.joinToString("\n")
+}
 
 private data class PendingLibraryDownload(
     val stream: StreamItem,
@@ -1491,7 +1663,10 @@ private fun openStreamInBrowser(
     }
     // Unlike the managed downloader, a browser hand-off cannot inspect the response body before it
     // is saved. Require a positively identified video reference and reject every executable hint.
-    if (!stream.isSafeVideoDownloadCandidate(url, requireSafeVideoReference = true)) {
+    // Web links only: the system opens any other scheme itself (a `file://host/share/x.mkv` from an
+    // addon made Windows sign in to that host), and the desktop URI handler refuses them.
+    val isWebLink = url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
+    if (!isWebLink || !stream.isSafeVideoDownloadCandidate(url, requireSafeVideoReference = true)) {
         NuvioToastController.show(unsupportedDownloadFormatText)
         return
     }

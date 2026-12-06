@@ -52,9 +52,18 @@ object TmdbMetadataService {
     private val json = Json { ignoreUnknownKeys = true }
     private val titleCompareYearRegex = Regex("""\b(19|20)\d{2}\b""")
 
-    // fork:hardening - these four are written from Dispatchers.Default (several callers at once), so they are concurrent maps;
-    // the season cache below keeps its mutex because its get-then-fetch-then-put must not interleave.
-    private val enrichmentCache = java.util.concurrent.ConcurrentHashMap<String, TmdbEnrichment>()
+    private fun <K, V> boundedConcurrentLruMap(maxEntries: Int): MutableMap<K, V> =
+        java.util.Collections.synchronizedMap(
+            object : LinkedHashMap<K, V>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+                    size > maxEntries
+            },
+        )
+
+    // fork:hardening - these four are written from Dispatchers.Default (several callers at once), so they are
+    // synchronized bounded LRU maps; the season cache below keeps its mutex because its get-then-fetch-then-put
+    // must not interleave.
+    private val enrichmentCache = boundedConcurrentLruMap<String, TmdbEnrichment>(200)
     /**
      * Episode enrichment keyed **per season**, as `"<tmdbId>:<season>:<language>"`.
      *
@@ -63,7 +72,11 @@ object TmdbMetadataService {
      * requests for 584 distinct seasons — 69% redundant**, one show refetching the same season
      * twelve times. Per-season keys make a set request pay only for the seasons it has not seen.
      */
-    private val episodeCache = mutableMapOf<String, Map<Pair<Int, Int>, TmdbEpisodeEnrichment>>()
+    private val episodeCache = object : LinkedHashMap<String, Map<Pair<Int, Int>, TmdbEpisodeEnrichment>>(64, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, Map<Pair<Int, Int>, TmdbEpisodeEnrichment>>?,
+        ): Boolean = size > 250
+    }
 
     /**
      * One lock per season being fetched, so concurrent callers wanting overlapping sets do not each
@@ -75,9 +88,9 @@ object TmdbMetadataService {
 
     private suspend fun episodeFetchLock(key: String): Mutex =
         episodeCacheMutex.withLock { episodeFetchLocks.getOrPut(key) { Mutex() } }
-    private val moreLikeThisCache = java.util.concurrent.ConcurrentHashMap<String, List<MetaPreview>>()
-    private val collectionCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, List<MetaPreview>>>()
-    private val trailerCache = java.util.concurrent.ConcurrentHashMap<String, List<MetaTrailer>>()
+    private val moreLikeThisCache = boundedConcurrentLruMap<String, List<MetaPreview>>(120)
+    private val collectionCache = boundedConcurrentLruMap<String, Pair<String?, List<MetaPreview>>>(80)
+    private val trailerCache = boundedConcurrentLruMap<String, List<MetaTrailer>>(200)
 
     /**
      * One lock per trailer lookup.
@@ -376,7 +389,12 @@ object TmdbMetadataService {
     ): List<MetaPreview> {
         val seen = mutableSetOf<Int>()
         return cast
-            .filter { it.mediaType == "tv" && (it.posterPath != null || it.backdropPath != null) }
+            .filter {
+                it.mediaType == "tv" &&
+                    (it.posterPath != null || it.backdropPath != null) &&
+                    // From upstream (547972efd): a talk show the person only guested on is not part of their work.
+                    !isTalkShowGuestAppearance(it.genreIds, it.character)
+            }
             .sortedByDescending { it.voteAverage ?: 0.0 }
             .mapNotNull { credit ->
                 if (!seen.add(credit.id)) return@mapNotNull null
@@ -1576,6 +1594,12 @@ object TmdbMetadataService {
         if (depth == EnrichmentDepth.Card) {
             (enrichmentCache[keyPrefix + "all"] ?: enrichmentCache[keyPrefix + "s1"])
                 ?.let { return@withContext it }
+            // Card records outlive the session (TmdbCardDiskCache): the launch's Continue Watching and
+            // Up Next sweep asks for the same titles every time.
+            TmdbCardDiskCache.card(cacheKey)?.let { stored ->
+                enrichmentCache[cacheKey] = stored
+                return@withContext stored
+            }
         }
 
         val numericId = tmdbId.toIntOrNull() ?: return@withContext null
@@ -1709,6 +1733,7 @@ object TmdbMetadataService {
 
         if (!enrichment.hasContent()) return@withContext null
         enrichmentCache[cacheKey] = enrichment
+        if (depth == EnrichmentDepth.Card) TmdbCardDiskCache.putCard(cacheKey, enrichment)
         enrichment
     }
 
@@ -1733,6 +1758,11 @@ object TmdbMetadataService {
                     episodeFetchLock(seasonKey).withLock {
                         episodeCacheMutex.withLock { episodeCache[seasonKey] }
                             ?.let { return@async it }
+                        // Kept across launches too; an airing season expires within the day (TmdbCardDiskCache).
+                        TmdbCardDiskCache.season(seasonKey)?.let { stored ->
+                            episodeCacheMutex.withLock { episodeCache[seasonKey] = stored }
+                            return@async stored
+                        }
 
                         val details = fetch<TmdbSeasonDetailsResponse>(
                             endpoint = "tv/$numericId/season/$season",
@@ -1759,6 +1789,7 @@ object TmdbMetadataService {
                         // Stored even when empty: a season that genuinely has no episode data is a
                         // real answer, and re-asking for it on every visit is what the old key did.
                         episodeCacheMutex.withLock { episodeCache[seasonKey] = parsed }
+                        TmdbCardDiskCache.putSeason(seasonKey, parsed)
                         parsed
                     }
                 }
@@ -2559,25 +2590,32 @@ private fun List<TmdbImage>.selectBestLocalizedImagePath(normalizedLanguage: Str
     if (isEmpty()) return null
     val langCode = normalizedLanguage.substringBefore("-")
 
-    // AIOMetadata algorithm: single O(N) pass across language tiers, vote_average tiebreaker.
-    // Tier order: target lang → English → null/xx (language-neutral) → any other lang
-    var bestTarget: TmdbImage? = null
-    var bestEn: TmdbImage? = null
-    var bestNull: TmdbImage? = null
-    var bestAny: TmdbImage? = null
-
-    for (img in this) {
+    // AIOMetadata algorithm: language tiers, vote_average tiebreaker.
+    // Tier order: target lang -> English -> null/xx (language-neutral) -> any other lang
+    // fork:logo-weight - within a tier, a wide logo beats a stacked one (see preferWideLogo).
+    val tiers = groupBy { img ->
         val lang = img.iso6391
-        val score = img.voteAverage ?: 0.0
         when {
-            lang == langCode -> if (bestTarget == null || score > (bestTarget!!.voteAverage ?: 0.0)) bestTarget = img
-            lang == "en" -> if (bestEn == null || score > (bestEn!!.voteAverage ?: 0.0)) bestEn = img
-            lang == null || lang == "xx" -> if (bestNull == null || score > (bestNull!!.voteAverage ?: 0.0)) bestNull = img
-            else -> if (bestAny == null || score > (bestAny!!.voteAverage ?: 0.0)) bestAny = img
+            lang == langCode -> 0
+            lang == "en" -> 1
+            lang == null || lang == "xx" -> 2
+            else -> 3
         }
     }
-    return (bestTarget ?: bestEn ?: bestNull ?: bestAny)?.filePath
+    val tier = tiers.keys.minOrNull() ?: return null
+    return preferWideLogo(tiers.getValue(tier), aspect = { it.aspectRatio ?: 0.0 }, score = { it.voteAverage ?: 0.0 })?.filePath
 }
+
+/** fork:logo-weight - a logo at least this wide (width / height) is a one-line one. */
+internal const val WIDE_LOGO_ASPECT = 2.0
+
+/**
+ * fork:logo-weight - the best-voted of [logos] that is wide ([WIDE_LOGO_ASPECT] or more), or the best-voted
+ * of all when none is. A stacked logo (Night of the Living Dead's four lines) sits badly beside the one-line
+ * logos the hero is laid out for, so a title that also has a one-line logo in the same language shows that.
+ */
+internal fun <T> preferWideLogo(logos: List<T>, aspect: (T) -> Double, score: (T) -> Double): T? =
+    logos.filter { aspect(it) >= WIDE_LOGO_ASPECT }.maxByOrNull(score) ?: logos.maxByOrNull(score)
 
 private val defaultLanguageRegions = mapOf(
     "pt" to "PT",
@@ -2853,6 +2891,7 @@ private data class TmdbImage(
     @SerialName("iso_639_1") val iso6391: String? = null,
     @SerialName("iso_3166_1") val iso31661: String? = null,
     @SerialName("vote_average") val voteAverage: Double? = null,
+    @SerialName("aspect_ratio") val aspectRatio: Double? = null,
 )
 
 @Serializable
@@ -2968,6 +3007,15 @@ private data class TmdbPersonCombinedCreditsResponse(
     val cast: List<TmdbPersonCreditCast> = emptyList(),
     val crew: List<TmdbPersonCreditCrew> = emptyList(),
 )
+
+private const val TMDB_TALK_GENRE_ID = 10767
+private val TALK_SHOW_HOST_CHARACTER_REGEX = Regex("\\b(co-?)?host(s|ess)?\\b", RegexOption.IGNORE_CASE)
+
+/** A talk show (TMDB genre 10767) credit that is not as its host: a guest spot. From upstream (547972efd). */
+internal fun isTalkShowGuestAppearance(genreIds: List<Int>, character: String?): Boolean {
+    if (genreIds.none { it == TMDB_TALK_GENRE_ID }) return false
+    return character?.let { TALK_SHOW_HOST_CHARACTER_REGEX.containsMatchIn(it) } != true
+}
 
 @Serializable
 private data class TmdbPersonCreditCast(

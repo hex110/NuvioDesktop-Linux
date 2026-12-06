@@ -251,10 +251,9 @@ internal fun PlayerScreenRuntime.refreshTracks() {
         if (preferredAudioTargets.isEmpty() && playerSettingsUiState.rejectedAudioKeywords.isEmpty()) {
             preferredAudioSelectionApplied = true
         } else if (audioTracks.isNotEmpty()) {
-            val preferredAudioIndex = findPreferredTrackIndex(
+            val preferredAudioIndex = findPreferredAudioTrackIndex(
                 tracks = audioTracks,
                 targets = preferredAudioTargets,
-                language = { track -> track.language },
                 isRejected = { track -> playerSettingsUiState.rejectsAudioTrack(track) },
             )
             val audioIndexToApply = if (preferredAudioIndex >= 0) {

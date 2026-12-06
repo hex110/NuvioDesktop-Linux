@@ -112,6 +112,17 @@ object CatalogRepository {
     private fun fetchInternalLibrary(request: CatalogRequest) = publishInMemoryItems(request) {
         val target = request.target as CatalogTarget.Library
         LibraryRepository.ensureLoaded()
+        if (target.sectionType == com.nuvio.app.features.library.LIBRARY_HISTORY_SECTION_TYPE) {
+            com.nuvio.app.features.watched.WatchedRepository.ensureLoaded()
+            val saved = LibraryRepository.uiState.value.items.associateBy { it.id }
+            return@publishInMemoryItems com.nuvio.app.features.library
+                .libraryHistoryTitles(
+                    com.nuvio.app.features.watched.WatchedRepository.uiState.value.items,
+                    saved,
+                    cached = com.nuvio.app.features.details.MetaDetailsRepository::peekAny,
+                )
+                .map { it.toMetaPreview() }
+        }
         LibraryRepository.uiState.value.sections
             .firstOrNull { it.type == target.sectionType }
             ?.items

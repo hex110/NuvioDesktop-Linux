@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -67,8 +68,9 @@ private val GuideRowHeight: Dp = 64.dp
 private val GuideMinTitleWidth: Dp = 140.dp
 private const val GUIDE_SLOT_MS = 30 * 60_000L
 
-/** Hours shown before and after the current half hour. Past ones are there to read, not replay. */
+/** Hours shown before and after the current half hour; further back when the provider keeps catch-up. */
 private const val GUIDE_HOURS_BEFORE = 2
+private const val GUIDE_HOURS_BEFORE_CATCHUP = 12
 private const val GUIDE_HOURS_AFTER = 12
 
 private val GuideTimeFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
@@ -77,8 +79,8 @@ private fun guideTime(ms: Long): String = GuideTimeFormat.format(Instant.ofEpoch
 
 /**
  * The programme guide: [channels] down the side, a time axis across that all rows scroll together,
- * and a line at the current time. A click on any programme plays its channel live; catch-up of
- * past programmes is not supported yet.
+ * and a line at the current time. A click on a programme plays its channel live, except a past one the
+ * provider still keeps ([canReplay]), which plays from its start out of the recordings ([onPlayFrom]).
  *
  * Programmes come from the XMLTV guide only (`IptvEpgRepository.guideEntries`); a channel the guide
  * does not cover gets one "no information" bar.
@@ -92,12 +94,15 @@ internal fun IptvGuideGrid(
     listState: LazyListState,
     focusedIndex: Int,
     onPlay: (IptvChannel) -> Unit,
+    canReplay: (IptvChannel, IptvEpgEntry) -> Boolean = { _, _ -> false },
+    onPlayFrom: (IptvChannel, IptvEpgEntry) -> Unit = { channel, _ -> onPlay(channel) },
 ) {
     val tokens = MaterialTheme.nuvio
     val density = LocalDensity.current
     // Anchored on the half hour so the axis labels sit on round times; re-anchored when it moves.
     val slotStart = now - Math.floorMod(now, GUIDE_SLOT_MS)
-    val windowStart = slotStart - GUIDE_HOURS_BEFORE * 3_600_000L
+    val recorded = remember(channels) { channels.any { it.archiveDays > 0 } }
+    val windowStart = slotStart - (if (recorded) GUIDE_HOURS_BEFORE_CATCHUP else GUIDE_HOURS_BEFORE) * 3_600_000L
     val windowEnd = slotStart + GUIDE_HOURS_AFTER * 3_600_000L
     val totalWidth = GuideMinuteWidth * ((windowEnd - windowStart) / 60_000L).toFloat()
     fun xFor(ms: Long): Dp = GuideMinuteWidth * ((ms.coerceIn(windowStart, windowEnd) - windowStart) / 60_000f)
@@ -144,6 +149,8 @@ internal fun IptvGuideGrid(
                     xFor = ::xFor,
                     keyboardFocused = index == focusedIndex,
                     onPlay = { onPlay(channel) },
+                    canReplay = { entry -> canReplay(channel, entry) },
+                    onPlayFrom = { entry -> onPlayFrom(channel, entry) },
                 )
             }
         }
@@ -160,6 +167,8 @@ private fun GuideRow(
     xFor: (Long) -> Dp,
     keyboardFocused: Boolean,
     onPlay: () -> Unit,
+    canReplay: (IptvEpgEntry) -> Boolean,
+    onPlayFrom: (IptvEpgEntry) -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
     val name = channel.name.ifBlank { stringResource(Res.string.iptv_channel_number, channel.num) }
@@ -212,6 +221,7 @@ private fun GuideRow(
                         width = totalWidth - start,
                         live = false,
                         past = false,
+                        replay = false,
                         scroll = horizontal,
                         onClick = onPlay,
                     )
@@ -219,15 +229,19 @@ private fun GuideRow(
                     entries.forEach { entry ->
                         val start = xFor(entry.startMs)
                         val width = (xFor(entry.endMs) - start).coerceAtLeast(GuideMinuteWidth * 4f)
+                        val past = entry.endMs <= now
+                        // Asked of the channel's merged copies, so a copy that records counts for the row.
+                        val replay = past && canReplay(entry)
                         GuideCell(
                             title = entry.title,
                             timeLabel = guideTime(entry.startMs),
                             x = start,
                             width = width,
                             live = entry.startMs <= now && entry.endMs > now,
-                            past = entry.endMs <= now,
+                            past = past,
+                            replay = replay,
                             scroll = horizontal,
-                            onClick = onPlay,
+                            onClick = if (replay) ({ onPlayFrom(entry) }) else onPlay,
                         )
                     }
                 }
@@ -245,6 +259,8 @@ private fun GuideCell(
     width: Dp,
     live: Boolean,
     past: Boolean,
+    /** Past, and still in the provider's recordings: a click plays it from its start. */
+    replay: Boolean,
     scroll: ScrollState,
     onClick: () -> Unit,
 ) {
@@ -260,7 +276,7 @@ private fun GuideCell(
             .fillMaxHeight()
             .padding(end = 3.dp)
             // Glass like the rest of Live TV; a programme already over is dimmed with it.
-            .alpha(if (past && !(focused || hovered)) 0.6f else 1f)
+            .alpha(if (past && !(focused || hovered)) (if (replay) 0.85f else 0.6f) else 1f)
             .iptvGlass(
                 shape,
                 raised = focused || hovered,
@@ -291,12 +307,18 @@ private fun GuideCell(
             overflow = TextOverflow.Ellipsis,
         )
         if (timeLabel.isNotEmpty()) {
-            Text(
-                text = timeLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = tokens.colors.textMuted,
-                maxLines = 1,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (replay) {
+                    Icon(Icons.Rounded.Replay, contentDescription = null, tint = tokens.colors.accent, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.colors.textMuted,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

@@ -181,6 +181,8 @@ object AppShortcutsRepository {
         AppShortcutAction.VoiceCommand to KeyEvent.VK_N,
         // R for Ring: the panel ring (features/panelring). The player's R (speed toggle) is a separate set of keys.
         AppShortcutAction.OpenPanelRing to KeyEvent.VK_R,
+        // I for Idle: Showcase. W would clash with WASD navigation; the player's I (diagnostics) is a separate set of keys.
+        AppShortcutAction.StartShowcase to KeyEvent.VK_I,
     )
     private val store = DesktopStorage.store("nuvio_app_shortcuts")
     @Volatile private var bindings: Map<AppShortcutAction, Int> = defaults
@@ -200,9 +202,18 @@ object AppShortcutsRepository {
         bindings = stored.mapValues { (action, keyCode) -> keyCode ?: defaults.getValue(action) }
         publish()
     }
+    /**
+     * With WASD navigation on, defaults that sit on a movement key move off it: S (Search) to Q and
+     * D (Discover) to E, for Explore. D for Discover made moving right open Discover instead.
+     * A binding the user chose themselves is left where they put it.
+     */
+    private val wasdDefaults = mapOf(
+        AppShortcutAction.OpenSearch to KeyEvent.VK_Q,
+        AppShortcutAction.OpenDiscover to KeyEvent.VK_E,
+    )
     fun keyCode(action: AppShortcutAction): Int {
-        if (action == AppShortcutAction.OpenSearch && action !in overriddenActions && WasdNavigation.enabled) {
-            return KeyEvent.VK_Q
+        if (action !in overriddenActions && WasdNavigation.enabled) {
+            wasdDefaults[action]?.let { return it }
         }
         return bindings[action] ?: defaults.getValue(action)
     }

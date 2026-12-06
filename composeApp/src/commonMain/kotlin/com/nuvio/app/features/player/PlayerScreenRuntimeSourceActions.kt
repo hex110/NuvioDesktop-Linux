@@ -31,8 +31,10 @@ import com.nuvio.app.features.streams.StreamLinkCacheRepository
 import com.nuvio.app.features.streams.YouTubeStreamResolver
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.player_error_playback_failed
 import nuvio.composeapp.generated.resources.player_error_unable_to_play_stream
@@ -549,6 +551,27 @@ internal fun PlayerScreenRuntime.switchToDownloadedEpisode(downloadItem: Downloa
 private const val STREAM_FAILOVER_POLL_COUNT = 40
 private const val STREAM_FAILOVER_POLL_INTERVAL_MS = 250L
 
+/** Polls plugin scrapers still get once every other provider has answered (1 s). */
+internal const val STREAM_FAILOVER_PLUGIN_GRACE_POLLS = 4
+
+/** A plugin scraper's group, by repository or by scraper. */
+internal fun String.isPluginScraperGroupId(): Boolean =
+    startsWith("plugin:") || startsWith("plugin-repo:") || startsWith("plugin-scraper:")
+
+/**
+ * Whether failover waiting for every provider (scoring on) may pick now. Every provider done, or, after a
+ * playback error, every provider but plugin scrapers done for [STREAM_FAILOVER_PLUGIN_GRACE_POLLS] polls:
+ * the failed source is dead, and dozens of scrapers that mostly return nothing held a bad release's
+ * failover for the whole 10 s window (Nocturne, 2026-12-05). [pollsSinceOthersDone] is null while an
+ * add-on, Usenet or a media server is still loading.
+ */
+internal fun failoverMayPickWithAllProviders(
+    isAnyLoading: Boolean,
+    pollsSinceOthersDone: Int?,
+    afterPlaybackError: Boolean,
+): Boolean = !isAnyLoading ||
+    (afterPlaybackError && pollsSinceOthersDone != null && pollsSinceOthersDone >= STREAM_FAILOVER_PLUGIN_GRACE_POLLS)
+
 /**
  * Failover: swap to the next untried source after a failure instead of exiting. Marks the current
  * source tried, ensures the source list is loaded (polling briefly, mirroring the credential-refresh
@@ -703,11 +726,11 @@ internal fun PlayerScreenRuntime.tryFailoverToNextSource(
                 episode = episode,
                 forceRefresh = false,
             )
-            fun pickNext(streams: List<StreamItem>): StreamItem? =
+            fun pickNext(streams: List<StreamItem>, tried: Set<String> = failoverTriedIdentityKeys): StreamItem? =
                 nextFailoverStream(
                     streams = streams,
                     activeIdentityKey = activeSourceIdentityKey,
-                    triedIdentityKeys = failoverTriedIdentityKeys,
+                    triedIdentityKeys = tried,
                     excludeScopeKey = rateLimitScopeKey,
                     preferredAudioLanguages = resolvePreferredAudioLanguageTargets(
                         preferredAudioLanguage = playerSettingsUiState.preferredAudioLanguage,
@@ -724,10 +747,17 @@ internal fun PlayerScreenRuntime.tryFailoverToNextSource(
                     ),
                     excludeUsenet = failoverSkipsUsenet,
                 )
+            // Ranking a few hundred rows takes a few hundred ms: off the UI thread, over a copy of the
+            // tried set (the UI thread keeps changing it).
+            suspend fun pickNextOffMain(streams: List<StreamItem>): StreamItem? {
+                val tried = failoverTriedIdentityKeys.toSet()
+                return withContext(Dispatchers.Default) { pickNext(streams, tried) }
+            }
 
             val waitForAllProviders = StreamScoreRepository.profile.appliesToFailover()
             var next: StreamItem? = null
             var poll = 0
+            var othersDoneAtPoll: Int? = null
             while (poll < STREAM_FAILOVER_POLL_COUNT && next == null) {
                 if (cancelSupersededFailover()) return@launch
                 val state = PlayerStreamsRepository.sourceState.value
@@ -735,16 +765,26 @@ internal fun PlayerScreenRuntime.tryFailoverToNextSource(
                 val activeKey = activeSourceIdentityKey
                 val activeSourceLoaded = activeKey == null ||
                     streams.any { it.playerSourceIdentityKey() == activeKey }
+                if (othersDoneAtPoll == null &&
+                    state.groups.none { it.isLoading && !it.addonId.isPluginScraperGroupId() }
+                ) {
+                    othersDoneAtPoll = poll
+                }
                 // When scoring is active, the highest-ranked stream can live in any provider
                 // (e.g. Built-in Usenet finishing slightly after the failed addon), so wait until
-                // all providers finish (or the poll window expires) before picking. Otherwise wait
+                // all providers finish (or the poll window expires) before picking; after a
+                // playback error, plugin scrapers only get a short grace. Otherwise wait
                 // until the failed source's own group arrives so "next" follows panel order.
                 val readyToPick = if (waitForAllProviders) {
-                    !state.isAnyLoading
+                    failoverMayPickWithAllProviders(
+                        isAnyLoading = state.isAnyLoading,
+                        pollsSinceOthersDone = othersDoneAtPoll?.let { poll - it },
+                        afterPlaybackError = trigger != StreamFailoverTrigger.StartupTimeout,
+                    )
                 } else {
                     activeSourceLoaded || !state.isAnyLoading
                 }
-                next = if (readyToPick) pickNext(streams) else null
+                next = if (readyToPick) pickNextOffMain(streams) else null
                 if (next != null || state.emptyStateReason != null || (!state.isAnyLoading && state.groups.isNotEmpty())) {
                     break
                 }
@@ -759,13 +799,25 @@ internal fun PlayerScreenRuntime.tryFailoverToNextSource(
             // what has loaded. A startup timeout keeps its wait: that source may still open.
             if (next == null && trigger != StreamFailoverTrigger.StartupTimeout) {
                 val loaded = PlayerStreamsRepository.sourceState.value.groups.flatMap { it.streams }
-                next = pickNext(loaded)
+                next = pickNextOffMain(loaded)
                 if (next != null) {
                     StreamFailoverLog.event("selected_before_load_complete", buildJsonObject {
                         put("trigger", trigger.wireName)
                         put("loadedSourceCount", loaded.size)
                     })
                 }
+            }
+            if (next?.needsUsenetPreparation == true && !failoverSkipsUsenet &&
+                com.nuvio.app.features.usenet.UsenetSettingsRepository.engine.checkFailoverReleases
+            ) {
+                // The next few Usenet releases are checked at once, so failover skips the ones that
+                // would fail instead of opening each in turn.
+                val loaded = PlayerStreamsRepository.sourceState.value.groups.flatMap { it.streams }
+                com.nuvio.app.features.usenet.checkUpcomingUsenetReleases(
+                    failoverTriedIdentityKeys.toSet(),
+                    { tried -> pickNext(loaded, tried) },
+                ) { release -> UsenetEngine.check(release, season, episode) }
+                next = pickNextOffMain(loaded)
             }
             if (cancelSupersededFailover()) return@launch
             // Source discovery is asynchronous. A slow stream can finish opening while providers
@@ -867,6 +919,8 @@ internal fun PlayerScreenRuntime.tryFailoverToNextSource(
             if (!rateLimited && trigger == StreamFailoverTrigger.StartupTimeout) {
                 removeFailedStreamFromCache()
             }
+            // The replacement's redirect walk overlaps the player teardown and re-attach.
+            PlaybackSourceWarmup.warmSelected(chosen)
             switchToSource(
                 chosen,
                 resumePositionOverrideMs = failoverResumePositionMs,
@@ -1037,10 +1091,7 @@ internal fun StreamItem.preferredAudioLanguageRank(preferredAudioLanguages: List
 internal fun StreamItem.advertisedAudioLanguages(): Set<String> {
     val structured = audioLanguages +
         clientResolve?.stream?.raw?.parsed?.languages.orEmpty()
-    val supportedCodes = AvailableLanguageOptions
-        .mapNotNull { option -> normalizeLanguageCode(option.code) }
-        .map { it.substringBefore('-') }
-        .toSet() + setOf("multi", "mul")
+    val supportedCodes = SupportedAudioLanguageCodes
 
     val normalizedStructured = structured
         .mapNotNull(::normalizeLanguageCode)
@@ -1075,6 +1126,17 @@ internal fun StreamItem.advertisedAudioLanguages(): Set<String> {
 }
 
 private val languageTokenRegex = Regex("""[\p{L}]{2,20}""")
+
+/**
+ * The language codes [advertisedAudioLanguages] accepts. Built once: it was rebuilt (every option
+ * normalised) for each stream ranked, on the UI thread when Play picks a fallback (Nov 25).
+ */
+private val SupportedAudioLanguageCodes: Set<String> by lazy {
+    AvailableLanguageOptions
+        .mapNotNull { option -> normalizeLanguageCode(option.code) }
+        .map { it.substringBefore('-') }
+        .toSet() + setOf("multi", "mul")
+}
 
 internal fun selectFailoverResumePositionMs(
     lastTrustedPositionMs: Long,
@@ -1141,8 +1203,8 @@ internal fun PlayerScreenRuntime.playNextEpisode() {
     val nextVideo = nextVideoId?.let { id -> playerMetaVideos.firstOrNull { video -> video.id == id } }
     BingeAdvanceLog.i {
         "playNextEpisode nextVideoId=$nextVideoId resolved=${nextVideo != null} " +
-            "hasAired=${nextEpisodeInfo?.hasAired} mode=${playerSettingsUiState.streamAutoPlayMode} " +
-            "manualNextEpisode=${playerSettingsUiState.streamAutoPlayManualNextEpisode} " +
+            "hasAired=${nextEpisodeInfo?.hasAired} " +
+            "nextEpisode=${com.nuvio.app.features.streams.PlaybackPickSettingsRepository.current.nextEpisode} " +
             "affinity=$sourceAffinity"
     }
     if (nextVideo == null || nextEpisodeInfo?.hasAired != true) {
@@ -1155,8 +1217,6 @@ internal fun PlayerScreenRuntime.playNextEpisode() {
     // the user dismisses the picker (it clears only once the target episode is genuinely playing),
     // silently disabling auto-advance for the rest of the session.
     val opensManualSelection = shouldOpenManualNextEpisodeSelection(
-        mode = playerSettingsUiState.streamAutoPlayMode,
-        manualNextEpisodeEnabled = playerSettingsUiState.streamAutoPlayManualNextEpisode,
         sourceAffinity = sourceAffinity,
     )
     if (!opensManualSelection) {

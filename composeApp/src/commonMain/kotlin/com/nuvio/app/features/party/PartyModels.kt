@@ -3,6 +3,7 @@ package com.nuvio.app.features.party
 import com.nuvio.app.features.streams.StreamBadge
 import com.nuvio.app.features.streams.StreamBehaviorHints
 import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.streams.RemoteSourceUrls
 import com.nuvio.app.features.streams.StreamProxyHeaders
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -58,7 +59,8 @@ data class PartyStream(
     fun toStreamItem(): StreamItem = StreamItem(
         name = name,
         description = description,
-        url = url,
+        // Shared by the party's host: network streams only, never a path or share on this PC.
+        url = url.takeIf(RemoteSourceUrls::isPlayableLink),
         addonName = addonName,
         addonId = addonId,
         addonLogo = addonLogo,

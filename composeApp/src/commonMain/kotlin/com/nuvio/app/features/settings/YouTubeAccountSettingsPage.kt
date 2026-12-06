@@ -205,7 +205,7 @@ private fun YouTubeTabSwitch(isTablet: Boolean) {
         val sky by remember { YouTubeFeedRepository.skyBackground }.collectAsState()
         SettingsSwitchRow(
             title = "Gradient background",
-            description = "Draws the tab on the same gradient as this screen instead of a plain background.",
+            description = "Draws the tab on the same background as this screen (Layout > Page background) instead of a plain one.",
             checked = sky,
             isTablet = isTablet,
             onCheckedChange = YouTubeFeedRepository::setSkyBackground,

@@ -75,4 +75,5 @@ enum class AppShortcutAction(val id: String, val displayNameRes: StringResource)
     DismissOverlay("dismiss_overlay", Res.string.shortcut_app_dismiss_overlay),
     VoiceCommand("voice_command", Res.string.shortcut_app_voice_command), // fork:voice-control
     OpenPanelRing("open_panel_ring", Res.string.shortcut_app_open_panel_ring),
+    StartShowcase("start_showcase", Res.string.shortcut_app_start_showcase),
 }

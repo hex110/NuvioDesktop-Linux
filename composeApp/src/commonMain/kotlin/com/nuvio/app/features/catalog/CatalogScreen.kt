@@ -1,6 +1,10 @@
 package com.nuvio.app.features.catalog
 
+import com.nuvio.app.core.ui.BrowsePageBackgroundMode
+import com.nuvio.app.core.ui.browsePageBackground
 import com.nuvio.app.core.ui.keyLayer
+import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.features.settings.rememberEffectiveBrowsePageBackgroundMode
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -256,10 +260,13 @@ fun CatalogScreen(
         }
     }
 
+    val browseBackgroundMode = rememberEffectiveBrowsePageBackgroundMode()
+    val browseColors = MaterialTheme.nuvio.colors
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .browsePageBackground(browseBackgroundMode, browseColors),
     ) {
         val columns = remember(maxWidth) { catalogGridColumnsForWidth(maxWidth) }
 
@@ -433,7 +440,13 @@ fun CatalogScreen(
                 subtitle = subtitle,
                 onBack = onBack,
                 modifier = Modifier
-                    .background(MaterialTheme.colorScheme.background)
+                    .background(
+                        if (browseBackgroundMode == BrowsePageBackgroundMode.MatchBackground) {
+                            MaterialTheme.colorScheme.background
+                        } else {
+                            browseColors.background.copy(alpha = 0.65f)
+                        },
+                    )
                     .onSizeChanged { headerHeightPx = it.height },
                 backModifier = Modifier
                     .focusRequester(backFocus)

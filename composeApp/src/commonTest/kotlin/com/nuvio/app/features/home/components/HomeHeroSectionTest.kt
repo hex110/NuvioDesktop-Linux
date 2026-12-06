@@ -93,4 +93,79 @@ class HomeHeroSectionTest {
     fun `a sliver of overflow still animates instead of jumping`() {
         assertTrue(heroSynopsisScrollDurationMs(0.001f) >= 1)
     }
+
+    @Test
+    fun `adaptive hero metrics scale smoothly across the full hero height range`() {
+        val tiny = adaptiveHeroMetrics(220.dp)
+        val compact = adaptiveHeroMetrics(330.dp)
+        val standard = adaptiveHeroMetrics(550.dp)
+        val cinema = adaptiveHeroMetrics(770.dp)
+
+        // Very compact heroes hide the cast row to protect synopsis + shelf clearance; 0.75x+ keeps it.
+        assertFalse(tiny.showCast)
+        assertTrue(compact.showCast)
+        assertTrue(standard.showCast)
+
+        // Top inset claims upper headroom and grows gently with hero height.
+        assertTrue(compact.topInset < standard.topInset)
+        assertTrue(standard.topInset < cinema.topInset)
+        assertTrue(standard.topInset <= 40.dp)
+
+        // Typography, column width, portraits and gaps scale monotonically across the whole range.
+        assertTrue(compact.textScale < standard.textScale)
+        assertTrue(standard.textScale < cinema.textScale)
+        assertTrue(compact.contentMaxWidth < standard.contentMaxWidth)
+        assertTrue(standard.contentMaxWidth < cinema.contentMaxWidth)
+        assertTrue(compact.portraitSize < standard.portraitSize)
+        assertTrue(standard.portraitSize < cinema.portraitSize)
+        assertTrue(compact.logoMaxHeight < standard.logoMaxHeight)
+        assertTrue(standard.logoMaxHeight <= cinema.logoMaxHeight)
+
+        // Visual grouping: ratings sit tighter to the metadata line than cast does.
+        for (m in listOf(compact, standard, cinema)) {
+            assertTrue(m.gapMetaToRatings < m.gapCastToMeta)
+            assertTrue(m.gapMetaToRatings < m.gapLogoToNext)
+        }
+    }
+
+    @Test
+    fun `adaptive hero logos all share one centre point`() {
+        val maxW = 600f
+        val slotH = 160f
+        val boxes = listOf(1.2f, 2.3f, 3.8f, 12f).map { adaptiveHeroLogoBox(it, maxW, slotH) }
+        for (box in boxes) {
+            assertEquals(maxW / 2f, box.x + box.width / 2f, 0.01f)
+            assertEquals(slotH / 2f, box.y + box.height / 2f, 0.01f)
+            assertTrue(box.width <= maxW + 0.01f && box.height <= slotH + 0.01f)
+        }
+        // A tall logo fills the slot's height; a very wide one fills its width.
+        assertEquals(slotH, boxes.first().height, 0.01f)
+        assertEquals(maxW, boxes.last().width, 0.01f)
+    }
+
+    @Test
+    fun `adaptive hero synopsis budget prevents compact overflow and expands on tall heroes`() {
+        val compact = adaptiveHeroMetrics(330.dp)
+        val cinema = adaptiveHeroMetrics(770.dp)
+
+        val compactLines = adaptiveHeroSynopsisMaxLines(
+            metrics = compact,
+            logoHeight = compact.logoMaxHeight,
+            hasCast = true,
+            hasGenreLine = true,
+            hasRatings = true,
+            hasFooter = false,
+        )
+        val cinemaLines = adaptiveHeroSynopsisMaxLines(
+            metrics = cinema,
+            logoHeight = cinema.logoMaxHeight,
+            hasCast = true,
+            hasGenreLine = true,
+            hasRatings = true,
+            hasFooter = false,
+        )
+
+        assertTrue(compactLines in 2..3, "Expected compact hero to cap synopsis at 2-3 lines, got $compactLines")
+        assertTrue(cinemaLines >= 5, "Expected tall hero to allow at least 5 lines, got $cinemaLines")
+    }
 }

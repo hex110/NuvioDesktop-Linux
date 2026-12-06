@@ -36,4 +36,17 @@ internal object PlaybackSourceWarmup {
         warm(url, headers)
         return true
     }
+
+    /**
+     * Starts the redirect walk the moment a stream is chosen (picker click, failover pick), so it
+     * runs alongside navigation and the player's first paint instead of after them (~0.2 s).
+     * A provider endpoint is left out: its placeholder probe walks the same redirect and hands the
+     * answer over itself, and a second walk would be a second debrid resolve.
+     */
+    fun warmSelected(stream: StreamItem): Boolean {
+        if (stream.nzbUrl != null) return false
+        val url = stream.playableDirectUrl ?: return false
+        if (isProviderPlaybackEndpoint(url) || isPlaybackPlaceholderUrl(url)) return false
+        return warm(stream)
+    }
 }

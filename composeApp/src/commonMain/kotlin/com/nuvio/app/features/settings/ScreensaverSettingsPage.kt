@@ -2,6 +2,12 @@ package com.nuvio.app.features.settings
 
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.nuvio.app.features.home.HomeRepository
+import com.nuvio.app.features.screensaver.SHOWCASE_DELAY_OPTIONS_MINUTES
+import com.nuvio.app.features.screensaver.SHOWCASE_SOURCE_TRENDING
+import com.nuvio.app.features.showcase.ShowcaseController
 import androidx.compose.ui.Modifier
 import com.nuvio.app.features.screensaver.SCREENSAVER_DIM_DELAY_OPTIONS_MINUTES
 import com.nuvio.app.features.screensaver.SCREENSAVER_PLAYBACK_DIM_DELAY_OPTIONS_MINUTES
@@ -33,6 +39,19 @@ import nuvio.composeapp.generated.resources.settings_screensaver_shutdown_enable
 import nuvio.composeapp.generated.resources.settings_screensaver_shutdown_enable_description
 import nuvio.composeapp.generated.resources.settings_screensaver_shutdown_idle_time
 import nuvio.composeapp.generated.resources.settings_screensaver_shutdown_idle_time_description
+import nuvio.composeapp.generated.resources.settings_screensaver_section_showcase
+import nuvio.composeapp.generated.resources.settings_showcase_enable
+import nuvio.composeapp.generated.resources.settings_showcase_enable_description
+import nuvio.composeapp.generated.resources.settings_showcase_idle_time
+import nuvio.composeapp.generated.resources.settings_showcase_idle_time_description
+import nuvio.composeapp.generated.resources.settings_showcase_source
+import nuvio.composeapp.generated.resources.settings_showcase_source_description
+import nuvio.composeapp.generated.resources.settings_showcase_source_trending
+import nuvio.composeapp.generated.resources.settings_showcase_sound
+import nuvio.composeapp.generated.resources.settings_showcase_sound_description
+import nuvio.composeapp.generated.resources.settings_showcase_start
+import nuvio.composeapp.generated.resources.settings_showcase_start_action
+import nuvio.composeapp.generated.resources.settings_showcase_start_description
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -112,6 +131,71 @@ internal fun LazyListScope.screensaverSettingsContent(
 
     item {
         SettingsSection(
+            title = stringResource(Res.string.settings_screensaver_section_showcase),
+            isTablet = isTablet,
+        ) {
+            SettingsGroup(
+                isTablet = isTablet,
+                modifier = Modifier.settingsSearchAnchors(
+                    "showcase-enable",
+                    "showcase-delay",
+                    "showcase-source",
+                    "showcase-sound",
+                    "showcase-start",
+                ),
+            ) {
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_showcase_enable),
+                    description = stringResource(Res.string.settings_showcase_enable_description),
+                    checked = settings.showcaseEnabled,
+                    isTablet = isTablet,
+                    onCheckedChange = ScreensaverSettingsRepository::setShowcaseEnabled,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsDropdownChoiceRow(
+                    title = stringResource(Res.string.settings_showcase_idle_time),
+                    description = stringResource(Res.string.settings_showcase_idle_time_description),
+                    options = screensaverDelayOptions(SHOWCASE_DELAY_OPTIONS_MINUTES, settings.showcaseDelayMinutes),
+                    selectedValue = settings.showcaseDelayMinutes,
+                    enabled = settings.showcaseEnabled,
+                    isTablet = isTablet,
+                    onSelected = ScreensaverSettingsRepository::setShowcaseDelayMinutes,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsDropdownChoiceRow(
+                    title = stringResource(Res.string.settings_showcase_source),
+                    description = stringResource(Res.string.settings_showcase_source_description),
+                    options = showcaseSourceOptions(settings.showcaseSource),
+                    selectedValue = settings.showcaseSource,
+                    isTablet = isTablet,
+                    onSelected = ScreensaverSettingsRepository::setShowcaseSource,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_showcase_sound),
+                    description = stringResource(Res.string.settings_showcase_sound_description),
+                    checked = settings.showcaseSound,
+                    isTablet = isTablet,
+                    onCheckedChange = ScreensaverSettingsRepository::setShowcaseSound,
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsActionRow(
+                    title = stringResource(Res.string.settings_showcase_start),
+                    description = stringResource(Res.string.settings_showcase_start_description),
+                    isTablet = isTablet,
+                ) {
+                    SettingsGlassButton(
+                        text = stringResource(Res.string.settings_showcase_start_action),
+                        onClick = { ShowcaseController.start(ShowcaseController.Trigger.Manual) },
+                        accent = true,
+                    )
+                }
+            }
+        }
+    }
+
+    item {
+        SettingsSection(
             title = stringResource(Res.string.settings_screensaver_section_shutdown),
             isTablet = isTablet,
         ) {
@@ -153,6 +237,23 @@ internal fun LazyListScope.screensaverSettingsContent(
             }
         }
     }
+}
+
+/**
+ * Trending, then every Home row that has films or shows in it. A stored row that is no longer on
+ * Home stays listed under its key until another is picked; Showcase falls back to trending for it.
+ */
+@Composable
+private fun showcaseSourceOptions(selected: String): List<SettingsChoiceOption<String>> {
+    val home by HomeRepository.uiState.collectAsState()
+    val rows = home.sections
+        .filter { section -> section.items.any { it.type == "movie" || it.type == "series" } }
+        .distinctBy { it.key }
+        .map { SettingsChoiceOption(value = it.key, label = it.title) }
+    val trending = SettingsChoiceOption(value = SHOWCASE_SOURCE_TRENDING, label = stringResource(Res.string.settings_showcase_source_trending))
+    val missing = selected.takeIf { it != SHOWCASE_SOURCE_TRENDING && rows.none { row -> row.value == it } }
+        ?.let { SettingsChoiceOption(value = it, label = it) }
+    return listOf(trending) + rows + listOfNotNull(missing)
 }
 
 /**

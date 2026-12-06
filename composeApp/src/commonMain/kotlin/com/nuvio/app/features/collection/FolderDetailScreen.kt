@@ -95,7 +95,11 @@ import com.nuvio.app.core.ui.NuvioAsyncImage as AsyncImage
 import com.nuvio.app.core.ui.NuvioBackButton
 import com.nuvio.app.core.ui.KeepListAtTopWhileItemsArrive
 import com.nuvio.app.core.ui.NuvioPosterCard
+import com.nuvio.app.core.ui.BrowsePageBackgroundMode
 import com.nuvio.app.core.ui.HeroAmbientBackdrop
+import com.nuvio.app.core.ui.browsePageBackground
+import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.features.settings.rememberEffectiveBrowsePageBackgroundMode
 import com.nuvio.app.core.ui.LocalCollectionsPosterSurface
 import com.nuvio.app.core.ui.NuvioPosterShape
 import com.nuvio.app.core.ui.rememberHomePosterCardStyleUiState
@@ -428,10 +432,11 @@ private fun FolderDetailScreenContent(
             Modifier
         }
 
+        val browseBackgroundMode = rememberEffectiveBrowsePageBackgroundMode()
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+                .browsePageBackground(browseBackgroundMode, MaterialTheme.nuvio.colors),
         ) {
             if (coverImageUrl != null && heroHeight > 0.dp) {
                 FolderCoverImage(
@@ -592,6 +597,9 @@ private fun ImmersiveCollectionContent(
     // Each mode's own ambient toggle, read only while that mode is active.
     val tvAmbientBackgroundEnabled = homeSettings.tvModeEnabled && homeSettings.tvAmbientBackgroundEnabled
     val ambientBackgroundEnabled = homeSettings.adaptiveAmbientActive || tvAmbientBackgroundEnabled
+    val browseBackgroundMode = rememberEffectiveBrowsePageBackgroundMode()
+    val customBrowseBackgroundActive =
+        browseBackgroundMode != BrowsePageBackgroundMode.MatchBackground && !ambientBackgroundEnabled
     val catalogSeeMoreEnabled = homeSettings.catalogSeeMoreEnabled
     val heroTrailerShowing by HomeHeroTrailerManualTrigger.active.collectAsStateWithLifecycle()
     val backButtonAlpha by animateFloatAsState(
@@ -748,7 +756,16 @@ private fun ImmersiveCollectionContent(
                 .fillMaxSize()
                 // The TV-style view as one picture for Windows HDR; see HomeScreen's TV shelf.
                 .nuvioHdrFadeCorrection(Color.Black)
-                .background(if (ambientBackgroundEnabled) Color.Transparent else MaterialTheme.colorScheme.background)
+                .then(
+                    when {
+                        ambientBackgroundEnabled -> Modifier.background(Color.Transparent)
+                        customBrowseBackgroundActive -> Modifier.browsePageBackground(
+                            browseBackgroundMode,
+                            MaterialTheme.nuvio.colors,
+                        )
+                        else -> Modifier.background(MaterialTheme.colorScheme.background)
+                    },
+                )
                 .focusRequester(focusRequester)
                 .focusable()
                 .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { _ ->
@@ -850,7 +867,7 @@ private fun ImmersiveCollectionContent(
                 // is TV Mode, so nobody who has not deliberately chosen this look ever sees it here.
                 immersiveFullBackdrop = homeSettings.tvFullBackdropEnabled,
                 // Dissolve into the ambient wash rather than fading to black, as TV Home does.
-                ambientBackground = tvAmbientBackgroundEnabled,
+                ambientBackground = tvAmbientBackgroundEnabled || customBrowseBackgroundActive,
                 heroInfoLines = homeSettings.heroInfoLines,
                 heroInfoPriority = homeSettings.heroInfoPriority,
                 heroBadgePlacement = homeSettings.heroBadgePlacement,
@@ -874,13 +891,13 @@ private fun ImmersiveCollectionContent(
                             immersiveShelfScrimStops(
                                 // Black to match the hero's fade, as on Home's TV shelf; the
                                 // ambient background keeps the theme colour it was tuned against.
-                                backgroundColor = if (ambientBackgroundEnabled) {
+                                backgroundColor = if (ambientBackgroundEnabled || customBrowseBackgroundActive) {
                                     MaterialTheme.colorScheme.background
                                 } else {
                                     Color.Black
                                 },
                                 fullBackdrop = homeSettings.tvFullBackdropEnabled,
-                                ambientBackgroundEnabled = ambientBackgroundEnabled,
+                                ambientBackgroundEnabled = ambientBackgroundEnabled || customBrowseBackgroundActive,
                             ),
                         ),
                     )
@@ -1017,6 +1034,9 @@ private fun AdaptiveCollectionContent(
     var activeHeroAccent by remember { mutableStateOf<Color?>(null) }
     val homeSettings by HomeCatalogSettingsRepository.uiState.collectAsStateWithLifecycle()
     val ambientBackgroundEnabled = homeSettings.adaptiveAmbientActive
+    val browseBackgroundMode = rememberEffectiveBrowsePageBackgroundMode()
+    val customBrowseBackgroundActive =
+        browseBackgroundMode != BrowsePageBackgroundMode.MatchBackground && !ambientBackgroundEnabled
     val catalogSeeMoreEnabled = homeSettings.catalogSeeMoreEnabled
     val heroTrailerShowing by HomeHeroTrailerManualTrigger.active.collectAsStateWithLifecycle()
     val backButtonAlpha by animateFloatAsState(
@@ -1162,7 +1182,16 @@ private fun AdaptiveCollectionContent(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (ambientBackgroundEnabled) Color.Transparent else MaterialTheme.colorScheme.background)
+            .then(
+                when {
+                    ambientBackgroundEnabled -> Modifier.background(Color.Transparent)
+                    customBrowseBackgroundActive -> Modifier.browsePageBackground(
+                        browseBackgroundMode,
+                        MaterialTheme.nuvio.colors,
+                    )
+                    else -> Modifier.background(MaterialTheme.colorScheme.background)
+                },
+            )
             .focusRequester(focusRequester)
             .focusable()
             .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { _ ->
@@ -1238,9 +1267,9 @@ private fun AdaptiveCollectionContent(
                         viewportHeight = viewportHeight,
                         sectionPadding = sectionPadding,
                         heightOverride = heroLayout.heroHeight,
-                        roundedBottomCorners = !ambientBackgroundEnabled,
+                        roundedBottomCorners = !ambientBackgroundEnabled && !customBrowseBackgroundActive,
                         adaptiveHeroMode = true,
-                        ambientBackground = ambientBackgroundEnabled,
+                        ambientBackground = ambientBackgroundEnabled || customBrowseBackgroundActive,
                         heroInfoLines = homeSettings.heroInfoLines,
                         heroInfoPriority = homeSettings.heroInfoPriority,
                         heroBadgePlacement = homeSettings.heroBadgePlacement,

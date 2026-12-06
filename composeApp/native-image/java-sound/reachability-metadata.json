@@ -22,6 +22,58 @@
       "allDeclaredFields": true
     },
     {
+      "type": "com.sun.media.sound.DirectAudioDevice$DirectClip",
+      "jniAccessible": true,
+      "allDeclaredConstructors": true,
+      "allDeclaredMethods": true,
+      "allDeclaredFields": true
+    },
+    {
+      "type": "com.sun.media.sound.WaveFileReader",
+      "allDeclaredConstructors": true,
+      "allDeclaredMethods": true
+    },
+    {
+      "type": "com.sun.media.sound.WaveFloatFileReader",
+      "allDeclaredConstructors": true,
+      "allDeclaredMethods": true
+    },
+    {
+      "type": "com.sun.media.sound.WaveExtensibleFileReader",
+      "allDeclaredConstructors": true,
+      "allDeclaredMethods": true
+    },
+    {
+      "type": "com.sun.media.sound.AiffFileReader",
+      "allDeclaredConstructors": true,
+      "allDeclaredMethods": true
+    },
+    {
+      "type": "com.sun.media.sound.AuFileReader",
+      "allDeclaredConstructors": true,
+      "allDeclaredMethods": true
+    },
+    {
+      "type": "com.sun.media.sound.PCMtoPCMCodec",
+      "allDeclaredConstructors": true,
+      "allDeclaredMethods": true
+    },
+    {
+      "type": "com.sun.media.sound.AudioFloatFormatConverter",
+      "allDeclaredConstructors": true,
+      "allDeclaredMethods": true
+    },
+    {
+      "type": "com.sun.media.sound.AlawCodec",
+      "allDeclaredConstructors": true,
+      "allDeclaredMethods": true
+    },
+    {
+      "type": "com.sun.media.sound.UlawCodec",
+      "allDeclaredConstructors": true,
+      "allDeclaredMethods": true
+    },
+    {
       "type": "com.sun.media.sound.PortMixerProvider",
       "jniAccessible": true,
       "allDeclaredConstructors": true,

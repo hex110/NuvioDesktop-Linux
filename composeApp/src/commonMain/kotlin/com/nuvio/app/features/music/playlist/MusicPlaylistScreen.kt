@@ -76,7 +76,7 @@ import com.nuvio.app.features.music.MusicPlayMode
 import com.nuvio.app.features.music.MusicPlayback
 import com.nuvio.app.features.music.MusicPlayer
 import com.nuvio.app.features.music.formatMusicTime
-import com.nuvio.app.features.settings.settingsSkyBackground
+import com.nuvio.app.features.settings.panelBackground
 
 /**
  * fork:music-playlists - one playlist: its cover mosaic and name over the round buttons the album page uses (Play,
@@ -109,7 +109,7 @@ fun MusicPlaylistScreen(
         }
     }
 
-    Box(modifier.fillMaxSize().background(colors.background).settingsSkyBackground(colors.background, colors.accent)) {
+    Box(modifier.fillMaxSize().panelBackground()) {
         if (playlist == null) {
             MusicMessage("This playlist is gone.", actionLabel = "Back", onAction = onBack)
         } else {

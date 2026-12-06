@@ -3,11 +3,21 @@ package com.nuvio.app.features.iptv
 object IptvStreamFormat {
     const val TS = "ts"
     const val HLS = "m3u8"
+    const val DASH = "mpd"
 }
 
 /** One way to open a channel. The player tries them in order (`ts` ⇄ `m3u8` fallback). */
-data class IptvStreamCandidate(val url: String, val format: String) {
+/**
+ * One URL to try. [headers] are this link's own HTTP headers on top of the channel's
+ * ([IptvChannel.requestHeaders]): an add-on stream's `behaviorHints.proxyHeaders.request`.
+ */
+data class IptvStreamCandidate(
+    val url: String,
+    val format: String,
+    val headers: Map<String, String> = emptyMap(),
+) {
     val isHls: Boolean get() = format == IptvStreamFormat.HLS
+    val isDash: Boolean get() = format == IptvStreamFormat.DASH
 }
 
 /**
@@ -38,8 +48,12 @@ fun iptvStreamCandidates(
     val url = channel.url ?: return emptyList()
     // The URL as the channel's command has it; IptvPlaybackSession asks the portal when it needs to.
     if (playlist.type == IptvPlaylistType.Stalker) return listOf(StalkerUrls.candidate(url, playlist))
+    if (playlist.type == IptvPlaylistType.Addon) return emptyList()
     val path = url.substringBefore('?').substringBefore('#')
     return when {
+        path.endsWith(".mpd", ignoreCase = true) || !channel.drmScheme.isNullOrBlank() -> listOf(
+            IptvStreamCandidate(url, IptvStreamFormat.DASH),
+        )
         path.endsWith(".m3u8", ignoreCase = true) -> listOf(
             IptvStreamCandidate(url, IptvStreamFormat.HLS),
             IptvStreamCandidate(swapExtension(url, path, ".m3u8", ".ts"), IptvStreamFormat.TS),
@@ -60,11 +74,25 @@ fun iptvStreamCandidates(
 private fun swapExtension(url: String, path: String, from: String, to: String): String =
     path.dropLast(from.length) + to + url.substring(path.length)
 
-/** HTTP headers a channel asks for (M3U `#EXTVLCOPT`), with the IPTV user agent as the default. */
+/** HTTP headers a channel asks for (`#EXTVLCOPT`, `#EXTHTTP`, `#KODIPROP`, `|Header=Value`), with the IPTV user agent as the default. */
 fun IptvChannel.requestHeaders(): Map<String, String> = buildMap {
+    headers?.forEach { (k, v) ->
+        if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+    }
     put("User-Agent", userAgent?.takeIf { it.isNotBlank() } ?: IPTV_USER_AGENT)
     referrer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
 }
+
+/**
+ * [base] with [override] on top. HTTP header names are case-insensitive: an add-on's `user-agent` must replace
+ * the channel's default `User-Agent`, not go out beside it.
+ */
+internal fun mergeIptvHeaders(base: Map<String, String>, override: Map<String, String>): Map<String, String> =
+    if (override.isEmpty()) {
+        base
+    } else {
+        base.filterKeys { name -> override.keys.none { it.equals(name, ignoreCase = true) } } + override
+    }
 
 /** Some IPTV servers block the default OkHttp / FFmpeg user agents; GoatTV sends VLC's. */
 const val IPTV_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"

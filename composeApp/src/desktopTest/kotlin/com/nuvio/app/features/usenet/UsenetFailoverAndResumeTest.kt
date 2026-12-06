@@ -129,8 +129,8 @@ class UsenetFailoverAndResumeTest {
 
     @Test
     fun `the compressed 7z size limit`() {
-        val five = UsenetConfiguration()
-        assertEquals(5, five.compressedSkipGb, "default: skip over 5 GB")
+        assertEquals(UsenetConfiguration.COMPRESSED_SKIP_ALL, UsenetConfiguration().compressedSkipGb, "default: always skip (Nov 23)")
+        val five = UsenetConfiguration(compressedSkipGb = 5)
         assertEquals(5_000_000_000L, five.maxCompressedBytes)
         assertFalse(five.skipsCompressed(4_000_000_000L))
         assertTrue(five.skipsCompressed(8_000_000_000L))
@@ -141,7 +141,11 @@ class UsenetFailoverAndResumeTest {
         val skipAll = UsenetConfiguration(compressedSkipGb = UsenetConfiguration.COMPRESSED_SKIP_ALL)
         assertEquals(1L, skipAll.maxCompressedBytes)
         assertTrue(skipAll.skipsCompressed(1L))
-        assertEquals(5, UsenetConfiguration(compressedSkipGb = 7).normalized().compressedSkipGb, "unknown choice falls back")
+        assertEquals(
+            UsenetConfiguration.COMPRESSED_SKIP_ALL,
+            UsenetConfiguration(compressedSkipGb = 7).normalized().compressedSkipGb,
+            "unknown choice falls back to the default",
+        )
     }
 
     @Test
@@ -293,5 +297,30 @@ class UsenetFailoverAndResumeTest {
     fun `other cached links are not Usenet replays`() {
         val direct = CachedStreamLink(url = "https://cdn.example/a.mkv", streamName = "a", addonName = "x", addonId = "x", cachedAtMs = 1L)
         assertNull(direct.toUsenetStream())
+    }
+
+    @Test
+    fun `the engine picks a pack file by the searched numbering and preserves it across replay`() {
+        val plain = release("show.s02.complete")
+        assertEquals(1 to 5, engineEpisode(plain, 1, 5))
+        assertEquals(null to null, engineEpisode(plain, null, null))
+
+        val mapped = plain.copy(usenetSeason = 2, usenetEpisode = 1)
+        assertEquals(2 to 1, engineEpisode(mapped, 1, 1))
+
+        val json = Json { ignoreUnknownKeys = true }
+        val entry = assertNotNull(StreamLinkCacheRepository.usenetEntry(mapped, mapped.playerSourceIdentityKey(), nowMs = 1_000L))
+        val stored = json.decodeFromString(CachedStreamLink.serializer(), json.encodeToString(CachedStreamLink.serializer(), entry))
+        val replay = assertNotNull(stored.toUsenetStream())
+        assertEquals(2, replay.usenetSeason)
+        assertEquals(1, replay.usenetEpisode)
+        assertEquals(2 to 1, engineEpisode(replay, 1, 1))
+
+        assertEquals(2 to 1, BuiltInUsenet.searchedEpisode(series = true, callerSeason = 1, callerEpisode = 1,
+            request = UsenetSearchRequest(series = true, season = 2, episode = 1)))
+        assertNull(BuiltInUsenet.searchedEpisode(series = true, callerSeason = 2, callerEpisode = 1,
+            request = UsenetSearchRequest(series = true, season = 2, episode = 1)))
+        assertNull(BuiltInUsenet.searchedEpisode(series = false, callerSeason = null, callerEpisode = null,
+            request = UsenetSearchRequest(series = false, season = 2, episode = 1)))
     }
 }

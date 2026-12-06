@@ -4,7 +4,7 @@ An Android app that drives Nuvio HTPC from a phone over the home Wi-Fi. It works
 browses the library and music, and can wake the PC. It comes from the `Spyder` branch (Nick's HTPC fork), is also built on `windows-tv-adaptive`, and is not in
 upstream Nuvio.
 
-- **Download:** the APK in the NuvioRemote release of the repo your desktop build comes from: [UmbraProjects](https://github.com/UmbraProjects/NuvioDesktop/releases/tag/NuvioRemote) or [Spyder's fork](https://github.com/spydermahn1234/NuvioDesktop/releases/tag/NuvioRemote).
+- **Download:** the APK in the NuvioRemote release of the repo your desktop build comes from: [UmbraProjects](https://github.com/UmbraProjects/Nuvio-HTPC/releases/tag/NuvioRemote) or [Spyder's fork](https://github.com/spydermahn1234/NuvioDesktop/releases/tag/NuvioRemote).
   It is rebuilt by `.github/workflows/android-remote.yml` on every push to `Spyder` or `windows-tv-adaptive` that touches `remote-android/` or that workflow.
 - **Updates:** a build from GitHub checks that same release when it opens (and on return, every few hours) and shows
   **Update available** when a newer build is there. **Update** downloads it and opens Android's installer, which asks

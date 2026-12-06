@@ -6,15 +6,24 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -25,7 +34,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -36,6 +47,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Dialpad
@@ -45,6 +59,8 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
@@ -75,6 +91,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -93,6 +110,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.composed
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -105,6 +126,7 @@ import com.nuvio.app.core.ui.NuvioAsyncImage
 import com.nuvio.app.core.ui.NuvioGlass
 import com.nuvio.app.core.ui.NuvioTextField
 import com.nuvio.app.core.ui.NuvioToastController
+import com.nuvio.app.core.ui.horizontalListMouseInput
 import com.nuvio.app.features.livescores.LiveMatch
 import com.nuvio.app.features.livescores.LiveScoreEngine
 import com.nuvio.app.features.livescores.LiveScoreSettingsRepository
@@ -113,16 +135,20 @@ import com.nuvio.app.features.livescores.LiveScoreTeams
 import com.nuvio.app.features.livescores.LiveTeam
 import com.nuvio.app.core.ui.navigationKey
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.selectionTextColor
 import com.nuvio.app.core.ui.secondaryClick
 import com.nuvio.app.core.ui.smoothBorder
-import com.nuvio.app.features.settings.settingsSkyBackground
+import com.nuvio.app.features.settings.panelBackground
 import com.nuvio.app.features.tonight.TonightSettingsRepository
 import java.text.NumberFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import com.nuvio.app.features.remote.RemoteLiveTv
 import com.nuvio.app.features.remote.RemoteLiveTvButton
 import com.nuvio.app.features.remote.RemoteLiveTvDo
@@ -253,26 +279,57 @@ internal fun buildIptvStage(
     val bedMs = IptvRunningOrder.bedtimeMs(now, TonightSettingsRepository.state.value.bedMinuteOfDay)
     // fork:live-tv-taste - followed, finished before, new rather than a repeat, with a picture and words.
     val taste = settings.titles
-    // fork:live-tv-polish - the home country lifts its own channels and sinks other countries' news.
+    // fork:live-tv-polish - home and triage regions lift local channels and sink foreign feeds (including channel-prefixed ones like DE:).
     val regionByCategory = IptvRegions.categoryRegions(content)
-    val home = IptvRegions.effectiveHome(settings.homeRegion, settings.triage[playlist.id]?.regions)
+    val triage = settings.triage[playlist.id]
+    val home = IptvRegions.effectiveHome(settings.homeRegion, triage?.regions)
+    val preferredRegions = IptvRegions.preferredRegions(settings.homeRegion, triage?.regions)
+    val keptLanguages = triage?.languages.orEmpty()
     val rank = { p: IptvWallProgramme ->
         val category = categoryNames[p.channel.primary.categoryId].orEmpty()
         val newsy = p.entry.kind == IptvProgrammeKind.NEWS || category.contains("news", ignoreCase = true) ||
             p.channel.primary.name.contains("news", ignoreCase = true)
+        val region = IptvRegions.channelRegion(p.channel.primary, regionByCategory)
+        val lang = IptvLanguages.ofChannel(p.channel.primary.name, category, region)
+        val langPenalty = if (keptLanguages.isNotEmpty() && lang != IptvLanguages.OTHER && lang !in keptLanguages) -IptvRegions.FOREIGN_REGION_PENALTY else 0
         IptvTasteRules.score(p.entry, IptvTasteRules.statOf(taste, p.entry.title), IptvDecide.isFollowed(settings.follows, p.entry.title)) +
-            IptvRegions.homeBonus(regionByCategory[p.channel.primary.categoryId], home, if (newsy) IptvProgrammeKind.NEWS else p.entry.kind)
+            IptvRegions.regionBonus(region, home, preferredRegions, if (newsy) IptvProgrammeKind.NEWS else p.entry.kind) +
+            langPenalty
     }
-    val three = IptvDecide.three(picks, usuals, inLineup, now, IptvDecide.rotationFor(settings.shuffle, night), endsBy = bedMs, rank = rank)
+    val rotation = IptvDecide.rotationFor(settings.shuffle, night)
+    val threeEndsBy = bedMs.takeIf { it - now >= 30 * 60_000L }
+    val three = IptvDecide.three(picks, usuals, inLineup, now, rotation, endsBy = threeEndsBy, rank = rank).let { filtered ->
+        if (threeEndsBy == null || (filtered.safe != null && filtered.soon != null && filtered.wildcard != null)) {
+            filtered
+        } else {
+            val any = IptvDecide.three(picks, usuals, inLineup, now, rotation, endsBy = null, rank = rank)
+            IptvThree(
+                safe = filtered.safe ?: any.safe,
+                soon = filtered.soon ?: any.soon,
+                wildcard = filtered.wildcard ?: any.wildcard,
+            )
+        }
+    }
     val board = IptvDecide.minutes(picks, past, now, settings.minutes, perColumn = 6)
     val upcoming = picks.flatMap { on ->
         on.entries.filter { it.startMs > now && it.startMs <= now + 60 * 60_000L }.map { IptvWallProgramme(on.channel, it) }
     }.sortedBy { it.entry.startMs }.take(400)
     val earlier = IptvDecide.earlier(past, settings.follows, now, limit = 40, rank = rank)
-    val ahead = if (settings.follows.isEmpty()) emptyList() else merged.flatMap { channel ->
+    val keptForFollows = if (shownCategories == null) merged else merged.filter { it.primary.uid in keepUids || shownCategories.keeps(it) }
+    val aheadKept = if (settings.follows.isEmpty()) emptyList() else keptForFollows.flatMap { channel ->
         iptvGuideEntries(playlist, channel).filter { it.endMs > now }.map { IptvWallProgramme(channel, it) }
     }
-    val follows = IptvDecide.follows(settings.follows, ahead, inLineup, limit = 3)
+    val followsKept = IptvDecide.follows(settings.follows, aheadKept, inLineup, limit = 3, rank = rank)
+    val follows = if (shownCategories == null || followsKept.all { it.matches.isNotEmpty() }) {
+        followsKept
+    } else {
+        val missing = followsKept.filter { it.matches.isEmpty() }.map { it.text }
+        val aheadAll = merged.flatMap { channel ->
+            iptvGuideEntries(playlist, channel).filter { it.endMs > now }.map { IptvWallProgramme(channel, it) }
+        }
+        val fallbackByText = IptvDecide.follows(missing, aheadAll, inLineup, limit = 3, rank = rank).associateBy { it.text }
+        followsKept.map { r -> if (r.matches.isNotEmpty()) r else fallbackByText[r.text] ?: r }
+    }
     val ownNow = picks.filter { it.channel.primary.uid in ownUids }
     // fork:live-tv-taste - what the viewer keeps coming back to comes first, at its next airing; then what is on now.
     val kept = IptvTasteRules.keepWatching(taste, settings.follows, now).mapNotNull { stat ->
@@ -280,8 +337,16 @@ internal fun buildIptvStage(
             .minByOrNull { it.entry.startMs }
             ?.let { it to "You keep watching · seen ${stat.seen} times" }
     }
-    val onYours = ownNow.mapNotNull { on -> on.current(now)?.let { IptvWallProgramme(on.channel, it) } }
+    val onYoursAll = ownNow.mapNotNull { on -> on.current(now)?.let { IptvWallProgramme(on.channel, it) } }
         .filter { !IptvDecide.isFollowed(settings.follows, it.entry.title) && it.entry.endMs - it.entry.startMs >= 20 * 60_000L }
+    val onYoursLocal = onYoursAll.filter { p ->
+        val region = IptvRegions.channelRegion(p.channel.primary, regionByCategory)
+        val lang = IptvLanguages.ofChannel(p.channel.primary.name, categoryNames[p.channel.primary.categoryId].orEmpty(), region)
+        val regionOk = preferredRegions.isEmpty() || region == null || region in preferredRegions
+        val langOk = keptLanguages.isEmpty() || lang == IptvLanguages.OTHER || lang in keptLanguages
+        regionOk && langOk
+    }
+    val onYours = (onYoursLocal.ifEmpty { onYoursAll })
         .sortedByDescending(rank)
         .map { it to null }
     val suggestionPairs = (kept + onYours).distinctBy { IptvDecide.normalise(it.first.entry.title) }.take(6)
@@ -318,7 +383,11 @@ internal fun buildIptvStage(
     val matchPool = picks.flatMap { on ->
         on.entries.filter { it.endMs > now - 5 * 60_000L && it.startMs < now + 180 * 60_000L }.map { IptvWallProgramme(on.channel, it) }
     }
-    val matchProgrammes = followedMatches.mapNotNull { match -> IptvSportMatch.programmeFor(match, matchPool, now)?.let { match.id to it } }.toMap()
+    val sportFix = iptvSportFix(playlist, settings, byRef)
+    val matchProgrammes = followedMatches.mapNotNull { match ->
+        val (pinned, excluded) = sportFix(match)
+        IptvSportMatch.programmeFor(match, matchPool, now, usuals.map { it.primary.uid }, pinned, excluded)?.let { match.id to it }
+    }.toMap()
     val followedLive = followedMatches.filter { it.phase == MatchPhase.Live || it.phase == MatchPhase.HalfTime }.mapNotNull { matchProgrammes[it.id] }
     val doorCandidates = IptvDoorRules.candidates(picks, settings.follows, followedLive, lineupUids, usuals, now, rank)
     // fork:live-tv-polish - two starred channels showing the same thing (the WSL on Sky Sports and Sky One) are one row.
@@ -381,6 +450,17 @@ private val FromChoices = listOf(-1, 18 * 60, 20 * 60)
 /** fork:live-tv-polish - groups whose hold OK does something of its own, so it does not open the programme menu. */
 private val OWN_HOLD_GROUPS = setOf("lineup", "follows", "learned")
 
+/** fork:live-tv-consolidate - the Sport, Fixtures and Films stages: one group per wall row, `wall:<row>`. */
+private const val WALL_GROUP = "wall:"
+
+/** The programme a wall tile stands for, if any. */
+private fun wallProgramme(item: IptvWallItem?): IptvWallProgramme? = when (item) {
+    is IptvWallItem.Match -> item.programme
+    is IptvWallItem.Programme -> item.programme
+    is IptvWallItem.Channel -> item.entry?.let { IptvWallProgramme(item.channel, it) }
+    else -> null
+}
+
 /** fork:live-tv-polish - the strip's one chip for the six views. */
 private const val STRIP_VIEWS = "views"
 private val AskExamples = listOf("a film, an hour", "the football", "news, ten minutes")
@@ -424,8 +504,9 @@ internal fun IptvStageScreen(
     keptCategories: Set<String>? = null,
 ) {
     val tokens = MaterialTheme.nuvio
-    // fork:live-tv-front-door - Live TV opens on the front door.
-    var stage by rememberSaveable(playlist.id) { mutableStateOf(IptvStage.Door.name) }
+    // fork:live-tv-front-door - Live TV opens on the front door. Kept across a switch of playlist and a channel
+    // watched from here: coming back lands on the stage that was left.
+    var stage by rememberSaveable { mutableStateOf(IptvStage.Door.name) }
     // fork:live-tv-brakes - "Pick something for me" on the zap card opens a stage.
     val requested by IptvStageNav.requested.collectAsStateWithLifecycle()
     LaunchedEffect(requested) {
@@ -473,24 +554,62 @@ internal fun IptvStageScreen(
     val followedMatches by LiveScoreEngine.followed.collectAsStateWithLifecycle()
     // Only which matches and their phase rebuild the stage; a goal changes the score shown, not the picks.
     val matchShape = remember(followedMatches) { followedMatches.map { it.id to it.phase } }
-    val model by produceState<IptvStageModel?>(
-        null,
-        playlist.id, merged, lineup, guideVersion, now / 60_000L, settings.plays.size, settings.favourites, settings.recents, settings.homeRegion,
-        settings.follows, settings.shuffle, settings.minutes, settings.reminders, askText, askSkips, orderExclude, bedMinute, fromChoice,
-        aiPick, settings.askAi, keptCategories, liveTeams, settings.teams, settings.teamsDeclined, matchShape,
+    val stageCacheKey = remember(
+        playlist.id, lineup, guideVersion, now / 60_000L, settings.plays.size, settings.favourites,
+        settings.recents, settings.homeRegion, settings.follows, settings.shuffle, settings.minutes,
+        settings.reminders, askText, askSkips, orderExclude, bedMinute, fromChoice, aiPick,
+        settings.askAi, keptCategories, liveTeams, settings.teams, settings.teamsDeclined, matchShape,
     ) {
-        value = withContext(Dispatchers.Default) {
+        IptvStageModelCache.Key(
+            playlistId = playlist.id,
+            lineup = lineup,
+            guideVersion = guideVersion,
+            minuteBucket = now / 60_000L,
+            playsCount = settings.plays.size,
+            favourites = settings.favourites,
+            recents = settings.recents,
+            homeRegion = settings.homeRegion,
+            follows = settings.follows,
+            shuffle = settings.shuffle,
+            minutes = settings.minutes,
+            reminders = settings.reminders,
+            askText = askText,
+            askSkips = askSkips,
+            orderExclude = orderExclude,
+            bedMinute = bedMinute,
+            fromChoice = fromChoice,
+            aiPick = aiPick,
+            askAi = settings.askAi,
+            keptCategories = keptCategories,
+            liveTeamsSize = liveTeams.size,
+            teams = settings.teams,
+            teamsDeclined = settings.teamsDeclined,
+            matchShape = matchShape,
+        )
+    }
+    val cachedStageModel = remember(stageCacheKey, content, merged) {
+        IptvStageModelCache.get(stageCacheKey, content, merged)
+    }
+    val model by produceState(
+        initialValue = cachedStageModel,
+        stageCacheKey, content, merged,
+    ) {
+        IptvStageModelCache.get(stageCacheKey, content, merged)?.let {
+            value = it
+            return@produceState
+        }
+        val built = withContext(Dispatchers.Default) {
             buildIptvStage(playlist, content, merged, lineup, settings, System.currentTimeMillis(), askText, askSkips, orderExclude, orderFrom, aiPick, keptCategories, liveTeams, followedMatches)
         }
+        IptvStageModelCache.put(stageCacheKey, content, merged, built)
+        value = built
     }
 
     val zapList = remember(lineup, merged) { (lineup.ifEmpty { merged }).map { it.primary } }
     fun play(channel: IptvMergedChannel) {
-        IptvStageNav.leftForPlayer()
         IptvPlaybackRequests.play(playlist, channel.primary, zapList = zapList, alternates = alternates)
     }
     fun playFromStart(p: IptvWallProgramme) {
-        IptvStageNav.leftForPlayer()
         if (!IptvPlaybackRequests.playCatchup(playlist, p.channel, p.entry, zapList, alternates)) play(p.channel)
     }
     fun remind(p: IptvWallProgramme, autoSwitch: Boolean, quiet: Boolean = false) {
@@ -516,13 +635,14 @@ internal fun IptvStageScreen(
     // fork:live-tv-on-demand - a programme under way can be played from the start through the add-ons instead.
     var onDemandFor by remember { mutableStateOf<IptvWallProgramme?>(null) }
     var onDemandIndex by remember { mutableIntStateOf(0) }
-    val onDemandTarget by produceState<IptvOnDemandTarget?>(null, onDemandFor) {
-        value = onDemandFor?.let { IptvOnDemand.peek(it.entry) ?: IptvOnDemand.find(it.entry) }
+    val onDemandFilmHint = current == IptvStage.Films
+    val onDemandTarget by produceState<IptvOnDemandTarget?>(null, onDemandFor, onDemandFilmHint) {
+        value = onDemandFor?.let { IptvOnDemand.peek(it.entry, onDemandFilmHint) ?: IptvOnDemand.find(it.entry, onDemandFilmHint) }
     }
     var onDemandLooked by remember(onDemandFor) { mutableStateOf(false) }
-    LaunchedEffect(onDemandFor) {
+    LaunchedEffect(onDemandFor, onDemandFilmHint) {
         val p = onDemandFor ?: return@LaunchedEffect
-        IptvOnDemand.find(p.entry)
+        IptvOnDemand.find(p.entry, onDemandFilmHint)
         onDemandLooked = true
     }
     /** The choice's buttons: from the start (once found), join live, close. */
@@ -586,7 +706,7 @@ internal fun IptvStageScreen(
     }
     val storedLineup = settings.lineup[playlist.id].orEmpty()
     val menuActions = remember(menuChannel, storedLineup) {
-        menuChannel?.let { IptvLineupAction.forChannel(IptvLineupRules.position(storedLineup, it), storedLineup.size) }.orEmpty()
+        menuChannel?.let { IptvLineupAction.forChannel(IptvLineupRules.position(storedLineup, it), storedLineup.size) + IptvLineupAction.HIDING }.orEmpty()
     }
     fun runMenu(action: IptvLineupAction) {
         val whole = menuChannel ?: return
@@ -596,6 +716,10 @@ internal fun IptvStageScreen(
             IptvLineupAction.Add -> IptvLineupRules.add(storedLineup, whole)?.let { IptvRepository.setLineup(playlist.id, it) }
             IptvLineupAction.Remove -> IptvRepository.setLineup(playlist.id, IptvLineupRules.remove(storedLineup, whole))
             IptvLineupAction.Never -> IptvRepository.neverAgain(playlist.id, whole)
+            IptvLineupAction.HideChannel -> IptvRepository.hideChannel(playlist.id, whole)
+            IptvLineupAction.HideGroup -> whole.primary.categoryId.let { id ->
+                IptvRepository.hideGroup(playlist.id, id, content.categoryNames[id] ?: id)
+            }
         }
         menuChannel = null
     }
@@ -619,6 +743,7 @@ internal fun IptvStageScreen(
     var doorSkipped by remember { mutableStateOf(emptySet<String>()) }
     var doorHeld by remember { mutableStateOf<IptvDoorPick?>(null) }
     var doorHeldAt by remember { mutableLongStateOf(0L) }
+    var doorSelection by remember(playlist.id) { mutableStateOf<DoorPreviewSelection?>(null) }
     val doorPick = remember(m, doorSkipped, now) { m?.let { IptvDoorRules.choose(it.doorCandidates, doorSkipped, doorHeld, doorHeldAt, now) } }
     LaunchedEffect(doorPick?.key) {
         if (doorPick != null && doorPick.key != doorHeld?.key) {
@@ -643,17 +768,47 @@ internal fun IptvStageScreen(
     val wallChannels = remember(m, current) { if (m != null && current == IptvStage.Wall) IptvViewRules.wall(m.lineup, m.picks, m.usualKeys) else emptyList() }
     val gridCells = remember(m, current) { if (m != null && current == IptvStage.Grid) IptvViewRules.grid(m.picks, now, m.rank, GRID_COLUMNS) else emptyList() }
     val dialCards = remember(m, current) { if (m != null && current == IptvStage.Dial) IptvViewRules.dial(m.lineup, m.picks, now) else emptyList() }
+    // fork:live-tv-consolidate - Sport and Films are the wall's sections, Fixtures the Sports page; only the open one is worked out.
+    var fixturesDay by remember(playlist.id) { mutableStateOf<LocalDate?>(null) }
+    var sportCardTint by remember { mutableStateOf(false) }
+    val stageWall = if (current == IptvStage.Sport || current == IptvStage.Films) {
+        rememberIptvWall(playlist, content, merged, settings, now, guideVersion, keptCategories)
+    } else {
+        null
+    }
+    val fixtureRows = if (current == IptvStage.Fixtures) rememberIptvSportsRows(playlist, merged, settings, fixturesDay, now, guideVersion) else emptyList()
+    val stageWallRows: List<IptvWallRow> = when (current) {
+        IptvStage.Sport -> stageWall?.rows(IptvWall.SPORT).orEmpty()
+        IptvStage.Films -> stageWall?.rows(IptvWall.FILMS).orEmpty()
+        IptvStage.Fixtures -> fixtureRows
+        else -> emptyList()
+    }
+    fun wallItem(group: String, index: Int): IptvWallItem? =
+        if (!group.startsWith(WALL_GROUP)) null else group.removePrefix(WALL_GROUP).toIntOrNull()?.let { stageWallRows.getOrNull(it)?.items?.getOrNull(index) }
     val layout: List<List<IptvStageGroup>> = when (current) {
         IptvStage.Door -> listOf(
             listOf(IptvStageGroup("doorCarry", if (m?.carryOn != null) 1 else 0), IptvStageGroup("doorFavs", m?.favourites?.size ?: 0)),
-            listOf(IptvStageGroup("doorPick", if (doorPick != null) 2 else 0, columns = 2)),
-            listOf(IptvStageGroup("doorScores", scoreRows.size), IptvStageGroup("doorNext", doorNext.size), IptvStageGroup("doorScoresToggle", 1)),
+            listOf(
+                IptvStageGroup(
+                    "doorPick",
+                    when {
+                        doorSelection != null -> 3
+                        doorPick != null -> 2
+                        else -> 0
+                    },
+                    columns = if (doorSelection != null) 3 else 2,
+                ),
+            ),
+            listOf(IptvStageGroup("doorScoresToggle", 1), IptvStageGroup("doorScores", scoreRows.size), IptvStageGroup("doorNext", doorNext.size)),
         )
         IptvStage.Three -> listOf(listOf(IptvStageGroup("cards", 3, columns = 3), IptvStageGroup("deal", 1)))
         IptvStage.Soon -> listOf(
-            listOf(IptvStageGroup("kinds", 1 + IptvSoonKind.entries.size), IptvStageGroup("window", 3, columns = 3)),
-            listOf(IptvStageGroup("departures", soonRows.size)),
-            listOf(IptvStageGroup("soonActions", if (soonRows.isEmpty()) 0 else 2)),
+            listOf(
+                IptvStageGroup("window", 3, columns = 3),
+                IptvStageGroup("kinds", 2 + IptvSoonKind.entries.size, columns = 2 + IptvSoonKind.entries.size),
+                IptvStageGroup("departures", soonRows.size),
+                IptvStageGroup("soonActions", if (soonRows.isEmpty()) 0 else 2, columns = 2),
+            ),
         )
         IptvStage.Minutes -> listOf(
             listOf(IptvStageGroup("on", m?.board?.alreadyOn?.size ?: 0)),
@@ -683,14 +838,15 @@ internal fun IptvStageScreen(
             listOf(IptvStageGroup("asked", settings.asks.size)),
             listOf(
                 IptvStageGroup("askInput", 1),
-                IptvStageGroup("askActions", if (askPick == null) 0 else 2, columns = 2),
                 IptvStageGroup("examples", AskExamples.size, columns = AskExamples.size),
+                IptvStageGroup("askActions", if (askPick == null) 0 else 2, columns = 2),
+                IptvStageGroup("askRunners", m?.ask?.runnerUps?.size ?: 0, columns = 3),
             ),
             listOf(IptvStageGroup("why", 0)),
         )
         IptvStage.Lineup -> listOf(
-            listOf(IptvStageGroup("lineupActions", 1)),
-            listOf(IptvStageGroup("lineup", m?.lineup?.size ?: 0, columns = 5)),
+            listOf(IptvStageGroup("lineupActions", 2, columns = 2)),
+            listOf(IptvStageGroup("lineup", m?.lineup?.size ?: 0, columns = 2)),
             listOf(IptvStageGroup("keptOut", 0)),
         )
         IptvStage.Week -> listOf(listOf(IptvStageGroup("weekTonight", 0)), listOf(IptvStageGroup("weekBars", 0)), listOf(IptvStageGroup("weekTotals", 0)))
@@ -713,6 +869,8 @@ internal fun IptvStageScreen(
             listOf(IptvStageGroup("gridList", gridCells.getOrNull(gridSel)?.programmes?.size ?: 0)),
         )
         IptvStage.Dial -> listOf(listOf(IptvStageGroup("dial", dialCards.size)))
+        IptvStage.Sport, IptvStage.Fixtures, IptvStage.Films ->
+            listOf(stageWallRows.mapIndexed { i, row -> IptvStageGroup("$WALL_GROUP$i", row.items.size, columns = row.columns) })
     }
     // fork:live-tv-polish - the strip: the stages, then one Views chip for the six views, then All channels.
     val strip = shownStages.filter { it !in IptvViewRules.VIEWS }.map { it.name } + STRIP_VIEWS + "all"
@@ -742,7 +900,8 @@ internal fun IptvStageScreen(
     val ambient: IptvWallProgramme? = m?.let { md ->
         fun focusedIn(group: String) = at?.item?.takeIf { atGroup == group && !onStrip }
         when (current) {
-            IptvStage.Door -> focusedIn("doorFavs")?.let { i -> md.favourites.getOrNull(i)?.let { c -> c.now?.let { IptvWallProgramme(c.channel, it) } } }
+            IptvStage.Door -> doorSelection?.programme
+                ?: focusedIn("doorFavs")?.let { i -> md.favourites.getOrNull(i)?.let { c -> c.now?.let { IptvWallProgramme(c.channel, it) } } }
                 ?: focusedIn("doorNext")?.let { doorNext.getOrNull(it) }
                 ?: focusedIn("doorScores")?.let { i -> scoreRows.getOrNull(i)?.let { md.matchProgrammes[it.id] } }
                 ?: doorPick?.programme
@@ -765,6 +924,9 @@ internal fun IptvStageScreen(
             }
             IptvStage.Grid -> gridCells.getOrNull(gridSel)?.programmes?.let { it.getOrNull(focusedIn("gridList") ?: 0) ?: it.firstOrNull() }
             IptvStage.Dial -> dialCards.getOrNull(focusedIn("dial") ?: 0)?.let { c -> c.now?.let { IptvWallProgramme(c.channel, it) } }
+            IptvStage.Sport, IptvStage.Fixtures, IptvStage.Films ->
+                (if (onStrip || at == null || atGroup == null) null else wallProgramme(wallItem(atGroup, at.item)))
+                    ?: stageWallRows.firstNotNullOfOrNull { row -> row.items.firstNotNullOfOrNull(::wallProgramme) }
         }
     }
     LaunchedEffect(dialJump) {
@@ -777,15 +939,6 @@ internal fun IptvStageScreen(
         dialJump = null
     }
 
-    // fork:live-tv-front-door - back from the player always lands on the front door.
-    val playingNow by IptvPlaybackSession.active.collectAsStateWithLifecycle()
-    LaunchedEffect(playingNow == null) {
-        if (playingNow == null && IptvStageNav.consumeReturn()) {
-            stage = IptvStage.Door.name
-            focus = null
-            onStrip = false
-        }
-    }
 
     var editing by remember { mutableStateOf<String?>(null) }
     val askFocus = remember { FocusRequester() }
@@ -840,6 +993,55 @@ internal fun IptvStageScreen(
             IptvProgrammeMenu.actions(p, now, IptvDecide.isFollowed(settings.follows, p.entry.title), starred)
         }.orEmpty()
     }
+    // fork:live-tv-consolidate - Fix Channel on a stage: the match's channels, "not on", and the team links.
+    var matchMenuFor by remember { mutableStateOf<IptvWallItem.Match?>(null) }
+    var matchMenuIndex by remember { mutableIntStateOf(0) }
+    fun sportLink(scope: IptvSportLinkScope, key: String, channel: IptvChannel, label: String) = IptvSportLink(
+        scope = scope, key = key, ref = IptvRepository.channelRef(playlist.id, channel.key),
+        channelName = channel.name, label = label, at = System.currentTimeMillis(),
+    )
+    val matchMenuActions: List<Pair<String, () -> Unit>> = remember(matchMenuFor, settings.sportLinks) {
+        val item = matchMenuFor ?: return@remember emptyList()
+        val match = item.match
+        val label = IptvSportLinks.matchLabel(match)
+        buildList {
+            item.channels.take(5).forEachIndexed { i, c ->
+                val ch = c.programme.channel.primary
+                val name = ch.name.ifBlank { "Channel ${ch.num}" } + if (c.level == IptvSportMatch.Level.Maybe) " (maybe)" else ""
+                add("Watch on $name" to {
+                    if (i > 0) IptvRepository.addSportLink(sportLink(IptvSportLinkScope.Game, match.id, ch, label))
+                    take(c.programme)
+                })
+            }
+            val best = item.programme?.channel
+            if (best != null) {
+                val bestName = best.primary.name.ifBlank { "Channel ${best.primary.num}" }
+                add("Not on $bestName" to {
+                    IptvRepository.addSportLink(sportLink(IptvSportLinkScope.NotGame, match.id, best.primary, label))
+                    NuvioToastController.show(message = "$bestName left out for $label", durationMillis = 3000L)
+                })
+                val refs = best.sources.mapTo(HashSet()) { IptvRepository.channelRef(playlist.id, it.key) }
+                val teamLinks = IptvSportLinks.teamLinks(settings.sportLinks, match, playlist.id)
+                listOf(match.home, match.away).forEach { team ->
+                    val link = teamLinks.firstOrNull { it.key == IptvSportLinks.teamKey(team) }
+                    if (link != null && link.ref in refs) {
+                        add("Stop always using $bestName for ${team.shortName}" to { IptvRepository.removeSportLink(link) })
+                    } else {
+                        add("Always use $bestName for ${team.shortName}" to {
+                            IptvRepository.addSportLink(sportLink(IptvSportLinkScope.Team, IptvSportLinks.teamKey(team), best.primary, team.name))
+                            NuvioToastController.show(message = "$bestName comes first for ${team.shortName} games", durationMillis = 3000L)
+                        })
+                    }
+                }
+            }
+            add("Close" to {})
+        }
+    }
+    fun runMatchMenu(index: Int) {
+        val action = matchMenuActions.getOrNull(index) ?: return
+        matchMenuFor = null
+        action.second()
+    }
     fun programmeAt(group: String, index: Int): IptvWallProgramme? {
         val md = model ?: return null
         fun onNowOf(channel: IptvMergedChannel) =
@@ -867,7 +1069,10 @@ internal fun IptvStageScreen(
             "wall" -> wallChannels.getOrNull(index)?.let(::onNowOf)
             "gridList" -> gridCells.getOrNull(gridSel)?.programmes?.getOrNull(index)
             "dial" -> dialCards.getOrNull(index)?.let { c -> c.now?.let { IptvWallProgramme(c.channel, it) } }
-            else -> if (group.startsWith("lane")) riverLanes.getOrNull(group.removePrefix("lane").toIntOrNull() ?: -1)?.items?.getOrNull(index) else null
+            else -> when {
+                group.startsWith("lane") -> riverLanes.getOrNull(group.removePrefix("lane").toIntOrNull() ?: -1)?.items?.getOrNull(index)
+                else -> wallProgramme(wallItem(group, index))
+            }
         }
     }
     fun runProgAction(action: IptvProgrammeAction) {
@@ -898,6 +1103,35 @@ internal fun IptvStageScreen(
 
     fun activate(group: String, index: Int, held: Boolean) {
         val md = model ?: return
+        // fork:live-tv-consolidate - a match: OK watches its best channel, holding OK opens Fix Channel.
+        wallItem(group, index)?.let { item ->
+            when (item) {
+                is IptvWallItem.Match -> {
+                    val best = item.programme
+                    if (held || best == null) {
+                        if (item.channels.isNotEmpty() || held) {
+                            matchMenuFor = item
+                            matchMenuIndex = 0
+                        }
+                    } else {
+                        take(best)
+                    }
+                }
+                is IptvWallItem.Action -> IptvSportsPage.dayOf(item.id)?.let { day ->
+                    fixturesDay = day.takeUnless { it == LocalDate.now() }
+                    focus = null
+                }
+                is IptvWallItem.Channel -> if (held) wallProgramme(item)?.let { progMenuFor = it; progMenuIndex = 0 } else play(item.channel)
+                is IptvWallItem.Programme -> if (held) {
+                    progMenuFor = item.programme
+                    progMenuIndex = 0
+                } else {
+                    take(item.programme)
+                }
+                is IptvWallItem.Note -> Unit
+            }
+            return
+        }
         if (held && group !in OWN_HOLD_GROUPS) {
             programmeAt(group, index)?.let {
                 progMenuFor = it
@@ -906,21 +1140,54 @@ internal fun IptvStageScreen(
             }
         }
         when (group) {
-            // fork:live-tv-front-door
-            "doorCarry" -> md.carryOn?.let { play(it.channel) }
+            // fork:live-tv-front-door - selecting a row swaps the live preview first; clicking again or Watch opens MPV.
+            "doorCarry" -> md.carryOn?.let { c ->
+                if (doorSelection?.sourceId == "carry") {
+                    play(c.channel)
+                } else {
+                    doorSelection = DoorPreviewSelection(
+                        sourceId = "carry",
+                        eyebrow = "CARRY ON",
+                        channel = c.channel,
+                        programme = c.now?.let { IptvWallProgramme(c.channel, it) },
+                        why = "Last channel you watched.",
+                    )
+                }
+            }
             "doorFavs" -> md.favourites.getOrNull(index)?.let { item ->
                 if (held) {
                     IptvRepository.toggleFavourite(playlist.id, item.channel)
+                    if (doorSelection?.sourceId == "fav:${item.channel.primary.uid}") doorSelection = null
                     NuvioToastController.show(message = "${item.channel.primary.name} is no longer a favourite", durationMillis = 3000L)
                 } else {
-                    play(item.channel)
+                    val id = "fav:${item.channel.primary.uid}"
+                    if (doorSelection?.sourceId == id) {
+                        play(item.channel)
+                    } else {
+                        doorSelection = DoorPreviewSelection(
+                            sourceId = id,
+                            eyebrow = if (item.now != null) "FAVOURITE · LIVE" else "FAVOURITE",
+                            channel = item.channel,
+                            programme = item.now?.let { IptvWallProgramme(item.channel, it) },
+                            why = if (item.now != null) "Starred favourite, on now." else "Starred favourite · live channel.",
+                        )
+                    }
                 }
             }
             "doorPick" -> {
+                val sel = doorSelection
                 val pick = doorPick
-                if (pick != null) {
-                    when {
-                        index != 0 -> doorSkipped = doorSkipped + pick.key
+                when {
+                    index == 2 -> doorSelection = null
+                    index == 1 -> {
+                        doorSelection = null
+                        if (pick != null) doorSkipped = doorSkipped + pick.key
+                    }
+                    sel != null -> {
+                        sel.programme?.let { IptvBrakeEngine.chose(it.entry.title, it.entry.endMs) }
+                        play(sel.channel)
+                    }
+                    pick != null -> when {
                         // Starting within five minutes: the channel goes on now, so it is seen from the first minute.
                         pick.reason == IptvDoorReason.StartsSoon -> {
                             IptvBrakeEngine.chose(pick.programme.entry.title, pick.programme.entry.endMs)
@@ -930,13 +1197,45 @@ internal fun IptvStageScreen(
                     }
                 }
             }
-            "doorScores" -> scoreRows.getOrNull(index)?.let { match -> md.matchProgrammes[match.id]?.let(::take) }
-            "doorNext" -> doorNext.getOrNull(index)?.let(::take)
+            "doorScores" -> scoreRows.getOrNull(index)?.let { match ->
+                md.matchProgrammes[match.id]?.let { p ->
+                    val id = "score:${match.id}"
+                    if (doorSelection?.sourceId == id) {
+                        take(p)
+                    } else {
+                        doorSelection = DoorPreviewSelection(
+                            sourceId = id,
+                            eyebrow = if (match.phase == MatchPhase.Live || match.phase == MatchPhase.HalfTime) "LIVE MATCH" else "FOLLOWED MATCH",
+                            channel = p.channel,
+                            programme = p,
+                            why = "${scoreLine(match)} · ${scoreState(match, now)}",
+                        )
+                    }
+                }
+            }
+            "doorNext" -> doorNext.getOrNull(index)?.let { p ->
+                val id = "next:${p.channel.primary.uid}@${p.entry.startMs}"
+                if (doorSelection?.sourceId == id) {
+                    take(p)
+                } else {
+                    doorSelection = DoorPreviewSelection(
+                        sourceId = id,
+                        eyebrow = "NEXT UP · STARTS ${IptvStageRules.clock(p.entry.startMs)}",
+                        channel = p.channel,
+                        programme = p,
+                        why = "Starts ${IptvStageRules.untilText(p.entry, now)} on ${p.channel.primary.name}.",
+                    )
+                }
+            }
             "doorScoresToggle" -> IptvRepository.setDoorHideScores(!settings.doorHideScores)
             "cards" -> listOf(md.three.safe, md.three.soon, md.three.wildcard).getOrNull(index)?.let(::take)
             "deal" -> if (md.canReshuffle) IptvRepository.reshuffleThree(IptvDecide.nightOf(System.currentTimeMillis()))
-            "kinds" -> if (index == 0) soonLineupOnly = !soonLineupOnly else IptvSoonKind.entries.getOrNull(index - 1)?.let { kind ->
-                soonKinds = if (kind in soonKinds && soonKinds.size > 1) soonKinds - kind else soonKinds + kind
+            "kinds" -> when (index) {
+                0 -> soonLineupOnly = !soonLineupOnly
+                1 -> soonKinds = IptvSoonKind.entries.toSet()
+                else -> IptvSoonKind.entries.getOrNull(index - 2)?.let { kind ->
+                    soonKinds = setOf(kind)
+                }
             }
             "window" -> soonWindow = IptvStageRules.SOON_WINDOWS[index]
             "departures" -> soonRows.getOrNull(index)?.let { remind(it, autoSwitch = true) }
@@ -1007,11 +1306,24 @@ internal fun IptvStageScreen(
                 runCatching { askFocus.requestFocus() }
             }
             "askActions" -> askPick?.let { p -> if (index == 0) take(p) else askSkips++ }
+            "askRunners" -> {
+                if (index in md.ask?.runnerUps.orEmpty().indices) {
+                    askSkips += index + 1
+                }
+            }
             "examples" -> AskExamples.getOrNull(index)?.let {
                 askText = it
                 IptvRepository.rememberAsk(it)
             }
-            "lineupActions" -> onTriage()
+            "lineupActions" -> if (index == 0) {
+                onTriage()
+            } else {
+                IptvRepository.clearLineup(playlist.id)
+                NuvioToastController.show(
+                    message = "Rebuilt Your 40 from your watched, starred and home-region channels",
+                    durationMillis = 3500L,
+                )
+            }
             // fork:live-tv-views
             "mapBlocks" -> if (index in mapBlocks.indices) {
                 mapBlock = index
@@ -1049,8 +1361,8 @@ internal fun IptvStageScreen(
             RemoteLiveTvDo.All -> onAllChannels()
         }
     }
-    val remoteScreen = remember(m, current, soonRows, earlierRows, earlierDay, now / 60_000L, shownStages, settings.minutes, doorPick?.key, doorNext, scoreRows, settings.doorHideScores) {
-        m?.let { remoteLiveTvScreen(current, it, settings, now, shownStages, soonRows, earlierRows, earlierDays.getOrNull(earlierDay)?.first, doorPick, doorNext, scoreRows) }
+    val remoteScreen = remember(m, current, soonRows, earlierRows, earlierDay, now / 60_000L, shownStages, settings.minutes, doorPick?.key, doorNext, scoreRows, settings.doorHideScores, stageWallRows) {
+        m?.let { remoteLiveTvScreen(current, it, settings, now, shownStages, soonRows, earlierRows, earlierDays.getOrNull(earlierDay)?.first, doorPick, doorNext, scoreRows, stageWallRows) }
     }
     LaunchedEffect(remoteScreen) {
         remoteScreen?.let { screen -> RemoteLiveTv.publish(remoteOwner, screen) { remoteAct.value(it) } }
@@ -1125,7 +1437,7 @@ internal fun IptvStageScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .settingsSkyBackground(tokens.colors.background, tokens.colors.accent)
+            .panelBackground()
             .focusRequester(rootFocus)
             .focusable()
             .onPreviewKeyEvent { event ->
@@ -1138,7 +1450,7 @@ internal fun IptvStageScreen(
                     }
                     return@onPreviewKeyEvent false
                 }
-                val menuOpen = menuChannel != null || onDemandFor != null || viewsOpen || progMenuFor != null
+                val menuOpen = menuChannel != null || onDemandFor != null || viewsOpen || progMenuFor != null || matchMenuFor != null
                 if (event.key in StageBackKeys) {
                     if (!menuOpen && onStrip) return@onPreviewKeyEvent false
                     // Back acts as the key comes up, as it does across the app.
@@ -1147,6 +1459,7 @@ internal fun IptvStageScreen(
                             onDemandFor != null -> onDemandFor = null
                             viewsOpen -> viewsOpen = false
                             progMenuFor != null -> progMenuFor = null
+                            matchMenuFor != null -> matchMenuFor = null
                             menuOpen -> menuChannel = null
                             // fork:live-tv-views - Back on the map's inside zooms out to the blocks first.
                             current == IptvStage.Map && mapZoom > 0 -> {
@@ -1187,6 +1500,18 @@ internal fun IptvStageScreen(
                             Key.DirectionUp -> progMenuIndex = (progMenuIndex - 1).coerceAtLeast(0)
                             Key.DirectionDown -> progMenuIndex = (progMenuIndex + 1).coerceAtMost(progMenuActions.lastIndex)
                             Key.Enter, Key.NumPadEnter -> progMenuActions.getOrNull(progMenuIndex)?.let(::runProgAction)
+                            else -> Unit
+                        }
+                    }
+                    return@onPreviewKeyEvent navKey in StageKeys
+                }
+                // fork:live-tv-consolidate - Fix Channel's menu: up and down, OK does it.
+                if (matchMenuFor != null) {
+                    if (event.type == KeyEventType.KeyDown) {
+                        when (navKey) {
+                            Key.DirectionUp -> matchMenuIndex = (matchMenuIndex - 1).coerceAtLeast(0)
+                            Key.DirectionDown -> matchMenuIndex = (matchMenuIndex + 1).coerceAtMost(matchMenuActions.lastIndex)
+                            Key.Enter, Key.NumPadEnter -> runMatchMenu(matchMenuIndex)
                             else -> Unit
                         }
                     }
@@ -1285,17 +1610,23 @@ internal fun IptvStageScreen(
                     val tap: Act = { group, i -> keyboardActive = false; activate(group, i, IptvRightClick.take()) }
                     when (current) {
                         IptvStage.Door -> DoorStage(
-                            playlist, m, now, side, doorPick, doorNext, scoreRows, settings, ::isFocused,
+                            playlist, m, now, side, doorPick, doorSelection, doorNext, scoreRows, settings, ::isFocused,
                             onLongClick = { i -> activate("doorFavs", i, true) },
                             act = tap,
                         )
                         IptvStage.Three -> ThreeStage(m, now, ::isFocused, tap)
-                        IptvStage.Soon -> SoonStage(m, now, side, soonLists, soonSel, soonKinds, soonLineupOnly, soonWindow, ::isFocused, ::nextOf) { group, i ->
+                        IptvStage.Soon -> SoonStage(
+                            m, now, soonLists, soonSel, soonKinds, soonLineupOnly, soonWindow, ::isFocused, ::nextOf,
+                            onSelect = { soonSel = it },
+                        ) { group, i ->
                             if (group == "departures") soonSel = i
                             tap(group, i)
                         }
                         IptvStage.Minutes -> MinutesStage(m, now, settings.minutes, ::isFocused, tap)
-                        IptvStage.Order -> OrderStage(m, now, side, orderSel, settings.follows, bedMinute, fromChoice, ::isFocused) { group, i ->
+                        IptvStage.Order -> OrderStage(
+                            m, now, side, orderSel, settings.follows, bedMinute, fromChoice, ::isFocused,
+                            onSelect = { orderSel = it },
+                        ) { group, i ->
                             if (group == "order") orderSel = i
                             tap(group, i)
                         }
@@ -1326,17 +1657,79 @@ internal fun IptvStageScreen(
                         IptvStage.Wall -> WallStage(playlist, m, wallChannels, now, ::isFocused, tap)
                         IptvStage.Grid -> GridStage(gridCells, GRID_COLUMNS, gridSel, now, side, ::isFocused, tap)
                         IptvStage.Dial -> DialStage(dialCards, typed, now, ::isFocused, tap)
+                        IptvStage.Sport, IptvStage.Fixtures, IptvStage.Films -> {
+                            val wallListState = rememberLazyListState()
+                            val focusRow = if (keyboardActive && !onStrip && atGroup?.startsWith(WALL_GROUP) == true) {
+                                atGroup.removePrefix(WALL_GROUP).toIntOrNull() ?: -1
+                            } else {
+                                -1
+                            }
+                            LaunchedEffect(focusRow) { if (focusRow >= 0) wallListState.keepVisible(focusRow) }
+                            if (stageWallRows.isEmpty()) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = when {
+                                            current == IptvStage.Films -> "No films on right now, or this playlist's guide doesn't say what is a film."
+                                            stageWall == null && current != IptvStage.Fixtures -> "Reading the guide…"
+                                            else -> "No sport in the guide right now. Follow teams or competitions under Settings > Live TV > Live scores to see their matches here."
+                                        },
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = tokens.colors.textMuted,
+                                    )
+                                }
+                            } else {
+                                Box(Modifier.fillMaxSize().padding(top = 12.dp)) {
+                                    if (current == IptvStage.Fixtures) {
+                                        IptvFixturesContent(
+                                            rows = stageWallRows,
+                                            now = now,
+                                            listState = wallListState,
+                                            focusRow = focusRow,
+                                            focusCol = at?.item ?: 0,
+                                            onActivate = { row, col, _ -> tap("$WALL_GROUP$row", col) },
+                                            onMenu = { row, col, _ -> tap("$WALL_GROUP$row", col) },
+                                        )
+                                    } else {
+                                        val isSportStage = current == IptvStage.Sport
+                                        IptvWallContent(
+                                            playlist = playlist,
+                                            rows = stageWallRows,
+                                            now = now,
+                                            listState = wallListState,
+                                            focusRow = focusRow,
+                                            focusCol = at?.item ?: 0,
+                                            onActivate = { row, col, _ -> tap("$WALL_GROUP$row", col) },
+                                            // stageSecondary has already armed the right-click, so tap reads it as a hold.
+                                            onMenu = { row, col, _ -> tap("$WALL_GROUP$row", col) },
+                                            tallSportCards = isSportStage,
+                                            sportCardTint = sportCardTint,
+                                            posterFilmCards = current == IptvStage.Films,
+                                            headerAction = if (isSportStage) {
+                                                {
+                                                    SportCardBackgroundToggle(
+                                                        tinted = sportCardTint,
+                                                        onChange = { sportCardTint = it },
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
         // fork:live-tv-front-door - the pick's live picture steps aside while a menu is up.
-        val anyMenu = onDemandFor != null || progMenuFor != null || viewsOpen || menuChannel != null
+        val anyMenu = onDemandFor != null || progMenuFor != null || viewsOpen || menuChannel != null || matchMenuFor != null
         LaunchedEffect(anyMenu) { IptvPreviewCover.set(anyMenu) }
         DisposableEffect(Unit) { onDispose { IptvPreviewCover.set(false) } }
         val demandFor = onDemandFor
         if (demandFor != null) {
-            Box(Modifier.fillMaxSize().background(IptvDialogScrim), contentAlignment = Alignment.Center) {
+            Box(Modifier.iptvScrim { onDemandFor = null }, contentAlignment = Alignment.Center) {
                 IptvOnDemandChoice(
                     programme = demandFor,
                     line = IptvOnDemandRules.lateLine(demandFor.entry, now, IptvStageRules::clock),
@@ -1354,7 +1747,7 @@ internal fun IptvStageScreen(
         // fork:live-tv-polish - the programme menu over the stage.
         val progFor = progMenuFor
         if (progFor != null) {
-            Box(Modifier.fillMaxSize().background(IptvDialogScrim), contentAlignment = Alignment.Center) {
+            Box(Modifier.iptvScrim { progMenuFor = null }, contentAlignment = Alignment.Center) {
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(
                         modifier = Modifier.width(480.dp).iptvDialog(NuvioGlass.Shape).padding(24.dp),
@@ -1381,9 +1774,32 @@ internal fun IptvStageScreen(
                 }
             }
         }
+        // fork:live-tv-consolidate - Fix Channel's menu over the stage.
+        val matchFor = matchMenuFor
+        if (matchFor != null) {
+            Box(Modifier.iptvScrim { matchMenuFor = null }, contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(
+                        modifier = Modifier.width(480.dp).iptvDialog(NuvioGlass.Shape).padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(IptvSportLinks.matchLabel(matchFor.match), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            if (matchFor.channels.isEmpty()) "Not found in the guide" else "Where it is on, and where it isn't",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.colors.textMuted,
+                        )
+                        matchMenuActions.forEachIndexed { i, (label, _) ->
+                            LineupMenuButton(label = label, focused = i == matchMenuIndex, danger = label.startsWith("Not on") || label.startsWith("Stop"), onClick = { runMatchMenu(i) })
+                        }
+                    }
+                }
+            }
+        }
         // fork:live-tv-polish - the Views picker over the stage.
         if (viewsOpen) {
-            Box(Modifier.fillMaxSize().background(IptvDialogScrim), contentAlignment = Alignment.Center) {
+            Box(Modifier.iptvScrim { viewsOpen = false }, contentAlignment = Alignment.Center) {
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(
                         modifier = Modifier.width(420.dp).iptvDialog(NuvioGlass.Shape).padding(24.dp),
@@ -1401,9 +1817,10 @@ internal fun IptvStageScreen(
         }
         val menuFor = menuChannel
         if (menuFor != null) {
-            Box(Modifier.fillMaxSize().background(IptvDialogScrim), contentAlignment = Alignment.Center) {
+            Box(Modifier.iptvScrim { menuChannel = null }, contentAlignment = Alignment.Center) {
                 IptvLineupMenu(
                     channelName = menuFor.primary.name.ifBlank { "Channel ${menuFor.primary.num}" },
+                    groupName = menuFor.primary.categoryId.let { content.categoryNames[it] ?: it },
                     note = IptvLineupRules.position(storedLineup, menuFor).let { if (it >= 0) "Number ${it + 1} in Your 40" else "Not in Your 40" },
                     actions = menuActions,
                     focused = menuIndex,
@@ -1442,15 +1859,6 @@ private fun IptvOnDemandChoice(
 
 /** fork:live-tv-brakes - a stage asked for from outside (the zap card's "Pick something for me"). */
 object IptvStageNav {
-    /** fork:live-tv-front-door - set when a stage starts playback, so coming back opens the front door. */
-    @Volatile private var returning = false
-
-    fun leftForPlayer() {
-        returning = true
-    }
-
-    fun consumeReturn(): Boolean = returning.also { returning = false }
-
     private val _requested = MutableStateFlow<IptvStage?>(null)
     val requested: StateFlow<IptvStage?> = _requested.asStateFlow()
 
@@ -1539,6 +1947,8 @@ private fun remoteLiveTvScreen(
     doorPick: IptvDoorPick? = null,
     doorNext: List<IptvWallProgramme> = emptyList(),
     doorScores: List<LiveMatch> = emptyList(),
+    /** fork:live-tv-consolidate - the Sport, Fixtures and Films stages' rows. */
+    wallRows: List<IptvWallRow> = emptyList(),
 ): RemoteLiveTvScreen {
     fun clock(ms: Long) = IptvStageRules.clock(ms)
     fun progress(p: IptvWallProgramme): Int {
@@ -1710,6 +2120,26 @@ private fun remoteLiveTvScreen(
             empty = "No channels."
         }
         IptvStage.Map, IptvStage.River, IptvStage.Grid -> empty = "This view is on the TV."
+        IptvStage.Sport, IptvStage.Fixtures, IptvStage.Films -> {
+            wallRows.forEachIndexed { r, row ->
+                row.items.forEachIndexed { i, tile ->
+                    val group = "$WALL_GROUP$r"
+                    when (tile) {
+                        is IptvWallItem.Match -> {
+                            val score = if (tile.match.homeScore != null && tile.match.awayScore != null) " ${tile.match.homeScore}-${tile.match.awayScore}" else ""
+                            val p = tile.programme
+                            if (p != null) {
+                                items += item(group, i, (row.title ?: "SPORT").uppercase(), p).copy(title = IptvSportLinks.matchLabel(tile.match) + score)
+                            }
+                        }
+                        is IptvWallItem.Programme -> items += item(group, i, (row.title ?: "").uppercase(), tile.programme)
+                        is IptvWallItem.Action -> buttons += RemoteLiveTvButton(group, i, tile.label)
+                        else -> Unit
+                    }
+                }
+            }
+            empty = if (stage == IptvStage.Films) "No films on right now." else "No matches with a channel right now."
+        }
     }
     return RemoteLiveTvScreen(
         stage = stage.name,
@@ -1724,6 +2154,9 @@ private fun remoteLiveTvScreen(
 
 private fun stageIcon(stage: IptvStage): ImageVector = when (stage) {
     IptvStage.Door -> Icons.Rounded.Home
+    IptvStage.Sport -> Icons.Rounded.SportsSoccer
+    IptvStage.Fixtures -> Icons.Rounded.CalendarMonth
+    IptvStage.Films -> Icons.Rounded.Movie
     IptvStage.Three -> Icons.Rounded.ViewColumn
     IptvStage.Soon -> Icons.Rounded.Schedule
     IptvStage.Minutes -> Icons.Rounded.WatchLater
@@ -1754,6 +2187,9 @@ private fun stageHeading(stage: IptvStage, m: IptvStageModel?, settings: IptvSet
     val clock = IptvStageRules.clock(now)
     return when (stage) {
         IptvStage.Door -> "Live TV" to "It is $clock. One pick out of $total channels: OK plays it."
+        IptvStage.Sport -> "Sport" to "Your followed matches with the channels showing them, then the sport on now. Hold OK on a match to fix its channel."
+        IptvStage.Fixtures -> "Fixtures" to "Your competitions' matches, day by day, with where each is on. Hold OK on a match to fix its channel."
+        IptvStage.Films -> "Films" to "Films on now or starting in the next half hour."
         IptvStage.Three -> "Three things" to "Out of $total channels at $clock. Pick one; there is never a fourth."
         IptvStage.Soon -> "Starting soon" to "Things you can watch from the first minute. It is $clock."
         IptvStage.Minutes -> "I have ${settings.minutes} minutes" to "Only what finishes inside it."
@@ -1781,10 +2217,18 @@ private fun stageHeading(stage: IptvStage, m: IptvStageModel?, settings: IptvSet
 internal typealias Focused = (String, Int) -> Boolean
 internal typealias Act = (String, Int) -> Unit
 
+private data class DoorPreviewSelection(
+    val sourceId: String,
+    val eyebrow: String,
+    val channel: IptvMergedChannel,
+    val programme: IptvWallProgramme?,
+    val why: String,
+)
+
 /**
- * fork:live-tv-front-door - the front door, as the mockups' Front door row: favourites now on the left (the last
- * channel first), one pick in the centre with Watch and Something else, the followed scores and what is next up on
- * the right. The panels keep their size whatever is in them.
+ * fork:live-tv-front-door - Home (Option A): refined 3-column glass stage matching the new panels.
+ * Selecting any Favourite, Carry on, Score or Next up row swaps the live preview in the centre card;
+ * clicking Watch (or clicking the already-previewed row again) launches it in MPV.
  */
 @Composable
 private fun DoorStage(
@@ -1793,6 +2237,7 @@ private fun DoorStage(
     now: Long,
     side: Dp,
     pick: IptvDoorPick?,
+    selection: DoorPreviewSelection?,
     nextUp: List<IptvWallProgramme>,
     scores: List<LiveMatch>,
     settings: IptvSettings,
@@ -1800,24 +2245,47 @@ private fun DoorStage(
     onLongClick: (Int) -> Unit,
     act: Act,
 ) {
+    val tokens = MaterialTheme.nuvio
+    val panelShape = RoundedCornerShape(16.dp)
     fun focusedIndex(group: String, size: Int) = (0 until size).firstOrNull { isFocused(group, it) }
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        StagePanel("Favourites now", if (m.favourites.isEmpty()) null else "${m.favourites.size} starred", Modifier.width(side).fillMaxHeight()) {
+
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        // Left glass rail: Favourites now
+        Column(
+            modifier = Modifier
+                .width(side)
+                .fillMaxHeight()
+                .clip(panelShape)
+                .background(Color.White.copy(alpha = 0.045f))
+                .border(1.dp, Color.White.copy(alpha = 0.09f), panelShape),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.25f))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Favourites now", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
+                if (m.favourites.isNotEmpty()) {
+                    Text("${m.favourites.size} starred", style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
             m.carryOn?.let { c ->
                 val p = c.now?.let { IptvWallProgramme(c.channel, it) }
-                StageRow(
-                    lead = null,
+                DoorRailRow(
                     title = c.now?.title ?: c.channel.primary.name,
                     sub = "Carry on · ${c.channel.primary.name}",
-                    trailing = null,
-                    focused = isFocused("doorCarry", 0),
                     thumb = p,
-                    thumbWidth = 72.dp,
-                    trailingIcon = null,
+                    channel = c.channel,
                     progress = c.now?.progress(now),
+                    selected = selection?.sourceId == "carry",
+                    focused = isFocused("doorCarry", 0),
                     onClick = { act("doorCarry", 0) },
                 )
-                StageDivider()
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
             }
             StageList(
                 m.favourites.size,
@@ -1826,67 +2294,301 @@ private fun DoorStage(
             ) { i ->
                 val c = m.favourites[i]
                 val p = c.now?.let { IptvWallProgramme(c.channel, it) }
-                StageRow(
-                    lead = null,
+                val id = "fav:${c.channel.primary.uid}"
+                DoorRailRow(
                     title = c.now?.title ?: c.channel.primary.name,
                     sub = c.channel.primary.name + (c.now?.let { " · ${IptvStageRules.length(it.endMs - now)} left" }
-                        ?: c.next?.let { " · ${it.title} at ${IptvStageRules.clock(it.startMs)}" } ?: ""),
-                    trailing = null,
-                    focused = isFocused("doorFavs", i),
+                        ?: c.next?.let { " · ${it.title} at ${IptvStageRules.clock(it.startMs)}" } ?: " · Live"),
                     thumb = p,
-                    thumbWidth = 72.dp,
-                    dim = c.now == null,
+                    channel = c.channel,
                     progress = c.now?.progress(now),
+                    dim = c.now == null && selection?.sourceId != id,
+                    selected = selection?.sourceId == id,
+                    focused = isFocused("doorFavs", i),
                     onLongClick = { onLongClick(i) },
                     onClick = { act("doorFavs", i) },
                 )
             }
-            Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)) { StageNoteInline("Hold OK or right-click for Follow, Remind me and Unstar.") }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+            Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                StageNoteInline("Click to preview · Click again or Watch for MPV")
+            }
         }
 
-        DoorPickCard(playlist, m, pick, now, settings.doorPreview, isFocused, act, Modifier.weight(1f).fillMaxHeight())
+        // Centre stage: Live preview + compact metadata & actions
+        DoorPickCard(
+            playlist = playlist,
+            m = m,
+            pick = pick,
+            selection = selection,
+            now = now,
+            preview = settings.doorPreview,
+            isFocused = isFocused,
+            act = act,
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+        )
 
-        StagePanel("Scores", if (settings.doorHideScores) "hidden" else "teams you follow", Modifier.width(side).fillMaxHeight()) {
+        // Right glass rail: Scores + Next up
+        Column(
+            modifier = Modifier
+                .width(side)
+                .fillMaxHeight()
+                .clip(panelShape)
+                .background(Color.White.copy(alpha = 0.045f))
+                .border(1.dp, Color.White.copy(alpha = 0.09f), panelShape),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.25f))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Scores", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
+                val toggleFocused = isFocused("doorScoresToggle", 0)
+                val toggleShape = RoundedCornerShape(8.dp)
+                Row(
+                    modifier = Modifier
+                        .clip(toggleShape)
+                        .background(if (toggleFocused) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f))
+                        .then(if (toggleFocused) Modifier.smoothBorder(1.5.dp, tokens.colors.borderFocus, toggleShape) else Modifier)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { act("doorScoresToggle", 0) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        if (settings.doorHideScores) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                        contentDescription = null,
+                        tint = tokens.colors.textSecondary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        if (settings.doorHideScores) "Show" else "Hide",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.colors.textSecondary,
+                    )
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
             when {
-                settings.doorHideScores -> StageNote("Scores are hidden, so nothing here spoils a result.")
-                scores.isEmpty() -> StageNote("No followed matches today. Follow teams in Settings > Live Scores.")
+                settings.doorHideScores -> Box(Modifier.padding(14.dp)) {
+                    StageNoteInline("Scores are hidden to avoid spoilers.")
+                }
+                scores.isEmpty() -> Box(Modifier.padding(14.dp)) {
+                    StageNoteInline("No followed matches today. Follow teams in Settings > Live Scores.")
+                }
                 else -> scores.forEachIndexed { i, match ->
-                    if (i > 0) StageDivider()
+                    if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
                     val on = m.matchProgrammes[match.id]
-                    StageRow(
-                        lead = null,
+                    val id = "score:${match.id}"
+                    DoorScoreRow(
                         title = scoreLine(match),
                         sub = listOfNotNull(scoreState(match, now), on?.channel?.primary?.name ?: match.competitionName).joinToString(" · "),
-                        trailing = null,
-                        focused = isFocused("doorScores", i),
                         live = match.phase == MatchPhase.Live || match.phase == MatchPhase.HalfTime,
+                        upcoming = match.phase == MatchPhase.Before,
+                        previewable = on != null,
+                        selected = selection?.sourceId == id,
+                        focused = isFocused("doorScores", i),
                         onClick = { act("doorScores", i) },
                     )
                 }
             }
-            StageDivider()
-            StageSubheading("Next up", Modifier.padding(start = 16.dp, top = 10.dp, bottom = 2.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.25f))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Next up", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
+                Text("within 1h", style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
             StageList(nextUp.size, focusedIndex("doorNext", nextUp.size), "Nothing else starts on your channels this hour.") { i ->
                 val p = nextUp[i]
-                StageRow(
-                    lead = null,
+                val id = "next:${p.channel.primary.uid}@${p.entry.startMs}"
+                DoorRailRow(
                     title = p.entry.title,
-                    sub = "${IptvStageRules.clock(p.entry.startMs)} on ${p.channel.primary.name} · ${IptvStageRules.untilText(p.entry, now)}",
-                    trailing = null,
-                    focused = isFocused("doorNext", i),
+                    sub = "${IptvStageRules.clock(p.entry.startMs)} · ${p.channel.primary.name}",
                     thumb = p,
-                    thumbWidth = 72.dp,
+                    channel = p.channel,
+                    progress = null,
+                    selected = selection?.sourceId == id,
+                    focused = isFocused("doorNext", i),
                     onClick = { act("doorNext", i) },
                 )
             }
-            Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                StageButton(
-                    if (settings.doorHideScores) "Show scores" else "Hide scores",
-                    accent = false,
-                    focused = isFocused("doorScoresToggle", 0),
-                    icon = if (settings.doorHideScores) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                ) { act("doorScoresToggle", 0) }
+        }
+    }
+}
+
+@Composable
+private fun DoorRailRow(
+    title: String,
+    sub: String,
+    thumb: IptvWallProgramme?,
+    channel: IptvMergedChannel,
+    progress: Float?,
+    selected: Boolean,
+    focused: Boolean,
+    dim: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val logo = IptvLogos.good(channel.primary.logo)
+    val hue = ((channel.primary.name.hashCode() % 360) + 360) % 360
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (dim) 0.58f else 1f)
+            .background(
+                when {
+                    selected -> tokens.colors.accent.copy(alpha = 0.16f)
+                    focused || hovered -> Color.White.copy(alpha = 0.06f)
+                    else -> Color.Transparent
+                },
+            )
+            .then(if (focused) Modifier.smoothBorder(1.5.dp, tokens.colors.borderFocus, RoundedCornerShape(8.dp)) else Modifier)
+            .combinedClickable(interactionSource = interaction, indication = null, onLongClick = onLongClick, onClick = onClick)
+            .stageSecondary(onClick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .height(60.dp)
+                .background(if (selected) tokens.colors.accent else Color.Transparent),
+        )
+        Row(
+            modifier = Modifier.weight(1f).padding(start = 11.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (thumb != null) {
+                Box(Modifier.width(62.dp)) { StageArt(thumb, 36.dp, radius = 6.dp, small = true) }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .width(62.dp)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.hsv(hue.toFloat(), 0.45f, 0.28f))
+                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(6.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (logo != null) {
+                        NuvioAsyncImage(model = logo, contentDescription = null, modifier = Modifier.fillMaxSize().padding(4.dp), contentScale = ContentScale.Fit)
+                    } else {
+                        Text(
+                            channel.primary.name.take(8),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Clip,
+                        )
+                    }
+                }
             }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = title,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (selected) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(tokens.colors.accent.copy(alpha = 0.25f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text("LIVE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF7DD3FC), fontSize = 9.sp)
+                        }
+                    }
+                }
+                Text(
+                    text = sub,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (progress != null) ProgressLine(progress, height = 2.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DoorScoreRow(
+    title: String,
+    sub: String,
+    live: Boolean,
+    upcoming: Boolean,
+    previewable: Boolean,
+    selected: Boolean,
+    focused: Boolean,
+    onClick: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                when {
+                    selected -> tokens.colors.accent.copy(alpha = 0.16f)
+                    focused || (hovered && previewable) -> Color.White.copy(alpha = 0.06f)
+                    else -> Color.Transparent
+                },
+            )
+            .then(if (focused) Modifier.smoothBorder(1.5.dp, tokens.colors.borderFocus, RoundedCornerShape(8.dp)) else Modifier)
+            .clickable(interactionSource = interaction, indication = null, enabled = previewable, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .height(50.dp)
+                .background(if (selected) tokens.colors.accent else Color.Transparent),
+        )
+        Column(
+            modifier = Modifier.weight(1f).padding(start = 13.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (live) Box(Modifier.size(6.dp).clip(CircleShape).background(tokens.colors.accent))
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (upcoming) Color(0xFFFCD34D).copy(alpha = 0.9f) else tokens.colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -1912,12 +2614,13 @@ private fun scoreState(match: LiveMatch, now: Long): String = when (match.phase)
     } ?: "Later"
 }
 
-/** The front door's one pick: a big picture (the channel itself, muted, when Preview is on), why it is there, Watch and Something else. */
+/** The front door's centre stage: live muted preview of the pick or selected channel, metadata, and Watch in MPV. */
 @Composable
 private fun DoorPickCard(
     playlist: IptvPlaylist,
     m: IptvStageModel,
     pick: IptvDoorPick?,
+    selection: DoorPreviewSelection?,
     now: Long,
     preview: Boolean,
     isFocused: Focused,
@@ -1925,13 +2628,15 @@ private fun DoorPickCard(
     modifier: Modifier,
 ) {
     val tokens = MaterialTheme.nuvio
-    val shape = NuvioGlass.Shape
-    val p = pick?.programme
-    // fork:live-tv-front-door - Preview: the pick's channel playing, muted, while nothing else plays and no menu covers
-    // the stage (the picture is a native window and would sit on top of it).
+    val shape = RoundedCornerShape(16.dp)
+    val p = selection?.programme ?: pick?.programme
+    val activeChannel = selection?.channel ?: p?.channel
+    // fork:live-tv-front-door - Preview: the active channel playing muted while nothing else plays and no menu covers the stage.
     val playingNow by IptvPlaybackSession.active.collectAsStateWithLifecycle()
     val covered by IptvPreviewCover.covered.collectAsStateWithLifecycle()
-    val previewChannel = p?.channel?.takeIf { preview && p.onNow(now) && playingNow == null && !covered }
+    val previewChannel = activeChannel?.takeIf {
+        preview && (selection != null || p?.onNow(now) == true) && playingNow == null && !covered
+    }
     val previewSource = remember(playlist.id, previewChannel?.primary?.uid) {
         previewChannel?.let { c ->
             val settings = IptvRepository.settings.value
@@ -1942,67 +2647,134 @@ private fun DoorPickCard(
         }
     }
     var live by remember(previewSource?.first) { mutableStateOf(false) }
+    val raised = isFocused("doorPick", 0) || isFocused("doorPick", 1) || isFocused("doorPick", 2)
     Column(
         modifier = modifier
-            .iptvGlass(shape, raised = isFocused("doorPick", 0) || isFocused("doorPick", 1))
             .clip(shape)
+            .background(Color.White.copy(alpha = if (raised) 0.075f else 0.055f))
+            .border(1.dp, Color.White.copy(alpha = if (raised) 0.16f else 0.11f), shape)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // fork:live-tv-polish - the picture takes the room the words do not need, so the card has no empty gap.
+        // Live video preview takes all available vertical space
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             val artHeight = maxHeight
-            StageArt(p, artHeight, badges = p?.let { topBadges(it, now) }.orEmpty(), caption = !live)
+            StageArt(
+                programme = p,
+                height = artHeight,
+                badges = p?.let { topBadges(it, now) }.orEmpty(),
+                caption = !live,
+                radius = 12.dp,
+            )
             IptvLivePreview(
                 url = previewSource?.first,
                 headers = previewSource?.second.orEmpty(),
-                modifier = Modifier.fillMaxWidth().height(artHeight),
+                modifier = Modifier.fillMaxWidth().height(artHeight).clip(RoundedCornerShape(12.dp)),
                 onShowing = { live = it },
             )
         }
-        if (pick == null || p == null) {
+        if (activeChannel == null) {
             StageLabel("THE PICK")
             StageSentence("Nothing to pick yet. Once the guide is in and you have watched a few channels, the best thing on shows here.")
             return@Column
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            StageLabel(IptvDoorRules.label(pick.reason))
-            Spacer(Modifier.weight(1f))
-            val number = m.lineup.firstOrNull { it.channel.primary.uid == p.channel.primary.uid }?.number
+
+        val number = m.lineup.firstOrNull { it.channel.primary.uid == activeChannel.primary.uid }?.number
+        val eyebrow = selection?.eyebrow ?: pick?.let { IptvDoorRules.label(it.reason) } ?: "THE PICK"
+        val displayTitle = p?.entry?.title ?: activeChannel.primary.name
+        val remainingText = when {
+            p == null -> "Live stream"
+            p.onNow(now) -> "${IptvStageRules.length(p.entry.endMs - now)} left"
+            else -> "Starts ${IptvStageRules.clock(p.entry.startMs)}"
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                p.channel.primary.name + (number?.let { " · $it on Your 40" } ?: ""),
+                text = eyebrow,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF7DD3FC),
+                letterSpacing = 0.8.sp,
+                maxLines = 1,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                activeChannel.primary.name + (number?.let { " · #$it on Your 40" } ?: ""),
                 style = MaterialTheme.typography.labelMedium,
                 color = tokens.colors.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(p.entry.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        MetaChips(p)
-        ProgrammeWords(p, lines = 4, fixed = true)
-        if (p.onNow(now)) ProgressLine(p.entry.progress(now)) else Spacer(Modifier.height(3.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.Star, contentDescription = null, tint = tokens.colors.textSecondary, modifier = Modifier.size(14.dp))
-            val number = m.lineup.firstOrNull { it.channel.primary.uid == p.channel.primary.uid }?.number
-            val finished = IptvTasteRules.finishText(IptvTasteRules.statOf(m.taste, p.entry.title))
-            Text(IptvDoorRules.why(pick, now, number, finished), style = MaterialTheme.typography.bodySmall, color = tokens.colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = displayTitle,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = tokens.colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = remainingText,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (p == null || p.onNow(now)) Color(0xFF7DD3FC) else Color(0xFFFCD34D),
+                maxLines = 1,
+            )
+        }
+        if (p != null) {
+            MetaChips(p)
+            ProgrammeWords(p, lines = 2, fixed = true)
+            if (p.onNow(now)) ProgressLine(p.entry.progress(now)) else ProgressLine(0f)
+        } else {
+            Text(
+                text = "Live channel preview. Click Watch to open this stream full-screen in MPV.",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.colors.textMuted,
+                maxLines = 2,
+            )
+            ProgressLine(0f)
+        }
+        val whyText = selection?.why ?: pick?.let {
+            val finished = IptvTasteRules.finishText(IptvTasteRules.statOf(m.taste, it.programme.entry.title))
+            IptvDoorRules.why(it, now, number, finished)
+        }.orEmpty()
+        if (whyText.isNotBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.Star, contentDescription = null, tint = tokens.colors.textMuted, modifier = Modifier.size(13.dp))
+                Text(whyText, style = MaterialTheme.typography.bodySmall, color = tokens.colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val begun = p.entry.startMs <= now + 60_000L
+            val watchLabel = when {
+                selection != null -> "Watch"
+                p != null && p.entry.startMs > now + 60_000L -> "Watch · starts ${IptvStageRules.clock(p.entry.startMs)}"
+                else -> "Watch"
+            }
             StageButton(
-                if (begun) "Watch" else "Watch · starts ${IptvStageRules.clock(p.entry.startMs)}",
+                label = watchLabel,
                 accent = true,
                 focused = isFocused("doorPick", 0),
                 icon = Icons.Rounded.PlayArrow,
                 modifier = Modifier.weight(1f),
             ) { act("doorPick", 0) }
             StageButton(
-                "Something else",
+                label = "Something else",
                 accent = false,
                 focused = isFocused("doorPick", 1),
                 icon = Icons.Rounded.SwapHoriz,
                 modifier = Modifier.weight(1f),
             ) { act("doorPick", 1) }
+            if (selection != null) {
+                StageButton(
+                    label = "Back to Pick",
+                    accent = false,
+                    focused = isFocused("doorPick", 2),
+                    modifier = Modifier.width(136.dp),
+                ) { act("doorPick", 2) }
+            }
         }
     }
 }
@@ -2033,6 +2805,11 @@ private fun ThreeStage(m: IptvStageModel, now: Long, isFocused: Focused, act: Ac
                         1 -> "Nothing starts in the next half hour."
                         else -> "No film to suggest right now."
                     },
+                    emptyIcon = when (index) {
+                        0 -> Icons.Rounded.Tv
+                        1 -> Icons.Rounded.Schedule
+                        else -> Icons.Rounded.Movie
+                    },
                     reason = p?.let(why).orEmpty(),
                     focused = isFocused("cards", index),
                     modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -2059,7 +2836,6 @@ private fun ThreeStage(m: IptvStageModel, now: Long, isFocused: Focused, act: Ac
 private fun SoonStage(
     m: IptvStageModel,
     now: Long,
-    side: Dp,
     lists: Pair<List<IptvWallProgramme>, List<IptvWallProgramme>>,
     selected: Int,
     kinds: Set<IptvSoonKind>,
@@ -2067,114 +2843,605 @@ private fun SoonStage(
     window: Int,
     isFocused: Focused,
     nextOf: (IptvWallProgramme) -> IptvEpgEntry?,
+    onSelect: (Int) -> Unit,
     act: Act,
 ) {
+    val tokens = MaterialTheme.nuvio
     val rows = lists.first + lists.second
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        StagePanel("Show me", null, Modifier.width(side).fillMaxHeight()) {
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                StageChip(if (m.lineupUids.isEmpty()) "My channels only" else "My 40 only", lineupOnly, isFocused("kinds", 0)) { act("kinds", 0) }
-                IptvSoonKind.entries.forEachIndexed { i, kind ->
-                    StageChip(kind.label, kind in kinds, isFocused("kinds", i + 1)) { act("kinds", i + 1) }
+    val allKinds = kinds.size >= IptvSoonKind.entries.size
+    val listState = rememberLazyListState()
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(top = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        // Centered single-select filter bar (window + category + My 40 only)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 15 min | 30 min | 60 min
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.30f))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                IptvStageRules.SOON_WINDOWS.forEachIndexed { i, minutes ->
+                    SoonSegmentPill(
+                        label = "$minutes min",
+                        active = minutes == window,
+                        accentFill = true,
+                        focused = isFocused("window", i),
+                        onClick = { act("window", i) },
+                    )
                 }
-                Spacer(Modifier.height(4.dp))
-                StageSubheading("Leaving within")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IptvStageRules.SOON_WINDOWS.forEachIndexed { i, minutes ->
-                        StageChip(if (i == 0) "$minutes min" else "$minutes", minutes == window, isFocused("window", i)) { act("window", i) }
+            }
+
+            // All | Films | Sport | Everything else (single-select so only one pill is ever lit)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.30f))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                SoonSegmentPill(
+                    label = "All",
+                    active = allKinds,
+                    accentFill = false,
+                    focused = isFocused("kinds", 1),
+                    onClick = { act("kinds", 1) },
+                )
+                IptvSoonKind.entries.forEachIndexed { i, kind ->
+                    val label = if (kind.label.equals("Everything else", ignoreCase = true)) "Other" else kind.label
+                    SoonSegmentPill(
+                        label = label,
+                        active = !allKinds && kind in kinds,
+                        accentFill = false,
+                        focused = isFocused("kinds", i + 2),
+                        onClick = { act("kinds", i + 2) },
+                    )
+                }
+            }
+
+            // Quiet standalone My 40 only toggle
+            val my40Shape = RoundedCornerShape(12.dp)
+            val my40Focused = isFocused("kinds", 0)
+            Row(
+                modifier = Modifier
+                    .clip(my40Shape)
+                    .background(if (lineupOnly) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.22f))
+                    .border(
+                        width = if (my40Focused) 1.5.dp else 1.dp,
+                        color = when {
+                            my40Focused -> tokens.colors.borderFocus
+                            lineupOnly -> Color.White.copy(alpha = 0.16f)
+                            else -> Color.White.copy(alpha = 0.08f)
+                        },
+                        shape = my40Shape,
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { act("kinds", 0) },
+                    )
+                    .padding(horizontal = 13.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (lineupOnly) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.20f)),
+                )
+                Text(
+                    text = if (m.lineupUids.isEmpty()) "My channels only" else "My 40 only",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (lineupOnly) tokens.colors.textPrimary else tokens.colors.textMuted,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        // Centered single-column departure agenda grouped by start time
+        if (rows.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "Nothing starts in the next hour on these channels.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = tokens.colors.textMuted,
+                )
+            }
+        } else {
+            val grouped = remember(rows, now / 60_000L) {
+                val map = LinkedHashMap<String, MutableList<Pair<Int, IptvWallProgramme>>>()
+                rows.forEachIndexed { idx, p ->
+                    val slot = "${IptvStageRules.clock(p.entry.startMs)} · ${IptvStageRules.untilText(p.entry, now)}"
+                    map.getOrPut(slot) { mutableListOf() }.add(idx to p)
+                }
+                map.entries.toList()
+            }
+            val focusedDeparture = rows.indices.firstOrNull { isFocused("departures", it) }
+            LaunchedEffect(focusedDeparture) {
+                if (focusedDeparture != null) {
+                    val groupIdx = grouped.indexOfFirst { (_, list) -> list.any { it.first == focusedDeparture } }
+                    if (groupIdx >= 0) listState.keepVisible(groupIdx)
+                }
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).widthIn(max = 880.dp).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                itemsIndexed(grouped, key = { _, (slot, _) -> slot }) { _, (slot, entries) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = slot,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White.copy(alpha = 0.72f),
+                        )
+                        val groupShape = RoundedCornerShape(16.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(groupShape)
+                                .background(Color.White.copy(alpha = 0.045f))
+                                .border(1.dp, Color.White.copy(alpha = 0.09f), groupShape),
+                        ) {
+                            entries.forEachIndexed { pos, (idx, p) ->
+                                if (pos > 0) {
+                                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                                }
+                                val open = idx == selected
+                                val rowFocused = isFocused("departures", idx)
+                                val dim = idx >= lists.first.size
+                                val interaction = remember { MutableInteractionSource() }
+                                val hovered by interaction.collectIsHoveredAsState()
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .alpha(if (dim) 0.55f else 1f)
+                                        .background(
+                                            when {
+                                                open -> tokens.colors.accent.copy(alpha = 0.13f)
+                                                hovered || rowFocused -> Color.White.copy(alpha = 0.06f)
+                                                else -> Color.Transparent
+                                            },
+                                        )
+                                        .then(
+                                            if (rowFocused) {
+                                                Modifier.smoothBorder(1.5.dp, tokens.colors.borderFocus, RoundedCornerShape(10.dp))
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .clickable(
+                                            interactionSource = interaction,
+                                            indication = null,
+                                            onClick = { if (open) act("departures", idx) else onSelect(idx) },
+                                        )
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        Box(Modifier.width(72.dp)) {
+                                            StageArt(p, 72.dp * 9f / 16f, radius = 8.dp, small = true)
+                                        }
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text(
+                                                    text = p.entry.title,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = tokens.colors.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                rowBadges(p.entry).take(2).forEach { StageBadgeView(it) }
+                                            }
+                                            Text(
+                                                text = listOfNotNull(
+                                                    p.channel.primary.name,
+                                                    kindLabel(p.entry),
+                                                    IptvStageRules.length(p.entry.endMs - p.entry.startMs),
+                                                ).joinToString(" · "),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.colors.textMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(
+                                            text = IptvStageRules.clock(p.entry.startMs),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (open) Color(0xFF7DD3FC) else tokens.colors.textMuted,
+                                            maxLines = 1,
+                                        )
+                                    }
+
+                                    // Expanded synopsis + tune-in actions
+                                    if (open) {
+                                        val next = nextOf(p)
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth().padding(start = 86.dp, top = 10.dp, bottom = 2.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            p.entry.desc?.takeIf { it.isNotBlank() }?.let { desc ->
+                                                Text(
+                                                    text = desc,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = Color.White.copy(alpha = 0.82f),
+                                                    maxLines = 3,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (next != null) {
+                                                Text(
+                                                    text = "Then ${next.title} at ${IptvStageRules.clock(next.startMs)}.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.colors.textMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.padding(top = 2.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                StageButton(
+                                                    label = "Tune in at ${IptvStageRules.clock(p.entry.startMs)}",
+                                                    accent = true,
+                                                    focused = isFocused("soonActions", 0),
+                                                    icon = Icons.Rounded.Schedule,
+                                                ) { act("soonActions", 0) }
+                                                StageButton(
+                                                    label = "Go to ${p.channel.primary.name}",
+                                                    accent = false,
+                                                    focused = isFocused("soonActions", 1),
+                                                ) { act("soonActions", 1) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-            Spacer(Modifier.weight(1f))
-            hiddenLine(m)?.let { StageInfoRow("Hidden", it.removePrefix("Hidden: ").removeSuffix("."), null, icon = Icons.Rounded.VisibilityOff) }
-            StageNote("Nothing here has started. Times are the start.")
-        }
-        StagePanel("Departures", "${lists.first.size} in the next $window minutes", Modifier.weight(1f).fillMaxHeight()) {
-            StageList(rows.size, focusedIndex = rows.indices.firstOrNull { isFocused("departures", it) }, empty = "Nothing starts in the next hour on these channels.") { i ->
-                val p = rows[i]
-                StageRow(
-                    lead = IptvStageRules.untilText(p.entry, now).removePrefix("in "),
-                    thumb = p,
-                    title = p.entry.title,
-                    badges = rowBadges(p.entry),
-                    sub = listOfNotNull(p.channel.primary.name, kindLabel(p.entry), IptvStageRules.length(p.entry.endMs - p.entry.startMs)).joinToString(" · "),
-                    trailing = IptvStageRules.clock(p.entry.startMs),
-                    dim = i >= lists.first.size,
-                    selected = i == selected,
-                    focused = isFocused("departures", i),
-                ) { act("departures", i) }
-            }
-        }
-        val p = rows.getOrNull(selected) ?: rows.firstOrNull()
-        DetailPanel(p, now, side, nextOf, note = "Carry on with what is on. Nuvio switches over at the start.") { prog ->
-            StageButton("Tune in at ${IptvStageRules.clock(prog.entry.startMs)}", accent = true, focused = isFocused("soonActions", 0), icon = Icons.Rounded.Schedule) { act("soonActions", 0) }
-            StageButton("Go to ${prog.channel.primary.name} now", accent = false, focused = isFocused("soonActions", 1)) { act("soonActions", 1) }
         }
     }
 }
 
 @Composable
-private fun MinutesStage(m: IptvStageModel, now: Long, minutes: Int, isFocused: Focused, act: Act) {
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-            IptvDecide.MINUTE_CHOICES.forEachIndexed { i, choice ->
-                StageChip(if (choice == 60) "1 hour" else "$choice min", choice == minutes, isFocused("dial", i)) { act("dial", i) }
-            }
-        }
-        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            fun fitSub(fit: IptvFit, extra: String) = fit.programme.channel.primary.name + " · " + extra +
-                if (fit.overMin > 0) ", ${fit.overMin} over" else ""
-            StagePanel("Ends in time", "already on", Modifier.weight(1f).fillMaxHeight()) {
-                val list = m.board.alreadyOn
-                StageList(list.size, list.indices.firstOrNull { isFocused("on", it) }, "Nothing on now ends inside $minutes minutes.") { i ->
-                    val f = list[i]
-                    StageRow(
-                        lead = IptvStageRules.clock(f.programme.entry.endMs), leadWidth = 44.dp,
-                        thumb = f.programme, thumbWidth = 72.dp,
-                        title = f.programme.entry.title,
-                        badges = listOf(StageBadge("LIVE", BadgeKind.Live)) + rowBadges(f.programme.entry, live = false),
-                        sub = fitSub(f, "${((f.programme.entry.endMs - now) / 60_000L).coerceAtLeast(0)} min left"),
-                        trailing = null, dim = f.overMin > 0, focused = isFocused("on", i), progress = f.programme.entry.progress(now),
-                    ) { act("on", i) }
-                }
-            }
-            StagePanel("Starts and ends in time", "from the top", Modifier.weight(1f).fillMaxHeight()) {
-                val list = m.board.starting
-                StageList(list.size, list.indices.firstOrNull { isFocused("starting", it) }, "Nothing starting soon fits.") { i ->
-                    val f = list[i]
-                    StageRow(
-                        lead = IptvStageRules.clock(f.programme.entry.startMs), leadWidth = 44.dp,
-                        thumb = f.programme, thumbWidth = 72.dp,
-                        title = f.programme.entry.title,
-                        badges = rowBadges(f.programme.entry),
-                        sub = fitSub(f, IptvStageRules.length(f.programme.entry.endMs - f.programme.entry.startMs)),
-                        trailing = null, dim = f.overMin > 0, focused = isFocused("starting", i),
-                    ) { act("starting", i) }
-                }
-            }
-            StagePanel("From earlier, fits", "catch-up", Modifier.weight(1f).fillMaxHeight()) {
-                val list = m.board.catchUp
-                StageList(list.size, list.indices.firstOrNull { isFocused("catchup", it) }, "No catch-up is short enough, or the provider keeps none.") { i ->
-                    val f = list[i]
-                    StageRow(
-                        lead = (f.programme.entry.endMs - f.programme.entry.startMs).let { "${it / 60_000L}m" }, leadWidth = 44.dp,
-                        thumb = f.programme, thumbWidth = 72.dp,
-                        title = f.programme.entry.title,
-                        badges = rowBadges(f.programme.entry),
-                        sub = fitSub(f, "shown ${IptvStageRules.clock(f.programme.entry.startMs)}"),
-                        trailing = null, dim = f.overMin > 0, focused = isFocused("catchup", i),
-                    ) { act("catchup", i) }
-                }
-            }
-        }
+private fun SoonSegmentPill(
+    label: String,
+    active: Boolean,
+    accentFill: Boolean,
+    focused: Boolean,
+    onClick: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(9.dp)
+    val bg = when {
+        active && accentFill -> tokens.colors.accent
+        active -> Color.White.copy(alpha = 0.14f)
+        hovered -> Color.White.copy(alpha = 0.06f)
+        else -> Color.Transparent
+    }
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(bg)
+            .then(if (focused) Modifier.smoothBorder(1.5.dp, tokens.colors.borderFocus, shape) else Modifier)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
-            text = "It is ${IptvStageRules.clock(now)}. Everything here is over by ${IptvStageRules.clock(now + minutes * 60_000L)}, and nothing plays after it." +
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (active && accentFill) tokens.colors.onAccent else if (active) Color.White else tokens.colors.textMuted,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun MinutesStage(m: IptvStageModel, now: Long, minutes: Int, isFocused: Focused, act: Act) {
+    val tokens = MaterialTheme.nuvio
+    val hasCatchUp = m.board.catchUp.isNotEmpty()
+    Column(
+        modifier = Modifier.fillMaxSize().padding(top = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        // Centered segmented time dial
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.Black.copy(alpha = 0.30f))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IptvDecide.MINUTE_CHOICES.forEachIndexed { i, choice ->
+                SoonSegmentPill(
+                    label = if (choice == 60) "1 hour" else "$choice min",
+                    active = choice == minutes,
+                    accentFill = true,
+                    focused = isFocused("dial", i),
+                    onClick = { act("dial", i) },
+                )
+            }
+        }
+
+        // Balanced 2-column split (3rd column only appears if catch-up has items)
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .widthIn(max = if (hasCatchUp) 1320.dp else 1080.dp)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            MinutesGlassPanel(
+                title = "Ends in time",
+                subtitle = "already on",
+                modifier = Modifier.weight(1f),
+                count = m.board.alreadyOn.size,
+                focusedIndex = m.board.alreadyOn.indices.firstOrNull { isFocused("on", it) },
+                empty = "Nothing on now ends inside $minutes minutes.",
+            ) { i ->
+                val f = m.board.alreadyOn[i]
+                val p = f.programme
+                val leftMin = ((p.entry.endMs - now) / 60_000L).coerceAtLeast(0)
+                val overSuffix = if (f.overMin > 0) " · +${f.overMin}m over" else ""
+                MinutesProgrammeRow(
+                    programme = p,
+                    topRight = "$leftMin min left",
+                    topRightColor = Color(0xFF7DD3FC),
+                    bottomRight = "Ends ${IptvStageRules.clock(p.entry.endMs)}$overSuffix",
+                    progress = p.entry.progress(now),
+                    dim = f.overMin > 0,
+                    focused = isFocused("on", i),
+                    onClick = { act("on", i) },
+                )
+            }
+
+            MinutesGlassPanel(
+                title = "Starts & ends in time",
+                subtitle = "from the top",
+                modifier = Modifier.weight(1f),
+                count = m.board.starting.size,
+                focusedIndex = m.board.starting.indices.firstOrNull { isFocused("starting", it) },
+                empty = "Nothing starting soon fits.",
+            ) { i ->
+                val f = m.board.starting[i]
+                val p = f.programme
+                val overSuffix = if (f.overMin > 0) " · +${f.overMin}m over" else ""
+                MinutesProgrammeRow(
+                    programme = p,
+                    topRight = IptvStageRules.clock(p.entry.startMs),
+                    topRightColor = Color(0xFFFCD34D),
+                    bottomRight = "${IptvStageRules.length(p.entry.endMs - p.entry.startMs)} · ends ${IptvStageRules.clock(p.entry.endMs)}$overSuffix",
+                    progress = null,
+                    dim = f.overMin > 0,
+                    focused = isFocused("starting", i),
+                    onClick = { act("starting", i) },
+                )
+            }
+
+            if (hasCatchUp) {
+                MinutesGlassPanel(
+                    title = "From earlier, fits",
+                    subtitle = "catch-up",
+                    modifier = Modifier.weight(1f),
+                    count = m.board.catchUp.size,
+                    focusedIndex = m.board.catchUp.indices.firstOrNull { isFocused("catchup", it) },
+                    empty = "",
+                ) { i ->
+                    val f = m.board.catchUp[i]
+                    val p = f.programme
+                    val durMin = (p.entry.endMs - p.entry.startMs) / 60_000L
+                    MinutesProgrammeRow(
+                        programme = p,
+                        topRight = "${durMin}m",
+                        topRightColor = Color(0xFF7DD3FC),
+                        bottomRight = "Shown ${IptvStageRules.clock(p.entry.startMs)}",
+                        progress = null,
+                        dim = f.overMin > 0,
+                        focused = isFocused("catchup", i),
+                        onClick = { act("catchup", i) },
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "It is ${IptvStageRules.clock(now)}. Everything here is over by ${IptvStageRules.clock(now + minutes * 60_000L)}." +
                 (hiddenLine(m)?.let { " $it" } ?: ""),
             modifier = Modifier.fillMaxWidth(),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.nuvio.colors.textMuted,
+            color = tokens.colors.textMuted,
             textAlign = TextAlign.Center,
         )
+    }
+}
+
+@Composable
+private fun MinutesGlassPanel(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    count: Int,
+    focusedIndex: Int?,
+    empty: String,
+    row: @Composable (Int) -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val shape = RoundedCornerShape(16.dp)
+    val listState = rememberLazyListState()
+    LaunchedEffect(focusedIndex) { if (focusedIndex != null) listState.keepVisible(focusedIndex) }
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.045f))
+            .border(1.dp, Color.White.copy(alpha = 0.09f), shape),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.25f))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.colors.textPrimary,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.colors.textMuted,
+            )
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+        if (count == 0) {
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 28.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = empty,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.colors.textMuted,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        } else {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
+                items(count) { i ->
+                    if (i > 0) {
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                    }
+                    row(i)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MinutesProgrammeRow(
+    programme: IptvWallProgramme,
+    topRight: String,
+    topRightColor: Color,
+    bottomRight: String,
+    progress: Float?,
+    dim: Boolean,
+    focused: Boolean,
+    onClick: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (dim) 0.55f else 1f)
+            .background(
+                when {
+                    focused -> tokens.colors.accent.copy(alpha = 0.16f)
+                    hovered -> Color.White.copy(alpha = 0.05f)
+                    else -> Color.Transparent
+                },
+            )
+            .then(
+                if (focused) {
+                    Modifier.smoothBorder(1.5.dp, tokens.colors.borderFocus, RoundedCornerShape(8.dp))
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.width(64.dp)) {
+            StageArt(programme, 64.dp * 9f / 16f, radius = 7.dp, small = true)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = programme.entry.title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = topRight,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = topRightColor,
+                    maxLines = 1,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = programme.channel.primary.name,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = bottomRight,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.colors.textMuted,
+                    maxLines = 1,
+                )
+            }
+            if (progress != null) {
+                ProgressLine(progress, height = 3.dp)
+            }
+        }
     }
 }
 
@@ -2188,132 +3455,378 @@ private fun OrderStage(
     bedMinute: Int,
     fromChoice: Int,
     isFocused: Focused,
+    onSelect: (Int) -> Unit,
     act: Act,
 ) {
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        StagePanel("Built from", null, Modifier.width(side).fillMaxHeight()) {
-            StageInfoRow("Your usuals", "What you watch at each hour", null, icon = Icons.Rounded.Visibility)
-            StageDivider()
-            StageInfoRow("Followed", if (follows.isEmpty()) "Nothing yet" else follows.take(3).joinToString(", ", transform = IptvDecide::displayFollow), null, icon = Icons.Rounded.Notifications)
-            StageDivider()
-            StageInfoRow("Films", "The best of the evening", null, icon = Icons.Rounded.Star)
-            StageDivider()
-            StageInfoRow("Bedtime", "Nothing runs past ${IptvStageRules.clock(m.bedMs)}", null, icon = Icons.Rounded.Bedtime)
-            Spacer(Modifier.weight(1f))
-            StageNote("No loop channels, no shopping, nothing that runs past bed.")
-        }
-        val total = m.order.sumOf { it.entry.endMs - maxOf(it.entry.startMs, m.orderFrom) }
-        StagePanel(
-            "Running order",
-            if (m.order.isEmpty()) null else "${m.order.size} things, ${IptvStageRules.length(total)}, all over by ${IptvStageRules.clock(m.bedMs)}",
-            Modifier.weight(1f).fillMaxHeight(),
+    val tokens = MaterialTheme.nuvio
+    val total = m.order.sumOf { it.entry.endMs - maxOf(it.entry.startMs, m.orderFrom) }
+    val listState = rememberLazyListState()
+    val focusedOrder = m.order.indices.firstOrNull { isFocused("order", it) }
+    LaunchedEffect(focusedOrder) { if (focusedOrder != null) listState.keepVisible(focusedOrder) }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(top = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        // Centered top control bar matching the running-order card width
+        Row(
+            modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (m.order.isNotEmpty()) OrderRibbon(m.order, m.orderFrom, m.bedMs, selected)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.30f))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Starts",
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.colors.textMuted,
+                )
+                FromChoices.forEachIndexed { i, minute ->
+                    SoonSegmentPill(
+                        label = if (minute < 0) "Now" else "%02d:%02d".format(minute / 60, minute % 60),
+                        active = i == fromChoice,
+                        accentFill = false,
+                        focused = isFocused("from", i),
+                        onClick = { act("from", i) },
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.30f))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Bedtime",
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.colors.textMuted,
+                )
+                BedChoices.forEachIndexed { i, minute ->
+                    SoonSegmentPill(
+                        label = "%02d:%02d".format(minute / 60, minute % 60),
+                        active = minute == bedMinute,
+                        accentFill = false,
+                        focused = isFocused("bed", i),
+                        onClick = { act("bed", i) },
+                    )
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            StageButton(
+                label = if (m.orderApproved) "Approved · Cancel" else if (m.orderFrom > now + 30 * 60_000L) "Approve for tonight" else "Approve and start",
+                accent = !m.orderApproved,
+                focused = isFocused("orderActions", 0),
+                modifier = Modifier.width(210.dp),
+                icon = Icons.Rounded.Check,
+            ) { act("orderActions", 0) }
+        }
+
+        // Centered visual evening timeline + running order
+        val cardShape = RoundedCornerShape(16.dp)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .widthIn(max = 960.dp)
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(Color.White.copy(alpha = 0.045f))
+                .border(1.dp, Color.White.copy(alpha = 0.09f), cardShape),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.25f))
+                    .padding(top = 12.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "Running order",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.colors.textPrimary,
+                    )
+                    Text(
+                        text = if (m.order.isEmpty()) "No programmes fit" else "${m.order.size} programmes · ${IptvStageRules.length(total)} · done by ${IptvStageRules.clock(m.bedMs)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.colors.textMuted,
+                    )
+                }
+                if (m.order.isNotEmpty()) OrderRibbon(m.order, m.orderFrom, m.bedMs, selected, onSelect)
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+
             val leftOut = m.orderLeftOut
-            val rows = m.order.size + if (leftOut != null) 1 else 0
-            StageList(rows, m.order.indices.firstOrNull { isFocused("order", it) }, "Nothing on your channels fits before bedtime.") { i ->
-                val p = m.order.getOrNull(i)
-                if (p != null) {
-                    StageRow(
-                        lead = IptvStageRules.clock(p.entry.startMs),
-                        thumb = p, thumbWidth = 80.dp,
-                        title = p.entry.title,
-                        badges = rowBadges(p.entry),
-                        sub = p.channel.primary.name + " · " + IptvRunningOrder.reason(p, follows, m.usualKeys),
-                        trailing = IptvStageRules.length(p.entry.endMs - maxOf(p.entry.startMs, m.orderFrom)),
-                        selected = i == selected,
-                        focused = isFocused("order", i),
-                        live = p.onNow(now),
-                    ) { act("order", i) }
-                } else if (leftOut != null) {
-                    StageRow(
-                        lead = IptvStageRules.clock(leftOut.entry.startMs),
-                        thumb = leftOut, thumbWidth = 80.dp,
-                        title = leftOut.entry.title,
-                        sub = "${leftOut.channel.primary.name} · runs to ${IptvStageRules.clock(leftOut.entry.endMs)}, past bedtime: another night",
-                        trailing = null,
-                        dim = true,
-                        focused = false,
-                    ) {}
+            val rowsCount = m.order.size + if (leftOut != null) 1 else 0
+            if (rowsCount == 0) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(
+                        "Nothing on your channels fits before bedtime.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.colors.textMuted,
+                    )
+                }
+            } else {
+                LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    items(rowsCount) { i ->
+                        if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                        val p = m.order.getOrNull(i)
+                        if (p != null) {
+                            val isSel = i == selected
+                            val isFoc = isFocused("order", i)
+                            val interaction = remember { MutableInteractionSource() }
+                            val hovered by interaction.collectIsHoveredAsState()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        when {
+                                            isSel -> tokens.colors.accent.copy(alpha = 0.14f)
+                                            hovered || isFoc -> Color.White.copy(alpha = 0.05f)
+                                            else -> Color.Transparent
+                                        },
+                                    )
+                                    .then(if (isFoc) Modifier.smoothBorder(1.5.dp, tokens.colors.borderFocus, RoundedCornerShape(8.dp)) else Modifier)
+                                    .clickable(interactionSource = interaction, indication = null, onClick = { act("order", i) })
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Text(
+                                    text = IptvStageRules.clock(p.entry.startMs),
+                                    modifier = Modifier.width(46.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isSel) Color(0xFF7DD3FC) else tokens.colors.textSecondary,
+                                    maxLines = 1,
+                                )
+                                Box(Modifier.width(72.dp)) {
+                                    StageArt(p, 72.dp * 9f / 16f, radius = 7.dp, small = true)
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = p.entry.title,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        rowBadges(p.entry).take(2).forEach { StageBadgeView(it) }
+                                    }
+                                    Text(
+                                        text = p.channel.primary.name + " · " + IptvRunningOrder.reason(p, follows, m.usualKeys),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = IptvStageRules.length(p.entry.endMs - maxOf(p.entry.startMs, m.orderFrom)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.colors.textMuted,
+                                    maxLines = 1,
+                                )
+                                if (isSel) {
+                                    SoonSegmentPill(
+                                        label = "Swap",
+                                        active = true,
+                                        accentFill = false,
+                                        focused = isFocused("orderActions", 1),
+                                        onClick = { act("orderActions", 1) },
+                                    )
+                                }
+                            }
+                        } else if (leftOut != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().alpha(0.5f).padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Text(
+                                    text = IptvStageRules.clock(leftOut.entry.startMs),
+                                    modifier = Modifier.width(46.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.colors.textMuted,
+                                )
+                                Box(Modifier.width(72.dp)) {
+                                    StageArt(leftOut, 72.dp * 9f / 16f, radius = 7.dp, small = true)
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(leftOut.entry.title, style = MaterialTheme.typography.bodyMedium, color = tokens.colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${leftOut.channel.primary.name} · runs to ${IptvStageRules.clock(leftOut.entry.endMs)}, past bedtime",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        StagePanel("Your call", null, Modifier.width(side).fillMaxHeight()) {
-            Column(Modifier.padding(horizontal = 16.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val swapName = m.order.getOrNull(selected)?.entry?.title
-                StageButton(
-                    if (m.orderApproved) "Approved: cancel" else if (m.orderFrom > now + 30 * 60_000L) "Approve for tonight" else "Approve and start",
-                    accent = !m.orderApproved, focused = isFocused("orderActions", 0), icon = Icons.Rounded.Check,
-                ) { act("orderActions", 0) }
-                StageButton(swapName?.let { "Swap $it" } ?: "Swap one", accent = false, focused = isFocused("orderActions", 1), icon = Icons.Rounded.SwapHoriz) { act("orderActions", 1) }
-                StageButton("Not tonight", accent = false, focused = isFocused("orderActions", 2)) { act("orderActions", 2) }
-                Spacer(Modifier.height(2.dp))
-                StageSubheading("Starts")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FromChoices.forEachIndexed { i, minute ->
-                        StageChip(if (minute < 0) "Now" else "%02d:%02d".format(minute / 60, minute % 60), i == fromChoice, isFocused("from", i)) { act("from", i) }
-                    }
-                }
-                StageSubheading("Bedtime")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BedChoices.forEachIndexed { i, minute ->
-                        StageChip("%02d:%02d".format(minute / 60, minute % 60), minute == bedMinute, isFocused("bed", i)) { act("bed", i) }
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                StageNoteInline("Any key takes over. At ${IptvStageRules.clock(m.bedMs)} nothing starts by itself.")
-            }
-            Spacer(Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Any key takes over. At ${IptvStageRules.clock(m.bedMs)} nothing starts by itself.",
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.colors.textMuted,
+            )
+            SoonSegmentPill(
+                label = "Not tonight",
+                active = false,
+                accentFill = false,
+                focused = isFocused("orderActions", 2),
+                onClick = { act("orderActions", 2) },
+            )
         }
     }
 }
 
-/** The evening as blocks from its start to bedtime, under hour marks. Every block is placed by time, not by content. */
+/** The evening as proportional blocks from start to bedtime under clean hour marks. Narrow slivers hide text instead of crushing it. */
 @Composable
-private fun OrderRibbon(order: List<IptvWallProgramme>, from: Long, bed: Long, selected: Int) {
+private fun OrderRibbon(
+    order: List<IptvWallProgramme>,
+    from: Long,
+    bed: Long,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+) {
     val tokens = MaterialTheme.nuvio
-    val span = (bed - from).coerceAtLeast(60_000L).toFloat()
-    val step = if (bed - from > 8 * 3_600_000L) 2 * 3_600_000L else 3_600_000L
-    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
+    val spanMs = (bed - from).coerceAtLeast(60_000L)
+    val span = spanMs.toFloat()
+    val spanHours = spanMs / 3_600_000L
+    val stepHours = when {
+        spanHours > 14 -> 4L
+        spanHours > 9 -> 3L
+        spanHours > 5 -> 2L
+        else -> 1L
+    }
+    val stepMs = stepHours * 3_600_000L
+    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth().height(16.dp)) {
             val firstHour = (from / 3_600_000L + 1) * 3_600_000L
             var t = firstHour
-            while (t < bed) {
-                val x = maxWidth * ((t - from) / span)
-                Text(IptvStageRules.clock(t), modifier = Modifier.offset(x = x - 14.dp), style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted, maxLines = 1)
-                t += step
+            while (t < bed - 20 * 60_000L) {
+                val frac = (t - from) / span
+                val x = (maxWidth * frac - 16.dp).coerceIn(0.dp, (maxWidth - 36.dp).coerceAtLeast(0.dp))
+                Text(
+                    text = IptvStageRules.clock(t),
+                    modifier = Modifier.offset(x = x),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.colors.textMuted,
+                    maxLines = 1,
+                )
+                t += stepMs
             }
         }
         BoxWithConstraints(
-            Modifier.fillMaxWidth().height(50.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.05f))
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(8.dp)),
+            Modifier
+                .fillMaxWidth()
+                .height(46.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.White.copy(alpha = 0.05f))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp)),
         ) {
             order.forEachIndexed { i, p ->
-                val start = (maxOf(p.entry.startMs, from) - from) / span
-                val end = (minOf(p.entry.endMs, bed) - from) / span
+                val clampedStart = maxOf(p.entry.startMs, from)
+                val clampedEnd = minOf(p.entry.endMs, bed)
+                if (clampedEnd <= clampedStart) return@forEachIndexed
+                val startFrac = (clampedStart - from) / span
+                val endFrac = (clampedEnd - from) / span
+                val rawWidth = maxWidth * (endFrac - startFrac)
+                val blockWidth = rawWidth.coerceAtLeast(8.dp)
+                val xOffset = (maxWidth * startFrac).coerceAtMost((maxWidth - blockWidth).coerceAtLeast(0.dp))
                 val hue = ((p.channel.primary.name.hashCode() % 360) + 360) % 360
+                val isSel = i == selected
+                val blockShape = RoundedCornerShape(7.dp)
                 Box(
-                    Modifier.offset(x = maxWidth * start).width(maxWidth * (end - start).coerceAtLeast(0.01f)).fillMaxHeight().padding(5.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Brush.linearGradient(listOf(Color.hsv(hue.toFloat(), 0.45f, 0.55f), Color.hsv(hue.toFloat(), 0.4f, 0.28f))))
-                        .then(if (i == selected) Modifier.border(1.5.dp, tokens.colors.borderFocus, RoundedCornerShape(6.dp)) else Modifier),
+                    modifier = Modifier
+                        .offset(x = xOffset)
+                        .width(blockWidth)
+                        .fillMaxHeight()
+                        .padding(horizontal = 2.dp, vertical = 4.dp)
+                        .clip(blockShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    Color.hsv(hue.toFloat(), if (isSel) 0.55f else 0.42f, if (isSel) 0.60f else 0.48f),
+                                    Color.hsv(hue.toFloat(), if (isSel) 0.48f else 0.38f, if (isSel) 0.34f else 0.25f),
+                                ),
+                            ),
+                        )
+                        .then(
+                            if (isSel) {
+                                Modifier.border(1.5.dp, Color(0xFF7DD3FC), blockShape)
+                            } else {
+                                Modifier.border(1.dp, Color.White.copy(alpha = 0.12f), blockShape)
+                            },
+                        )
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelect(i) },
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(
-                        p.entry.title,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        IptvStageRules.clock(p.entry.startMs),
-                        modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 6.dp, vertical = 2.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.7f),
-                        maxLines = 1,
-                    )
+                    when {
+                        blockWidth >= 96.dp -> Column(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = p.entry.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = IptvStageRules.clock(clampedStart),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = Color.White.copy(alpha = 0.72f),
+                                maxLines = 1,
+                            )
+                        }
+                        blockWidth >= 52.dp -> Text(
+                            text = p.entry.title,
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -2331,32 +3844,156 @@ private fun EarlierStage(
     isFocused: Focused,
     act: Act,
 ) {
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        StagePanel("Day", null, Modifier.width(side).fillMaxHeight()) {
-            StageList(days.size, days.indices.firstOrNull { isFocused("days", it) }, "Nothing kept yet.") { i ->
-                StageRow(lead = null, title = days[i].first, sub = "${days[i].second.size} worth watching", trailing = null, selected = i == day, focused = isFocused("days", i)) { act("days", i) }
+    val tokens = MaterialTheme.nuvio
+    val listState = rememberLazyListState()
+    val focusedRow = rows.indices.firstOrNull { isFocused("earlier", it) }
+    LaunchedEffect(focusedRow) { if (focusedRow != null) listState.keepVisible(focusedRow) }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(top = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        if (days.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.30f))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                days.forEachIndexed { i, (label, list) ->
+                    SoonSegmentPill(
+                        label = "$label (${list.size})",
+                        active = i == day,
+                        accentFill = true,
+                        focused = isFocused("days", i),
+                        onClick = { act("days", i) },
+                    )
+                }
             }
-            StageNote("Best first: what you follow, films, then new episodes. Repeats, filler and shopping are left out.")
         }
-        StagePanel(days.getOrNull(day)?.first ?: "Earlier", "best first, not by the clock", Modifier.weight(1f).fillMaxHeight()) {
-            StageList(rows.size, rows.indices.firstOrNull { isFocused("earlier", it) }, "Nothing from earlier is kept for your channels. This needs an Xtream account whose provider keeps catch-up.") { i ->
-                val p = rows[i]
-                StageRow(
-                    lead = IptvStageRules.clock(p.entry.startMs),
-                    thumb = p, thumbWidth = 80.dp,
-                    title = p.entry.title,
-                    badges = rowBadges(p.entry),
-                    sub = listOfNotNull(p.channel.primary.name, kindLabel(p.entry), IptvStageRules.length(p.entry.endMs - p.entry.startMs)).joinToString(" · "),
-                    trailing = "Play",
-                    trailingIcon = Icons.Rounded.PlayArrow,
-                    selected = i == selected,
-                    focused = isFocused("earlier", i),
-                ) { act("earlier", i) }
+
+        if (rows.isEmpty()) {
+            val emptyShape = RoundedCornerShape(16.dp)
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .clip(emptyShape)
+                        .background(Color.White.copy(alpha = 0.045f))
+                        .border(1.dp, Color.White.copy(alpha = 0.09f), emptyShape)
+                        .padding(horizontal = 28.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "No catch-up recordings available",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.colors.textPrimary,
+                    )
+                    Text(
+                        "Nothing from earlier is kept for your channels. This needs a provider that advertises catch-up archive slots (Xtream or M3U with catch-up).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.colors.textMuted,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
-        }
-        DetailPanel(rows.getOrNull(selected) ?: rows.firstOrNull(), now, side, nextOf = null, note = "Kept by the provider's catch-up.") { prog ->
-            StageButton("Play from the start", accent = true, focused = isFocused("earlierActions", 0), icon = Icons.Rounded.Replay) { act("earlierActions", 0) }
-            StageButton("Follow ${prog.entry.title}", accent = false, focused = isFocused("earlierActions", 1), icon = Icons.Rounded.Notifications) { act("earlierActions", 1) }
+        } else {
+            val cardShape = RoundedCornerShape(16.dp)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .widthIn(max = 880.dp)
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(Color.White.copy(alpha = 0.045f))
+                    .border(1.dp, Color.White.copy(alpha = 0.09f), cardShape),
+            ) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    items(rows.size) { i ->
+                        if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                        val p = rows[i]
+                        val open = i == selected
+                        val rowFocused = isFocused("earlier", i)
+                        val interaction = remember { MutableInteractionSource() }
+                        val hovered by interaction.collectIsHoveredAsState()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    when {
+                                        open -> tokens.colors.accent.copy(alpha = 0.13f)
+                                        hovered || rowFocused -> Color.White.copy(alpha = 0.06f)
+                                        else -> Color.Transparent
+                                    },
+                                )
+                                .then(if (rowFocused) Modifier.smoothBorder(1.5.dp, tokens.colors.borderFocus, RoundedCornerShape(8.dp)) else Modifier)
+                                .clickable(interactionSource = interaction, indication = null, onClick = { act("earlier", i) })
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Text(
+                                    text = IptvStageRules.clock(p.entry.startMs),
+                                    modifier = Modifier.width(46.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (open) Color(0xFF7DD3FC) else tokens.colors.textSecondary,
+                                )
+                                Box(Modifier.width(72.dp)) {
+                                    StageArt(p, 72.dp * 9f / 16f, radius = 7.dp, small = true)
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = p.entry.title,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        rowBadges(p.entry).take(2).forEach { StageBadgeView(it) }
+                                    }
+                                    Text(
+                                        text = listOfNotNull(
+                                            p.channel.primary.name,
+                                            kindLabel(p.entry),
+                                            IptvStageRules.length(p.entry.endMs - p.entry.startMs),
+                                        ).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (open) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 132.dp, top = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    p.entry.desc?.takeIf { it.isNotBlank() }?.let { desc ->
+                                        Text(desc, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.82f), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        StageButton("Play from the start", accent = true, focused = isFocused("earlierActions", 0), icon = Icons.Rounded.Replay) { act("earlierActions", 0) }
+                                        StageButton("Follow ${p.entry.title}", accent = false, focused = isFocused("earlierActions", 1), icon = Icons.Rounded.Notifications) { act("earlierActions", 1) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2375,70 +4012,160 @@ private fun FollowingStage(
     onLongClick: (Int) -> Unit,
     act: Act,
 ) {
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        StagePanel("Follow something", null, Modifier.width(side).fillMaxHeight()) {
+    val tokens = MaterialTheme.nuvio
+    Column(
+        modifier = Modifier.fillMaxSize().padding(top = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        // Centered quick-follow search/add bar + mouse-scrollable suggestion chips
+        Column(
+            modifier = Modifier.widthIn(max = 1100.dp).fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             StageField(
                 value = text,
                 onValueChange = onText,
-                placeholder = "A programme, team or film",
+                placeholder = "Follow a programme, team or film…",
                 focusRequester = fieldFocus,
                 voiceOwner = "iptv-follow",
                 focused = isFocused("followInput", 0),
                 onEditing = onEditing,
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+                height = 46.dp,
             )
-            // fork:live-tv-learn - asks once per team; hold OK for no.
-            if (m.learnedTeams.isNotEmpty()) {
-                StageSubheading("Learned from what you watch", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp))
-                m.learnedTeams.forEachIndexed { i, team ->
-                    if (i > 0) StageDivider()
-                    StageRow(
-                        lead = null, title = "Follow ${team.name}?", sub = learnedSub(team),
-                        trailing = "Follow", trailingIcon = Icons.Rounded.Star, focused = isFocused("learned", i),
-                        onLongClick = { act("learnedNo", i) },
-                    ) { act("learned", i) }
+            if (m.learnedTeams.isNotEmpty() || m.followSuggestions.isNotEmpty()) {
+                val pillState = rememberLazyListState()
+                val pillScope = rememberCoroutineScope()
+                val learned = m.learnedTeams.take(3)
+                val suggestions = m.followSuggestions.take(6)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (pillState.canScrollBackward) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    pillScope.launch { pillState.animateScrollBy(-280f) }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Scroll left", tint = tokens.colors.textPrimary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    LazyRow(
+                        state = pillState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalListMouseInput(pillState, treatPlainScrollAsHorizontal = true),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        itemsIndexed(learned, key = { _, team -> "learned:${team.key}" }) { i, team ->
+                            StageChip("Follow ${team.name}?", false, isFocused("learned", i), icon = Icons.Rounded.Star) { act("learned", i) }
+                        }
+                        itemsIndexed(suggestions, key = { i, p -> "suggest:$i:${p.channel.primary.uid}:${p.entry.startMs}" }) { i, p ->
+                            StageChip("+ ${p.entry.title}", false, isFocused("suggest", i)) { act("suggest", i) }
+                        }
+                    }
+                    if (pillState.canScrollForward) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    pillScope.launch { pillState.animateScrollBy(280f) }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Scroll right", tint = tokens.colors.textPrimary, modifier = Modifier.size(18.dp))
+                        }
+                    }
                 }
-                StageNote("Hold OK if you're not interested; it won't ask again.")
-            }
-            StageSubheading(
-                if (m.suggestionWhy.firstOrNull() != null) "You keep watching" else "On your channels",
-                Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
-            )
-            StageList(m.followSuggestions.size, m.followSuggestions.indices.firstOrNull { isFocused("suggest", it) }, "Nothing on your channels to suggest.") { i ->
-                val p = m.followSuggestions[i]
-                val why = m.suggestionWhy.getOrNull(i)
-                StageRow(
-                    lead = null, thumb = p, thumbWidth = 64.dp, title = p.entry.title,
-                    sub = why?.let { "$it · ${p.channel.primary.name}" } ?: p.channel.primary.name,
-                    trailing = "Follow", trailingIcon = Icons.Rounded.Star, focused = isFocused("suggest", i),
-                ) { act("suggest", i) }
             }
         }
-        StagePanel("Programmes", "${m.follows.size} followed · hold OK to stop following", Modifier.weight(1f).fillMaxHeight()) {
-            StageList(m.follows.size, m.follows.indices.firstOrNull { isFocused("follows", it) }, "Nothing followed yet. Type one on the left, or pick something on your channels.") { i ->
-                val result = m.follows[i]
-                val first = result.matches.firstOrNull()
-                StageRow(
-                    lead = null,
-                    thumb = first, thumbWidth = 80.dp,
-                    title = IptvDecide.displayFollow(result.text),
-                    badges = first?.let { rowBadges(it.entry) }.orEmpty(),
-                    sub = first?.let { "Found: " + IptvStageRules.foundText(it, now) + if (!it.entry.title.equals(result.text, true)) ", ${it.entry.title}" else "" }
-                        ?: "Nothing in the guide yet",
-                    trailing = first?.let { IptvStageRules.untilText(it.entry, now) },
-                    live = first?.onNow(now) == true,
-                    dim = first == null,
-                    focused = isFocused("follows", i),
-                    onLongClick = { onLongClick(i) },
-                ) { act("follows", i) }
+
+        // Balanced 2-column glass split: Your follows | Coming up this week
+        Row(
+            modifier = Modifier.weight(1f).widthIn(max = 1100.dp).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            val followsShape = RoundedCornerShape(16.dp)
+            Column(
+                modifier = Modifier
+                    .weight(0.46f)
+                    .fillMaxHeight()
+                    .clip(followsShape)
+                    .background(Color.White.copy(alpha = 0.045f))
+                    .border(1.dp, Color.White.copy(alpha = 0.09f), followsShape),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.25f)).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Your follows", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
+                    Text("${m.follows.size} active · hold OK to remove", style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+                StageList(m.follows.size, m.follows.indices.firstOrNull { isFocused("follows", it) }, "Nothing followed yet. Type a show or team above.") { i ->
+                    val result = m.follows[i]
+                    val first = result.matches.firstOrNull()
+                    StageRow(
+                        lead = null,
+                        thumb = first, thumbWidth = 68.dp,
+                        title = IptvDecide.displayFollow(result.text),
+                        badges = first?.let { rowBadges(it.entry) }.orEmpty(),
+                        sub = first?.let { IptvStageRules.foundText(it, now) } ?: "Nothing in the guide yet",
+                        trailing = first?.let { IptvStageRules.untilText(it.entry, now) },
+                        live = first?.onNow(now) == true,
+                        dim = first == null,
+                        focused = isFocused("follows", i),
+                        onLongClick = { onLongClick(i) },
+                    ) { act("follows", i) }
+                }
             }
-        }
-        StagePanel("Coming up", null, Modifier.width(side).fillMaxHeight()) {
-            StageList(week.size, week.indices.firstOrNull { isFocused("week", it) }, "Nothing followed is in the guide.") { i ->
-                val p = week[i]
-                StageRow(lead = IptvStageRules.weekLabel(p.entry.startMs), leadWidth = 76.dp, title = p.entry.title, sub = p.channel.primary.name, trailing = null, focused = isFocused("week", i)) { act("week", i) }
+
+            val weekShape = RoundedCornerShape(16.dp)
+            Column(
+                modifier = Modifier
+                    .weight(0.54f)
+                    .fillMaxHeight()
+                    .clip(weekShape)
+                    .background(Color.White.copy(alpha = 0.045f))
+                    .border(1.dp, Color.White.copy(alpha = 0.09f), weekShape),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.25f)).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Coming up this week", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
+                    Text("next 7 days", style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+                StageList(week.size, week.indices.firstOrNull { isFocused("week", it) }, "Nothing followed is in the guide yet.") { i ->
+                    val p = week[i]
+                    StageRow(
+                        lead = null,
+                        thumb = p, thumbWidth = 68.dp,
+                        title = p.entry.title,
+                        sub = p.channel.primary.name,
+                        trailing = IptvStageRules.weekLabel(p.entry.startMs),
+                        focused = isFocused("week", i),
+                    ) { act("week", i) }
+                }
             }
-            StageNote("When one starts, a card offers it. Where there is catch-up it waits under Earlier today.")
         }
     }
 }
@@ -2462,87 +4189,341 @@ private fun AskStage(
     act: Act,
 ) {
     val tokens = MaterialTheme.nuvio
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        StagePanel("Asked before", null, Modifier.width(side).fillMaxHeight()) {
-            StageList(asks.size, asks.indices.firstOrNull { isFocused("asked", it) }, "What you ask is kept here.") { i ->
-                StageRow(lead = null, title = asks[i].text, sub = IptvStageRules.dayLabel(asks[i].at, now), trailing = null, focused = isFocused("asked", i)) { act("asked", i) }
-            }
-        }
-        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val p = m.ask?.programme
+    val others = m.ask?.others ?: 0
+    val runnerUps = m.ask?.runnerUps.orEmpty()
+    val cardShape = RoundedCornerShape(16.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(top = 14.dp, bottom = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(24.dp),
+    ) {
+        // Centered prompt input + example chips
+        Column(
+            modifier = Modifier.widthIn(max = 860.dp).fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             StageField(
                 value = text,
                 onValueChange = onText,
-                placeholder = "Say or type what you are in the mood for",
+                placeholder = "Say or type what you feel like watching…",
                 focusRequester = fieldFocus,
                 voiceOwner = "iptv-ask",
                 focused = isFocused("askInput", 0),
                 onEditing = onEditing,
                 onSubmit = onSubmit,
-                height = 52.dp,
+                height = 50.dp,
             )
-            val p = m.ask?.programme
+            val examplesScroll = rememberScrollState()
             Row(
-                Modifier.weight(1f).fillMaxWidth().iptvGlass(NuvioGlass.Shape).clip(NuvioGlass.Shape).padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.horizontalWheelScroll(examplesScroll).horizontalScroll(examplesScroll),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             ) {
-                Column(Modifier.width(360.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StageArt(p, 203.dp, badges = p?.let { topBadges(it, now) }.orEmpty(), caption = true)
-                    if (p != null) MetaChips(p)
-                }
-                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StageLabel(if (m.askByAi) "ONE ANSWER · FROM YOUR AI" else "ONE ANSWER")
-                    when {
-                        text.isBlank() -> {
-                            Text("Ask for one thing", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary)
-                            StageSentence("Say what you are in the mood for and how long you have. Or pick one of the lines below.")
-                        }
-                        p == null -> {
-                            Text("Nothing fits", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary)
-                            StageSentence(m.ask?.why ?: "")
-                        }
-                        else -> {
-                            Text(p.entry.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            StageMeta(IptvProgrammeLine.text(p.channel.primary.name, p.entry, now, 0, IptvStageRules::clock))
-                            ProgrammeWords(p, lines = 4)
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    // fork:live-tv-polish - no answer yet: the buttons keep their place but are not shown.
-                    Row(Modifier.alpha(if (p == null) 0f else 1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val primary = when {
-                            p == null -> "Watch"
-                            p.entry.startMs > now + 60_000L -> "Tune in at ${IptvStageRules.clock(p.entry.startMs)}"
-                            else -> "Watch now"
-                        }
-                        StageButton(primary, accent = p != null, enabled = p != null, focused = isFocused("askActions", 0), icon = Icons.Rounded.PlayArrow, modifier = Modifier.weight(1f)) { act("askActions", 0) }
-                        StageButton("Not that", accent = false, enabled = p != null && (m.ask?.others ?: 0) > 0, focused = isFocused("askActions", 1), icon = Icons.Rounded.Close, modifier = Modifier.weight(1f)) { act("askActions", 1) }
-                    }
-                    val others = m.ask?.others ?: 0
-                    when {
-                        aiState == IptvAskAiState.Asking -> StageNoteInline("Asking your AI. The rules' answer is shown until it replies.")
-                        aiState == IptvAskAiState.Failed && !m.askByAi -> StageNoteInline("Your AI did not answer, so this is the rules' answer.")
-                        p != null -> StageNoteInline(if (others > 0) "$others more fit if you say Not that." else "That is the only one that fits.")
-                    }
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
                 AskExamples.forEachIndexed { i, line ->
                     StageChip(line, false, isFocused("examples", i), icon = Icons.Rounded.Search) { act("examples", i) }
                 }
             }
         }
-        StagePanel("Why this", null, Modifier.width(side).fillMaxHeight()) {
-            val reasons = m.ask?.reasons.orEmpty()
-            if (reasons.isEmpty()) {
-                StageNote("The reasons for the answer show here.")
-            } else {
-                reasons.forEachIndexed { i, (head, detail) ->
-                    if (i > 0) StageDivider()
-                    StageInfoRow(head, detail, null, icon = Icons.Rounded.Check)
+
+        // Auto-height Spotlight Hero Pick Card with generous breathing room
+        Row(
+            modifier = Modifier
+                .widthIn(max = 1120.dp)
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(Color.White.copy(alpha = 0.055f))
+                .border(1.dp, Color.White.copy(alpha = 0.11f), cardShape)
+                .padding(24.dp),
+            horizontalArrangement = Arrangement.spacedBy(26.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(Modifier.width(400.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.fillMaxWidth()) {
+                    StageArt(
+                        programme = p,
+                        height = 224.dp,
+                        badges = p?.let { topBadges(it, now) }.orEmpty(),
+                        caption = true,
+                        radius = 12.dp,
+                        emptyIcon = Icons.Rounded.AutoAwesome,
+                    )
+                    if (p != null) {
+                        val dur = IptvStageRules.length(p.entry.endMs - p.entry.startMs)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.Black.copy(alpha = 0.65f))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(dur, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.9f), maxLines = 1)
+                        }
+                    }
+                }
+                if (p != null) {
+                    if (p.onNow(now)) {
+                        ProgressLine(p.entry.progress(now), height = 3.dp)
+                    } else {
+                        Text(
+                            text = "Starts from the beginning at ${IptvStageRules.clock(p.entry.startMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFCD34D),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (m.askByAi) "BEST MATCH · FROM YOUR AI" else "BEST MATCH",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF7DD3FC),
+                        letterSpacing = 0.8.sp,
+                    )
+                    if (p != null) {
+                        Text(
+                            text = p.channel.primary.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 12.dp),
+                        )
+                    }
+                }
+
+                when {
+                    text.isBlank() -> {
+                        Text("Ask for one thing", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary)
+                        StageSentence("Describe what you are in the mood for and how long you have, or pick one of the suggestions above.")
+                    }
+                    p == null -> {
+                        Text("Nothing fits", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary)
+                        StageSentence(m.ask?.why ?: "")
+                    }
+                    else -> {
+                        Text(
+                            text = p.entry.title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.colors.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val timing = if (p.onNow(now)) {
+                            "On now, ${((now - p.entry.startMs) / 60_000L).coerceAtLeast(0)} min in · ends ${IptvStageRules.clock(p.entry.endMs)}"
+                        } else {
+                            "Starts ${IptvDeparture.countdown(p.entry.startMs - now)} · ${IptvStageRules.clock(p.entry.startMs)} – ${IptvStageRules.clock(p.entry.endMs)}"
+                        }
+                        Text(
+                            text = timing,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = tokens.colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        ProgrammeWords(p, lines = 3)
+                    }
+                }
+
+                // Clean pill badges for match reasons
+                val reasons = m.ask?.reasons.orEmpty()
+                if (reasons.isNotEmpty() && p != null) {
+                    val reasonScroll = rememberScrollState()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalWheelScroll(reasonScroll).horizontalScroll(reasonScroll),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        reasons.take(4).forEach { (head, _) ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Text(head, style = MaterialTheme.typography.labelSmall, color = tokens.colors.textSecondary, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+
+                if (p != null) {
+                    Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val primary = if (p.entry.startMs > now + 60_000L) {
+                            "Tune in at ${IptvStageRules.clock(p.entry.startMs)}"
+                        } else {
+                            "Watch now"
+                        }
+                        val anotherLabel = if (others > 0) "Try another ($others left)" else "Try another"
+                        StageButton(
+                            label = primary,
+                            accent = true,
+                            enabled = true,
+                            focused = isFocused("askActions", 0),
+                            icon = Icons.Rounded.PlayArrow,
+                            modifier = Modifier.weight(1f),
+                        ) { act("askActions", 0) }
+                        StageButton(
+                            label = anotherLabel,
+                            accent = false,
+                            enabled = others > 0,
+                            focused = isFocused("askActions", 1),
+                            icon = Icons.Rounded.SwapHoriz,
+                            modifier = Modifier.weight(1f),
+                        ) { act("askActions", 1) }
+                    }
+                }
+
+                if (aiState == IptvAskAiState.Asking) {
+                    StageNoteInline("Asking your AI. The rules' answer is shown until it replies.")
+                } else if (aiState == IptvAskAiState.Failed && !m.askByAi) {
+                    StageNoteInline("Your AI did not answer, so this is the rules' answer.")
+                }
+            }
+        }
+
+        // Runner-up strip: spacious deduplicated alternatives
+        if (p != null && runnerUps.isNotEmpty()) {
+            Column(
+                modifier = Modifier.widthIn(max = 1120.dp).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "ALSO FITS YOUR ASK",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.colors.textMuted,
+                        letterSpacing = 0.8.sp,
+                    )
+                    Text(
+                        text = "Click any to swap into Best Match",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.colors.textMuted.copy(alpha = 0.75f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    runnerUps.forEachIndexed { idx, runner ->
+                        AskRunnerCard(
+                            programme = runner,
+                            now = now,
+                            focused = isFocused("askRunners", idx),
+                            modifier = Modifier.weight(1f),
+                            onClick = { act("askRunners", idx) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Compact recent asks strip (only when present)
+        if (asks.isNotEmpty()) {
+            val asksScroll = rememberScrollState()
+            Row(
+                modifier = Modifier.widthIn(max = 1120.dp).horizontalWheelScroll(asksScroll).horizontalScroll(asksScroll),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Recent:", style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
+                asks.take(6).forEachIndexed { i, asked ->
+                    StageChip(asked.text, false, isFocused("asked", i)) { act("asked", i) }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun AskRunnerCard(
+    programme: IptvWallProgramme,
+    now: Long,
+    focused: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(14.dp)
+    val onNow = programme.onNow(now)
+    val timing = if (onNow) {
+        "${IptvStageRules.length(programme.entry.endMs - now)} left"
+    } else {
+        "Starts ${IptvStageRules.clock(programme.entry.startMs)}"
+    }
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(Color.White.copy(alpha = if (focused || hovered) 0.08f else 0.045f))
+            .border(1.dp, if (focused) tokens.colors.borderFocus else Color.White.copy(alpha = if (hovered) 0.16f else 0.09f), shape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(Modifier.width(84.dp)) {
+            StageArt(programme, 48.dp, radius = 8.dp, small = true)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = programme.entry.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = programme.channel.primary.name,
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = timing,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = if (onNow) Color(0xFF7DD3FC) else Color(0xFFFCD34D),
+                maxLines = 1,
+            )
+        }
+        Text(
+            text = "Pick",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = Color(0xFF7DD3FC),
+            maxLines = 1,
+        )
+    }
+}
+
+private fun lineupGroupLabel(kind: IptvChannelKind): String = when (kind) {
+    IptvChannelKind.Entertainment -> "Entertainment & General"
+    else -> kind.label
 }
 
 @Composable
@@ -2560,82 +4541,304 @@ private fun LineupStage(
     act: Act,
 ) {
     val tokens = MaterialTheme.nuvio
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        StagePanel("How it got here", null, Modifier.width(side).fillMaxHeight()) {
-            val triage = settings.triage[playlist.id]
-            val prefix = IptvRepository.channelRef(playlist.id, "")
-            val played = settings.plays.mapTo(HashSet()) { it.ref }
-            fun inLineup(refs: Collection<String>) = m.lineup.count { item -> item.channel.sources.any { IptvRepository.channelRef(playlist.id, it.key) in refs } }
-            StageInfoRow("Triage", if (triage == null) "Not done yet" else "${triage.regions.size} countries, ${triage.kinds.size} kinds", null)
-            StageDivider()
-            StageInfoRow("Copies merged", "FHD, HD, SD and backups", count((m.total - m.keptMerged).coerceAtLeast(0)))
-            StageDivider()
-            StageInfoRow("What you watch", "From your viewing", count(inLineup(played.filter { it.startsWith(prefix) })))
-            StageDivider()
-            StageInfoRow("Starred", "Your favourites", count(inLineup(settings.favourites)))
-            Spacer(Modifier.weight(1f))
-            StageButton("Redo the triage", accent = false, focused = isFocused("lineupActions", 0), modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth()) { act("lineupActions", 0) }
-            Spacer(Modifier.height(16.dp))
+    val triage = settings.triage[playlist.id]
+    val never = settings.never[playlist.id].orEmpty()
+    val dead = IptvWeedRules.dead(settings.weeds[playlist.id].orEmpty())
+    val focusedIndex = m.lineup.indices.firstOrNull { isFocused("lineup", it) }
+
+    val groups = remember(m.lineup, content.categoryNames) {
+        val order = listOf(
+            IptvChannelKind.Sport,
+            IptvChannelKind.Entertainment,
+            IptvChannelKind.Films,
+            IptvChannelKind.News,
+            IptvChannelKind.Documentaries,
+            IptvChannelKind.Kids,
+        ) + IptvChannelKind.entries.filterNot {
+            it in setOf(
+                IptvChannelKind.Sport,
+                IptvChannelKind.Entertainment,
+                IptvChannelKind.Films,
+                IptvChannelKind.News,
+                IptvChannelKind.Documentaries,
+                IptvChannelKind.Kids,
+            )
         }
-        val focusedIndex = m.lineup.indices.firstOrNull { isFocused("lineup", it) }
-        val shown = m.lineup.getOrNull(focusedIndex ?: 0)
-        StagePanel("Lineup", if (typed.isNotEmpty()) "Channel $typed..." else "Type a number to go straight to it", Modifier.weight(1f).fillMaxHeight()) {
-            // The band: what is on the highlighted channel. Always this tall, whatever it holds.
-            Row(Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp).height(96.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                val p = shown?.now?.let { IptvWallProgramme(shown.channel, it) }
-                Box(Modifier.width(170.dp)) { StageArt(p ?: shown?.let { s -> IptvWallProgramme(s.channel, IptvEpgEntry("", 0, 0)) }, 96.dp) }
-                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        shown?.let { StageBadgeView(StageBadge("${it.number} · ${it.channel.primary.name}".uppercase(), BadgeKind.Plain)) }
-                        if (p != null) StageBadgeView(StageBadge("LIVE", BadgeKind.Live))
-                        p?.entry?.episode?.let { StageBadgeView(StageBadge(it, BadgeKind.Plain)) }
+        val byKind = m.lineup.withIndex().groupBy { (_, item) ->
+            val catName = content.categoryNames[item.channel.primary.categoryId].orEmpty()
+            IptvTriageRules.kindOf(catName)
+        }
+        order.mapNotNull { kind ->
+            byKind[kind]?.takeIf { it.isNotEmpty() }?.let { kind to it }
+        }
+    }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(focusedIndex, groups) {
+        if (focusedIndex != null) {
+            val groupIdx = groups.indexOfFirst { (_, items) -> items.any { it.index == focusedIndex } }
+            if (groupIdx >= 0) listState.keepVisible(groupIdx)
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(top = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Centered toolbar: count + Redo triage + subtle kept-out summary
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.30f))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = if (typed.isNotEmpty()) "Channel $typed…" else "${m.lineup.size} channels in your lineup",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = tokens.colors.textPrimary,
+                )
+            }
+            SoonSegmentPill(
+                label = if (triage == null) "Set up triage" else "Redo triage",
+                active = true,
+                accentFill = false,
+                focused = isFocused("lineupActions", 0),
+                onClick = { act("lineupActions", 0) },
+            )
+            SoonSegmentPill(
+                label = "Rebuild lineup",
+                active = false,
+                accentFill = false,
+                focused = isFocused("lineupActions", 1),
+                onClick = { act("lineupActions", 1) },
+            )
+            val keptOut = never.size + dead.size
+            if (keptOut > 0 || m.hiddenFiller > 0) {
+                Text(
+                    text = listOfNotNull(
+                        keptOut.takeIf { it > 0 }?.let { "$it kept out" },
+                        m.hiddenFiller.takeIf { it > 0 }?.let { "$it filler hidden" },
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.colors.textMuted,
+                )
+            }
+        }
+
+        // Option C: Grouped TV Guide Board with 2 columns of channels per category card
+        if (m.lineup.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    "Your 40 is built from what you watch and star. Watch a few channels, or star them, and they appear here.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.colors.textMuted,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        } else {
+            val cardShape = RoundedCornerShape(16.dp)
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).widthIn(max = 1320.dp).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(bottom = 12.dp),
+            ) {
+                itemsIndexed(groups, key = { _, (kind, _) -> kind.name }) { _, (kind, items) ->
+                    val withGuide = items.count { it.value.now != null }
+                    val rows = items.chunked(2)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .background(Color.White.copy(alpha = 0.045f))
+                            .border(1.dp, Color.White.copy(alpha = 0.09f), cardShape),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.Black.copy(alpha = 0.25f))
+                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = lineupGroupLabel(kind),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.colors.textPrimary,
+                            )
+                            Text(
+                                text = buildString {
+                                    append("${items.size} ${if (items.size == 1) "channel" else "channels"}")
+                                    if (withGuide > 0) append(" · $withGuide on guide")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.colors.textMuted,
+                            )
+                        }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+                        rows.forEachIndexed { rowIdx, pair ->
+                            if (rowIdx > 0) {
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().height(68.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val left = pair[0]
+                                LineupGuideRow(
+                                    item = left.value,
+                                    now = now,
+                                    focused = isFocused("lineup", left.index),
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    onLongClick = { onLongClick(left.index) },
+                                    onClick = { act("lineup", left.index) },
+                                )
+                                Box(Modifier.width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.06f)))
+                                val right = pair.getOrNull(1)
+                                if (right != null) {
+                                    LineupGuideRow(
+                                        item = right.value,
+                                        now = now,
+                                        focused = isFocused("lineup", right.index),
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        onLongClick = { onLongClick(right.index) },
+                                        onClick = { act("lineup", right.index) },
+                                    )
+                                } else {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
-                    Text(p?.entry?.title ?: "No guide for this channel", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val then = p?.let(nextOf)
-                    Text(
-                        p?.let { "${IptvStageRules.clock(it.entry.startMs)} to ${IptvStageRules.clock(it.entry.endMs)}" + (then?.let { n -> " · then ${n.title} at ${IptvStageRules.clock(n.startMs)}" } ?: "") }.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall, color = tokens.colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    ProgressLine(p?.entry?.progress(now) ?: 0f, height = 2.dp)
                 }
             }
-            val grid = rememberLazyGridState()
-            LaunchedEffect(focusedIndex) {
-                if (focusedIndex != null && grid.layoutInfo.visibleItemsInfo.none { it.index == focusedIndex }) grid.scrollToItem(focusedIndex)
-            }
-            if (m.lineup.isEmpty()) {
-                StageNote("Your 40 is built from what you watch and star. Watch a few channels, or star them, and they appear here.")
-                Spacer(Modifier.weight(1f))
+        }
+
+        Text(
+            text = "OK watches · Type a number to jump straight to it · Hold OK or right-click to move or remove a channel.",
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.colors.textMuted,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun LineupGuideRow(
+    item: IptvStageChannel,
+    now: Long,
+    focused: Boolean,
+    modifier: Modifier = Modifier,
+    onLongClick: () -> Unit,
+    onClick: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val name = item.channel.primary.name.ifBlank { "Channel ${item.channel.primary.num}" }
+    val logo = IptvLogos.good(item.channel.primary.logo)
+    val hue = ((name.hashCode() % 360) + 360) % 360
+    val nowEntry = item.now
+    val nextEntry = item.next
+    val leftMin = nowEntry?.let { ((it.endMs - now) / 60_000L).coerceAtLeast(1) }
+
+    Row(
+        modifier = modifier
+            .background(
+                when {
+                    focused -> tokens.colors.accent.copy(alpha = 0.16f)
+                    hovered -> Color.White.copy(alpha = 0.06f)
+                    else -> Color.Transparent
+                },
+            )
+            .then(if (focused) Modifier.smoothBorder(1.5.dp, tokens.colors.borderFocus, RoundedCornerShape(8.dp)) else Modifier)
+            .combinedClickable(interactionSource = interaction, indication = null, onLongClick = onLongClick, onClick = onClick)
+            .stageSecondary(onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = item.number.toString(),
+            modifier = Modifier.width(24.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (focused) Color(0xFF7DD3FC) else tokens.colors.textMuted,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+        )
+        Box(
+            modifier = Modifier
+                .width(48.dp)
+                .height(30.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(Color.hsv(hue.toFloat(), 0.45f, 0.30f))
+                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(7.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (logo != null) {
+                NuvioAsyncImage(model = logo, contentDescription = null, modifier = Modifier.fillMaxSize().padding(3.dp), contentScale = ContentScale.Fit)
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(5),
-                    state = grid,
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    itemsIndexed(m.lineup, key = { _, item -> item.channel.primary.uid }) { i, item ->
-                        LineupTile(item, now, isFocused("lineup", i), onLongClick = { onLongClick(i) }) { act("lineup", i) }
-                    }
+                Text(
+                    name.take(5).uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Clip,
+                )
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = nowEntry?.title ?: name,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (nowEntry != null) tokens.colors.textPrimary else tokens.colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (leftMin != null) {
+                    Text(
+                        text = "${leftMin}m left",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF7DD3FC),
+                        maxLines = 1,
+                    )
+                } else {
+                    Text(
+                        text = "Live",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.colors.textMuted.copy(alpha = 0.75f),
+                        maxLines = 1,
+                    )
                 }
             }
-            StageNote("OK watches. Hold OK to move, take out or never see a channel again.")
-        }
-        StagePanel("Kept out", null, Modifier.width(side).fillMaxHeight()) {
-            val never = settings.never[playlist.id].orEmpty()
-            val records = settings.weeds[playlist.id].orEmpty()
-            val dead = IptvWeedRules.dead(records)
-            StageInfoRow("Never again", "Channels you threw out", count(never.size), icon = Icons.Rounded.VisibilityOff)
-            StageDivider()
-            StageInfoRow("Dead", "Failed three nights running", count(dead.size), icon = Icons.Rounded.Close)
-            StageDivider()
-            StageInfoRow("Loops and shopping", "Kept off the picks", count(m.hiddenFiller), icon = Icons.Rounded.Visibility)
-            StageDivider()
-            StageInfoRow("Unwatched", "Still in search", count((m.keptMerged - m.lineup.size).coerceAtLeast(0)), icon = Icons.Rounded.Search)
-            if (dead.isNotEmpty()) {
-                StageSubheading("Found dead", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp))
-                val names = content.channels.filter { it.key in dead }.map { it.name }.distinct().take(3)
-                names.forEach { StageInfoRow(it, "Dropped after three nights offline", null, Modifier.alpha(0.6f)) }
+            Text(
+                text = if (nowEntry != null) {
+                    name + (nextEntry?.let { " · Next: ${it.title} (${IptvStageRules.clock(it.startMs)})" } ?: "")
+                } else {
+                    nextEntry?.let { "Next: ${it.title} at ${IptvStageRules.clock(it.startMs)}" } ?: "Direct live stream"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (nowEntry != null) {
+                ProgressLine(nowEntry.progress(now), height = 2.dp)
             }
         }
     }
@@ -2678,7 +4881,7 @@ private fun topBadges(p: IptvWallProgramme, now: Long): List<StageBadge> = build
 internal fun StageBadgeView(badge: StageBadge) {
     val tokens = MaterialTheme.nuvio
     val (bg, fg) = when (badge.kind) {
-        BadgeKind.Live -> tokens.colors.accent to Color.White
+        BadgeKind.Live -> tokens.colors.accent to tokens.colors.onAccent
         BadgeKind.New -> Color.White.copy(alpha = 0.92f) to Color(0xFF101014)
         BadgeKind.Plain -> Color.White.copy(alpha = 0.10f) to Color(0xFFDDE1E5)
         BadgeKind.Dark -> Color.Black.copy(alpha = 0.55f) to Color.White
@@ -2749,9 +4952,21 @@ private fun AmbientLight(programme: IptvWallProgramme?) {
 
 @Composable
 private fun StageStrip(items: List<Pair<String, ImageVector>>, selected: Int, focused: Int, onPick: (Int) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    // fork:live-tv-consolidate - more stages than fit a narrow window: the strip scrolls, keeping the highlight (or the
+    // stage shown) in view.
+    val stripScroll = rememberScrollState()
+    Row(
+        modifier = Modifier.horizontalWheelScroll(stripScroll).horizontalScroll(stripScroll),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val shown = if (focused >= 0) focused else selected
         items.forEachIndexed { i, (label, icon) ->
-            StageChip(label, i == selected, i == focused, check = false, icon = icon, height = 32.dp) { onPick(i) }
+            val bring = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+            LaunchedEffect(i == shown) { if (i == shown) bring.bringIntoView() }
+            Box(Modifier.bringIntoViewRequester(bring)) {
+                StageChip(label, i == selected, i == focused, check = false, icon = icon, height = 32.dp) { onPick(i) }
+            }
         }
     }
 }
@@ -3006,6 +5221,7 @@ private fun StageCard(
     reason: String,
     focused: Boolean,
     modifier: Modifier,
+    emptyIcon: ImageVector = Icons.Rounded.Tv,
     onClick: () -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
@@ -3024,7 +5240,7 @@ private fun StageCard(
     ) {
         // fork:live-tv-polish - the picture takes the room the words do not need, so the card has no empty gap.
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            StageArt(programme, maxHeight, badges = programme?.let { topBadges(it, now) }.orEmpty(), caption = true)
+            StageArt(programme, maxHeight, badges = programme?.let { topBadges(it, now) }.orEmpty(), caption = true, emptyIcon = emptyIcon)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             StageLabel(label)
@@ -3066,6 +5282,7 @@ internal fun StageArt(
     caption: Boolean = false,
     radius: Dp = 10.dp,
     small: Boolean = false,
+    emptyIcon: ImageVector = Icons.Rounded.Tv,
 ) {
     val tokens = MaterialTheme.nuvio
     val shape = RoundedCornerShape(radius)
@@ -3116,7 +5333,7 @@ internal fun StageArt(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            else -> Icon(Icons.Rounded.Mic, contentDescription = null, tint = tokens.colors.textMuted, modifier = Modifier.size(if (small) 16.dp else 32.dp))
+            else -> Icon(emptyIcon, contentDescription = null, tint = tokens.colors.textMuted, modifier = Modifier.size(if (small) 16.dp else 32.dp))
         }
         if (badges.isNotEmpty()) {
             Row(Modifier.align(Alignment.TopStart).padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3279,3 +5496,87 @@ internal fun Modifier.stageSecondary(onClick: (() -> Unit)?): Modifier =
         IptvRightClick.arm()
         onClick()
     }
+
+/** Lets a vertical mouse wheel scroll a horizontal pill strip smoothly on desktop. */
+private fun Modifier.horizontalWheelScroll(state: ScrollState): Modifier = composed {
+    val scope = rememberCoroutineScope()
+    pointerInput(state) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type != PointerEventType.Scroll) continue
+                if (state.maxValue <= 0) continue
+                val change = event.changes.firstOrNull() ?: continue
+                val delta = change.scrollDelta
+                val axis = if (abs(delta.x) > abs(delta.y)) delta.x else delta.y
+                if (axis == 0f) continue
+                val px = axis * 96f
+                if ((px > 0f && state.canScrollForward) || (px < 0f && state.canScrollBackward)) {
+                    scope.launch { state.scrollBy(px) }
+                    change.consume()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Process-level single-entry cache for [buildIptvStage] so switching away from Live TV and back
+ * paints the stages on the first frame instead of rebuilding across the full playlist and guide.
+ * Cleared by [IptvRepository.evictInMemoryCachesIfIdle] so idle eviction releases the playlist.
+ */
+internal object IptvStageModelCache {
+    data class Key(
+        val playlistId: String,
+        val lineup: List<IptvMergedChannel>,
+        val guideVersion: Int,
+        val minuteBucket: Long,
+        val playsCount: Int,
+        val favourites: List<String>,
+        val recents: List<String>,
+        val homeRegion: String?,
+        val follows: List<String>,
+        val shuffle: IptvShuffle,
+        val minutes: Int,
+        val reminders: List<IptvReminder>,
+        val askText: String,
+        val askSkips: Int,
+        val orderExclude: Set<String>,
+        val bedMinute: Int,
+        val fromChoice: Int,
+        val aiPick: IptvAiPick?,
+        val askAi: Boolean,
+        val keptCategories: Set<String>?,
+        val liveTeamsSize: Int,
+        val teams: Map<String, IptvTeamStat>,
+        val teamsDeclined: Set<String>,
+        val matchShape: List<Pair<String, Any>>,
+    )
+
+    private class Entry(
+        val key: Key,
+        val content: IptvPlaylistContent,
+        val merged: List<IptvMergedChannel>,
+        val value: IptvStageModel,
+    )
+
+    @Volatile
+    private var entry: Entry? = null
+
+    fun get(key: Key, content: IptvPlaylistContent, merged: List<IptvMergedChannel>): IptvStageModel? {
+        val current = entry ?: return null
+        return if (current.content === content && current.merged === merged && current.key == key) {
+            current.value
+        } else {
+            null
+        }
+    }
+
+    fun put(key: Key, content: IptvPlaylistContent, merged: List<IptvMergedChannel>, value: IptvStageModel) {
+        entry = Entry(key, content, merged, value)
+    }
+
+    fun clear() {
+        entry = null
+    }
+}

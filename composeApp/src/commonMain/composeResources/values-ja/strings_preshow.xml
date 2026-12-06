@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_discover_ai_provider_groq">Groq</string>
+    <string name="settings_ai_trivia_enabled">上映前トリビア</string>
+    <string name="settings_ai_trivia_enabled_description">映画が始まる前にトリビアのスライドを表示します。上でAIプロバイダーを設定している場合は、スライドと短いクイズをAIが作成します (再生を押すたびに映画1本につき1リクエスト。結果は保存されるので、再生し直しても追加の負担はありません)。設定がない場合や利用できない場合は、映画のWikipedia記事からスライドを作ります。</string>
+    <string name="preshow_starting">上映前の演出を準備しています…</string>
+    <string name="preshow_starting_hint">Escでスキップ</string>
+    <string name="trivia_skip">スキップ</string>
+    <string name="trivia_hint_question">上 / 下で選択 · Enterで回答 · Escで上映前の演出をスキップ</string>
+    <string name="trivia_held">保留中 · 上 / 下で再開</string>
+    <string name="trivia_not_right">間違っていますか？</string>
+    <string name="trivia_origin_ai">AIが作成</string>
+    <string name="trivia_origin_wikipedia">Wikipediaより</string>
+    <string name="trivia_origin_metadata">映画の詳細より</string>
+    <string name="trivia_question_progress">問題 %1$d / %2$d</string>
+    <string name="trivia_correct">正解</string>
+    <string name="trivia_incorrect">おしい</string>
+    <string name="trivia_category_production">制作</string>
+    <string name="trivia_category_cast">キャスト</string>
+    <string name="trivia_category_legacy">その後の影響</string>
+    <string name="trivia_category_awards">受賞歴</string>
+    <string name="trivia_category_trivia">豆知識</string>
+    <string name="settings_preroll_trailers">上映前の予告編</string>
+    <string name="settings_preroll_trailers_description">映画が始まる前に、似た作品 (「類似作品」から) の予告編を再生します。Escですべてスキップできます。</string>
+    <string name="settings_preroll_trailers_off">オフ</string>
+    <string name="settings_preshow_keep_audio_alive">オーディオ出力を維持</string>
+    <string name="settings_preshow_keep_audio_alive_description">上映前の演出中に聞こえない信号を再生し、予告編の合間にHDMIレシーバーが入力を切断しないようにします。切断されると、各予告編の冒頭で音が途切れたり、Dolbyの表示が一瞬点滅したりすることがあります。</string>
+    <string name="settings_music_keep_audio_alive">音楽再生中もオーディオ出力を維持</string>
+    <string name="settings_music_keep_audio_alive_description">音楽の再生中に聞こえない信号を再生し、曲の合間にHDMIレシーバーが入力を切断しないようにします。曲が切り替わるときに音が途切れたり、フォーマット表示が点滅したりする場合にお試しください。</string>
+    <string name="compose_settings_page_preshow">上映前の演出</string>
+    <string name="settings_preshow_description">映画が始まる前に再生されるもの、エピソード前のあらすじ、エンドクレジット後のカードについて。</string>
+    <string name="settings_preshow_section_trailers">予告編</string>
+    <string name="settings_preshow_section_trivia">トリビア</string>
+    <string name="settings_preshow_trivia_needs_ai">AIプロバイダーが設定されていないため、トリビアはWikipediaから取得され、クイズは付きません。AIが書いたトリビアを使うには、探す、AIの順に開き、プロバイダー (OpenAI、Groq、Anthropicなど)、モデル、キーを設定してください。</string>
+    <string name="settings_theme_song_section">テーマ曲</string>
+    <string name="settings_theme_song_trivia">トリビア中のテーマ曲</string>
+    <string name="settings_theme_song_trivia_description">トリビアのカードを表示している間、映画や番組のメインテーマを小さな音量で再生します。YouTubeから探すため、すべての作品にあるとは限りません。</string>
+    <string name="settings_theme_song_details">詳細画面のテーマ曲</string>
+    <string name="settings_theme_song_details_description">映画や番組の詳細ページの背景で、メインテーマを再生します。ヒーローの予告編が音付きで再生されている間は無音になります。</string>
+    <string name="settings_theme_song_volume">テーマ曲の音量</string>
+</resources>

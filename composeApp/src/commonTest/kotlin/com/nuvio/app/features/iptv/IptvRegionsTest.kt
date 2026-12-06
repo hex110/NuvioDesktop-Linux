@@ -74,6 +74,17 @@ class IptvRegionsTest {
     }
 
     @Test
+    fun `preferredRegions and regionBonus penalise foreign channels even when multiple triage regions are kept`() {
+        val preferred = IptvRegions.preferredRegions(setting = null, triageRegions = setOf("GB", "US", "NONE"))
+        assertEquals(setOf("GB", "US"), preferred)
+        assertEquals(IptvRegions.PREFERRED_REGION_BONUS, IptvRegions.regionBonus("GB", null, preferred, null))
+        assertEquals(-IptvRegions.FOREIGN_NEWS_PENALTY, IptvRegions.regionBonus("DE", null, preferred, IptvProgrammeKind.NEWS))
+        assertEquals(-IptvRegions.FOREIGN_REGION_PENALTY, IptvRegions.regionBonus("PL", null, preferred, IptvProgrammeKind.SPORT))
+        val ch = IptvChannel(uid = 1, key = "k", num = 1, name = "DE: SKY SPORT NEWS HD", categoryId = "misc")
+        assertEquals("DE", IptvRegions.channelRegion(ch, emptyMap()))
+    }
+
+    @Test
     fun `channel search matches every word or the number, name starts first`() {
         fun ch(num: Int, name: String) = IptvChannel(uid = num, key = "k$num", num = num, name = name, categoryId = "c")
         val channels = listOf(ch(1, "UK: BBC One HD"), ch(2, "BBC Two"), ch(3, "Sky Sports News"), ch(101, "BBC News"))

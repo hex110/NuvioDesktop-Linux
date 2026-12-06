@@ -58,6 +58,9 @@ actual fun HeroTrailerPlayerSurface(
     // fork:pip-browse - no trailer over a film playing on in the corner box; the hero keeps its artwork.
     val browsePip by com.nuvio.app.features.player.PlayerBrowsePip.active.collectAsState()
     if (browsePip) return
+    // Showcase plays its own trailer over every screen; this native surface would fight it for the window.
+    val showcase by com.nuvio.app.features.showcase.ShowcaseController.active.collectAsState()
+    if (showcase) return
     val supported = DesktopHostOs.current == DesktopHostOs.WINDOWS ||
         DesktopHostOs.current == DesktopHostOs.MACOS
     val latestOnReady = rememberUpdatedState(onReady)
@@ -247,6 +250,17 @@ actual fun HeroTrailerPlayerSurface(
         if (playWhenReady) controller.play() else controller.pause()
     }
 
+    // Black while parked at 1px, so the first frame after the reveal's resize is black rather than one pixel of the
+    // video stretched across the window; the picture comes back once the window is drawing at full size.
+    LaunchedEffect(controller, playbackRevealReady) {
+        if (!playbackRevealReady) {
+            controller.setParkedBlackout(true)
+        } else {
+            repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+            controller.setParkedBlackout(false)
+        }
+    }
+
     LaunchedEffect(controller, sourceUrl, playWhenReady) {
         var readyReported = false
         var endedReported = false
@@ -260,8 +274,14 @@ actual fun HeroTrailerPlayerSurface(
                 snapshot.positionMs >= 150L
             ) {
                 readyReported = true
-                playbackRevealReady = true
+                // The page's blackout first, then the trailer. The trailer is a heavyweight panel that
+                // appears the moment it is revealed, while the blackout around it is a Compose frame
+                // that came one or two frames later, so the surround visibly darkened after the
+                // trailer was already up (2026-11-23). Two frames lets that blackout be on screen.
                 latestOnReady.value()
+                androidx.compose.runtime.withFrameNanos { }
+                androidx.compose.runtime.withFrameNanos { }
+                playbackRevealReady = true
             }
             if (snapshot.isEnded && !endedReported) {
                 endedReported = true

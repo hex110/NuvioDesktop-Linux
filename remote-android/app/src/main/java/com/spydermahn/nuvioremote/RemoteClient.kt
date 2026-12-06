@@ -125,6 +125,10 @@ sealed interface ServerLine {
     data class Wake(val macs: List<String>, val broadcasts: List<String>) : ServerLine
     /** What Nuvio's search found for [query] in the addons' catalogs, so far while [loading]. */
     data class SearchResults(val loading: Boolean, val query: String, val titles: List<LibraryTitle>) : ServerLine
+    /** A feed of the PC's signed-in YouTube account (`home`, `subscriptions`, `history`), so far while not [ready]. */
+    data class YouTube(val feed: String, val ready: Boolean, val error: String?, val videos: List<YouTubeVideoInfo>) : ServerLine
+    /** What YouTube found for [query], so far while [loading]. */
+    data class YouTubeSearch(val loading: Boolean, val query: String, val error: String?, val videos: List<YouTubeVideoInfo>) : ServerLine
 
     /** The long-press sheet for [target], worded by the PC. An empty [actions] means the PC could not find it. */
     data class Menu(val target: MenuTarget, val heading: String, val detail: String?, val actions: List<MenuAction>) : ServerLine
@@ -163,6 +167,8 @@ sealed interface ServerLine {
                 "TONIGHT" -> LibraryLines.parseTonight(line) ?: Other
                 "LIVETV" -> LibraryLines.parseLiveTv(line) ?: Other
                 "SEARCH_RESULTS" -> LibraryLines.parseSearch(line) ?: Other
+                "YOUTUBE" -> LibraryLines.parseYouTube(line) ?: Other
+                "YT_SEARCH_RESULTS" -> LibraryLines.parseYouTubeSearch(line) ?: Other
                 "QUEUE" -> LibraryLines.parseQueue(line) ?: Other
                 "EPISODES" -> LibraryLines.parseEpisodes(line) ?: Other
                 "SUBTITLES" -> LibraryLines.parseSubtitles(line) ?: Other
@@ -408,6 +414,15 @@ class RemoteSession private constructor(private val socket: Socket) : AutoClosea
 
     /** Nuvio's catalog search; answers come back as [ServerLine.SearchResults] while it fills. */
     fun search(query: String) = send("SEARCH ${RemoteProtocol.encode(query)}")
+
+    /** A feed of the PC's YouTube account (`home`, `subscriptions`, `history`); answers come back as [ServerLine.YouTube]. */
+    fun youtubeFeed(feed: String) = send("YOUTUBE $feed")
+
+    /** Searches YouTube as the PC's signed-in account; answers come back as [ServerLine.YouTubeSearch]. */
+    fun youtubeSearch(query: String) = send("YT_SEARCH ${RemoteProtocol.encode(query)}")
+
+    /** Plays a link on the PC without waiting; it answers OPENING or CANT_OPEN through [listen]. */
+    fun openLink(url: String) = send("OPEN ${RemoteProtocol.encode(url)}")
 
     fun album(browseId: String, action: AlbumAction) = send("PLAY_ALBUM ${RemoteProtocol.encode(browseId)} ${action.wire}")
 

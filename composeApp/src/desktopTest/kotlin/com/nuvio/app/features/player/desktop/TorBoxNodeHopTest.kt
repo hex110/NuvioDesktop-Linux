@@ -106,6 +106,8 @@ class TorBoxNodeHopTest {
         assertFalse(TorBoxNodeHop.looksLikeNodeStall("https: HTTP error 429 Too Many Requests"))
         assertFalse(TorBoxNodeHop.looksLikeNodeStall("https: HTTP error 403 Forbidden; Seek failed (to 1, size -1)"))
         assertFalse(TorBoxNodeHop.looksLikeNodeStall("Failed to recognize file format."))
+        // The bridge's actual wording for a broken release (Nocturne, 2026-12-05).
+        assertFalse(TorBoxNodeHop.looksLikeNodeStall("Playback loading failed: unrecognized file format"))
         assertFalse(TorBoxNodeHop.looksLikeNodeStall(null))
     }
 

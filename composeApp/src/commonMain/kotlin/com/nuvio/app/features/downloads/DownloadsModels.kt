@@ -41,6 +41,11 @@ data class DownloadItem(
     val sourceUrl: String,
     val sourceHeaders: Map<String, String> = emptyMap(),
     val sourceResponseHeaders: Map<String, String> = emptyMap(),
+    /**
+     * A Usenet release: what the engine needs to open it again. [sourceUrl] is the engine's link,
+     * which lives only as long as its session, so a resume after a restart opens a new one.
+     */
+    val usenetSource: com.nuvio.app.features.streams.CachedStreamLink? = null,
     val localFileUri: String? = null,
     val fileName: String,
     // Absolute local-library base directory. Null is retained only for legacy persisted entries;

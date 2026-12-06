@@ -13,7 +13,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -50,7 +52,14 @@ actual object SubtitleCacheProvider {
     actual suspend fun cacheForExternalPlayer(subtitles: List<SubtitleInput>): List<SubtitleInput>? =
         withContext(Dispatchers.IO) {
             val pending = subtitles.filter { it.url.isRemoteHttpUrl() }
-            if (pending.isEmpty()) return@withContext subtitles.ifEmpty { null }
+            // Anything not downloaded here goes to the player as given, so only what the source
+            // policy allows (a local file, a share under a library folder): never `\\host\…`.
+            // An empty list means none was allowed; null means "could not cache", and the caller
+            // then falls back to the originals, which ExternalPlayerPlatform.open filters again.
+            val local = subtitles
+                .filter { !it.url.isRemoteHttpUrl() }
+                .filter { PlaybackSourcePolicy.check(it.url) == PlaybackSourcePolicy.Verdict.Allowed }
+            if (pending.isEmpty()) return@withContext local
 
             val directory = prepareCacheDirectory() ?: return@withContext null
             val gate = Semaphore(MAX_PARALLEL_DOWNLOADS)
@@ -58,8 +67,8 @@ actual object SubtitleCacheProvider {
                 pending.mapIndexed { index, subtitle ->
                     async { gate.withPermit { download(directory, index, subtitle) } }
                 }.awaitAll()
-            }
-            downloaded.filterNotNull().ifEmpty { null }
+            }.filterNotNull()
+            if (downloaded.isEmpty() && local.isEmpty()) null else downloaded + local
         }
 
     /**
@@ -104,17 +113,22 @@ internal fun downloadSubtitleFile(sourceUrl: String): DownloadedSubtitleFile? {
             .GET()
             .build()
         PerfTelemetry.timedHttp("subtitle", request.method(), request.uri().toString(), { it.statusCode() }) {
-            subtitleHttpClient.send(request, HttpResponse.BodyHandlers.ofByteArray())
+            subtitleHttpClient.send(request, HttpResponse.BodyHandlers.ofInputStream())
         }
     }.getOrNull() ?: return null
-    if (response.statusCode() !in 200..299) return null
-    if (
-        response.headers().firstValue("Content-Type").orElse(null)
-            .isExecutableDownloadContentType()
-    ) {
-        return null
+    // Read one byte past the limit and no further: a hostile host could otherwise fill the heap,
+    // either with an endless body or with a small gzip that inflates to gigabytes.
+    val raw = response.body().use { stream ->
+        if (response.statusCode() !in 200..299) return null
+        if (
+            response.headers().firstValue("Content-Type").orElse(null)
+                .isExecutableDownloadContentType()
+        ) {
+            return null
+        }
+        runCatching { stream.readAtMost(MAX_SUBTITLE_BYTES + 1) }.getOrNull() ?: return null
     }
-    val body = response.body().decompressIfGzipped()
+    val body = raw.decompressIfGzipped()
     if (body.isEmpty() || body.size > MAX_SUBTITLE_BYTES || body.hasExecutableFileSignature()) {
         return null
     }
@@ -124,18 +138,33 @@ internal fun downloadSubtitleFile(sourceUrl: String): DownloadedSubtitleFile? {
     )
 }
 
-internal fun String.isRemoteHttpUrl(): Boolean =
-    startsWith("http://", ignoreCase = true) || startsWith("https://", ignoreCase = true)
+/** Trimmed, as [PlaybackSourcePolicy.check] reads it: `" https://…/x.exe"` must not slip past the download checks. */
+internal fun String.isRemoteHttpUrl(): Boolean = trimStart().let {
+    it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+}
 
 /**
  * Some subtitle hosts serve gzip regardless of `Accept-Encoding`, and `java.net.http` never
  * decompresses for us — saving those bytes verbatim yields a file no player can parse.
  */
-internal fun ByteArray.decompressIfGzipped(): ByteArray {
+internal fun ByteArray.decompressIfGzipped(limit: Int = MAX_SUBTITLE_BYTES + 1): ByteArray {
     if (size < 2 || this[0] != 0x1f.toByte() || this[1] != 0x8b.toByte()) return this
+    // Stops at [limit], so a gzip bomb comes back over the size cap instead of inflating in full.
     return runCatching {
-        GZIPInputStream(ByteArrayInputStream(this)).use { it.readBytes() }
+        GZIPInputStream(ByteArrayInputStream(this)).use { it.readAtMost(limit) }
     }.getOrDefault(this)
+}
+
+/** Reads until end of stream or [limit] bytes, whichever comes first. */
+internal fun InputStream.readAtMost(limit: Int): ByteArray {
+    val out = ByteArrayOutputStream(minOf(limit, 64 * 1024))
+    val buffer = ByteArray(16 * 1024)
+    while (out.size() < limit) {
+        val read = read(buffer, 0, minOf(buffer.size, limit - out.size()))
+        if (read < 0) break
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
 }
 
 internal fun ByteArray.subtitleExtension(sourceUrl: String): String {

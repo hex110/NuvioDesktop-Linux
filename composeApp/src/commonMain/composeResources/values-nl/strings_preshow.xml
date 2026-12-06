@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_discover_ai_provider_groq">Groq</string>
+    <string name="settings_ai_trivia_enabled">Trivia voor de film</string>
+    <string name="settings_ai_trivia_enabled_description">Toon triviaslides voordat een film begint. Met een hierboven ingestelde AI-provider schrijft die de slides en een korte quiz (één verzoek per film als je op afspelen drukt; elk resultaat wordt bewaard, dus opnieuw afspelen is gratis). Zonder of als die niet beschikbaar is, komen slides uit het Wikipedia-artikel van de film.</string>
+    <string name="preshow_starting">Je voorprogramma starten…</string>
+    <string name="preshow_starting_hint">Esc om over te slaan</string>
+    <string name="trivia_skip">Overslaan</string>
+    <string name="trivia_hint_question">Omhoog / Omlaag om te kiezen · Enter om te antwoorden · Esc om het voorprogramma over te slaan</string>
+    <string name="trivia_held">Vastgehouden · Omhoog / Omlaag om te hervatten</string>
+    <string name="trivia_not_right">Klopt het niet?</string>
+    <string name="trivia_origin_ai">Geschreven door AI</string>
+    <string name="trivia_origin_wikipedia">Van Wikipedia</string>
+    <string name="trivia_origin_metadata">Uit de details van de film</string>
+    <string name="trivia_question_progress">Vraag %1$d van %2$d</string>
+    <string name="trivia_correct">Goed</string>
+    <string name="trivia_incorrect">Net niet</string>
+    <string name="trivia_category_production">Productie</string>
+    <string name="trivia_category_cast">Cast</string>
+    <string name="trivia_category_legacy">Nalatenschap</string>
+    <string name="trivia_category_awards">Prijzen</string>
+    <string name="trivia_category_trivia">Weetjes</string>
+    <string name="settings_preroll_trailers">Trailers voor de film</string>
+    <string name="settings_preroll_trailers_description">Speel trailers van vergelijkbare titels (uit Meer zoals dit) af voordat een film begint. Escape slaat ze allemaal over.</string>
+    <string name="settings_preroll_trailers_off">Uit</string>
+    <string name="settings_preshow_keep_audio_alive">Audio-uitgang wakker houden</string>
+    <string name="settings_preshow_keep_audio_alive_description">Speelt tijdens het voorprogramma een onhoorbaar signaal af zodat een HDMI-receiver zijn ingang niet loslaat tussen trailers, wat aan het begin van elke trailer een dip en een Dolby-flits kan veroorzaken.</string>
+    <string name="settings_music_keep_audio_alive">Audio-uitgang wakker houden voor muziek</string>
+    <string name="settings_music_keep_audio_alive_description">Speelt een onhoorbaar signaal af terwijl muziek speelt zodat een HDMI-receiver zijn ingang niet loslaat tussen nummers. Probeer het als je een dip hoort of de formaatindicator ziet flitsen als een nummer wisselt.</string>
+    <string name="compose_settings_page_preshow">Voorprogramma</string>
+    <string name="settings_preshow_description">Wat er afspeelt voordat een film begint, de terugblik voor een aflevering en de kaarten na de aftiteling.</string>
+    <string name="settings_preshow_section_trailers">Trailers</string>
+    <string name="settings_preshow_section_trivia">Trivia</string>
+    <string name="settings_preshow_trivia_needs_ai">Er is geen AI-provider ingesteld, dus de trivia komt van Wikipedia en heeft geen quiz. Stel voor door AI geschreven trivia een provider (OpenAI, Groq, Anthropic en andere), model en sleutel in onder Ontdekken, dan AI.</string>
+    <string name="settings_theme_song_section">Themaliedjes</string>
+    <string name="settings_theme_song_trivia">Themalied tijdens trivia</string>
+    <string name="settings_theme_song_trivia_description">Speelt het hoofdthema van de film of serie zacht af terwijl de triviakaarten op het scherm staan. Het wordt op YouTube gevonden en bestaat mogelijk niet voor elke titel.</string>
+    <string name="settings_theme_song_details">Themalied op het detailscherm</string>
+    <string name="settings_theme_song_details_description">Speelt het hoofdthema af achter de detailpagina van een film of serie. Het blijft stil zolang een hero-trailer zijn geluid aan heeft.</string>
+    <string name="settings_theme_song_volume">Volume van themalied</string>
+</resources>

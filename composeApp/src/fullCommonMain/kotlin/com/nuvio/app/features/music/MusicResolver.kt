@@ -181,7 +181,16 @@ object MusicResolver {
         // fork:youtube-age-gate - the in-app extractor cannot open an age-gated video even signed in (its
         // signed-in clients send ciphered URLs it cannot decode); the fallback resolver can.
         val refusal = com.nuvio.app.features.youtube.YouTubeUnplayable.refusal(videoId)
-        return if (refusal?.ageGated == true) openAgeGatedVideo(videoId) else null
+        return when {
+            refusal?.ageGated == true -> openAgeGatedVideo(videoId)
+            // fork:youtube-bot-check - "confirm you're not a bot" is put to the connection (common on a VPN). The
+            // fallback resolver carries a PO token from BotGuard run in a real browser, which is what YouTube's
+            // check wants. Only for a click: a hover would start that browser for a video nobody chose yet.
+            refusal != null && youTubeCaller()?.urgent == true &&
+                com.nuvio.app.features.youtube.isBotCheckText(refusal.youTubeReason) ->
+                openAgeGatedVideo(videoId, ageGated = false)
+            else -> null
+        }
     }
 
     /** True when this build has a resolver that can open an age-gated video (the extractor cannot). */
@@ -189,17 +198,18 @@ object MusicResolver {
 
     /**
      * fork:youtube-age-gate - an age-gated video through the fallback resolver alone, for a video already known
-     * to be one: the in-app extractor would only be refused again.
+     * to be one: the in-app extractor would only be refused again. [ageGated] false: a bot check sent it here.
      */
-    suspend fun openAgeGatedVideo(videoId: String): TrailerPlaybackSource? {
+    suspend fun openAgeGatedVideo(videoId: String, ageGated: Boolean = true): TrailerPlaybackSource? {
         val fallback = MusicStreamFallbacks.active ?: return null
+        val what = if (ageGated) "age-gated" else "bot-checked"
         return try {
-            fallback.resolveVideo(videoId, youTubeCaller()?.maxShortSide)
-                ?.also { log.i { "$videoId (age-gated) opened through ${fallback.name}" } }
+            fallback.resolveVideo(videoId, youTubeCaller()?.maxShortSide, ageGated)
+                ?.also { log.i { "$videoId ($what) opened through ${fallback.name}" } }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            log.w { "${fallback.name} could not open age-gated $videoId: ${error.message}" }
+            log.w { "${fallback.name} could not open $what $videoId: ${error.message}" }
             null
         }
     }
@@ -305,7 +315,12 @@ object MusicResolver {
                 is com.nuvio.app.features.trailer.TrailerResolution.Available ->
                     com.nuvio.app.features.youtube.YouTubeUnplayable.clear(videoId)
                 is com.nuvio.app.features.trailer.TrailerResolution.Unavailable ->
-                    com.nuvio.app.features.youtube.YouTubeUnplayable.note(videoId, resolution.reason, resolution.youTubeReason)
+                    com.nuvio.app.features.youtube.YouTubeUnplayable.note(
+                        videoId,
+                        resolution.reason,
+                        resolution.youTubeReason,
+                        accountTried = resolution.accountTried,
+                    )
             }
             resolution.sourceOrNull()
         } catch (error: CancellationException) {

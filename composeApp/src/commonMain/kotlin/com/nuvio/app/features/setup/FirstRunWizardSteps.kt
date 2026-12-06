@@ -83,6 +83,7 @@ import nuvio.composeapp.generated.resources.settings_home_tv_full_backdrop_descr
 import nuvio.composeapp.generated.resources.settings_meta_hero_trailer_manual
 import nuvio.composeapp.generated.resources.settings_meta_hero_trailer_playback_area_fullscreen
 import nuvio.composeapp.generated.resources.settings_meta_hero_trailer_playback_area_hero
+import nuvio.composeapp.generated.resources.settings_playback_desktop_steady_frame_pacing
 import nuvio.composeapp.generated.resources.settings_playback_hero_tv_trailer_sound
 import nuvio.composeapp.generated.resources.settings_playback_hero_tv_trailer_sound_description
 import nuvio.composeapp.generated.resources.settings_poster_card_width
@@ -119,6 +120,7 @@ import nuvio.composeapp.generated.resources.setup_wizard_scale_shortcut
 import nuvio.composeapp.generated.resources.setup_wizard_scale_subtitle
 import nuvio.composeapp.generated.resources.setup_wizard_scale_title
 import nuvio.composeapp.generated.resources.setup_wizard_cw_title
+import nuvio.composeapp.generated.resources.setup_wizard_vrr_hint
 import nuvio.composeapp.generated.resources.setup_wizard_experience_subtitle
 import nuvio.composeapp.generated.resources.setup_wizard_experience_title
 import nuvio.composeapp.generated.resources.setup_wizard_experience_tv_badge
@@ -382,6 +384,14 @@ private fun ScaleStep(draft: FirstRunWizardDraft, onDraftChange: DraftChange, fi
         modifier = firstFocus,
     )
     WizardNote(text = stringResource(Res.string.setup_wizard_scale_shortcut))
+    // On the Size step because both are about the display Nuvio is on, not about Home.
+    WizardDivider()
+    WizardToggleRow(
+        title = stringResource(Res.string.settings_playback_desktop_steady_frame_pacing),
+        description = stringResource(Res.string.setup_wizard_vrr_hint),
+        checked = draft.steadyFramePacingEnabled,
+        onCheckedChange = { value -> onDraftChange { it.copy(steadyFramePacingEnabled = value) } },
+    )
 }
 
 internal fun stepUiScale(current: Int, direction: Int): Int =

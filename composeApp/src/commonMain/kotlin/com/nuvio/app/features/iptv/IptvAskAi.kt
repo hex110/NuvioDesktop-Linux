@@ -94,7 +94,8 @@ object IptvAskAiRules {
             add("On" to p.channel.primary.name)
         }
         // The rules carry on after the last of them, so there is always one more.
-        return IptvAskAnswer(p, if (why.isBlank()) timing else "$timing; $why", live.size - skips, reasons)
+        val runnerUps = live.drop(skips + 1).take(3).map { it.first }
+        return IptvAskAnswer(p, if (why.isBlank()) timing else "$timing; $why", live.size - skips, reasons, runnerUps)
     }
 
     /** How many "Not that" presses are left for the rules once the AI's picks are used up. */

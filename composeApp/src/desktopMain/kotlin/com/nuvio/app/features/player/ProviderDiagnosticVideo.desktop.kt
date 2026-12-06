@@ -1,5 +1,9 @@
 package com.nuvio.app.features.player
 
+import co.touchlab.kermit.Logger
+import com.nuvio.app.core.perf.PerfTelemetry
+import com.nuvio.app.features.player.desktop.PlaybackRedirectResolution
+import com.nuvio.app.features.player.desktop.PlaybackRedirectResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.InputStream
@@ -15,13 +19,29 @@ import java.util.concurrent.ConcurrentHashMap
 private const val MAX_DIAGNOSTIC_VIDEO_BYTES = 8L * 1024L * 1024L
 private const val DIAGNOSTIC_VIDEO_TEMP_PREFIX = "nuvio-provider-diagnostic-"
 
+/** The redirects a JDK `Redirect.NORMAL` client would have followed for this probe. */
+private const val MAX_DIAGNOSTIC_REDIRECTS = 5
+
+private val log = Logger.withTag("ProviderProbe")
+
+// Redirects are walked by hand (see resolveProviderDiagnosticVideo): the probe must stop at the
+// resolver's redirect onto a debrid CDN instead of opening the CDN itself.
 private val diagnosticVideoHttpClient: HttpClient = HttpClient.newBuilder()
     .connectTimeout(Duration.ofSeconds(15))
-    .followRedirects(HttpClient.Redirect.NORMAL)
+    .followRedirects(HttpClient.Redirect.NEVER)
     .build()
 
 private val diagnosticVideoTempFiles = ConcurrentHashMap.newKeySet<Path>()
 
+/**
+ * A placeholder clip is small and served whole; real media from a resolver arrives by redirect to
+ * the debrid provider's CDN. So the probe walks the resolver's redirects itself and stops at the
+ * first hop onto a known media CDN ([PlaybackRedirectResolver.isDirectMediaHost]) that is not a
+ * named status clip: that answer is handed to the attach ([PlaybackRedirectResolver.seed]) and
+ * the CDN is never opened from here. Before 2026-12-05 the probe followed the redirect, opened an
+ * 8 MiB range on the CDN only to see a multi-GB size, threw the CDN link away, and the attach then
+ * asked the resolver again: ~0.3-0.5 s and one extra CDN open on every Comet/StremThru play.
+ */
 internal actual suspend fun resolveProviderDiagnosticVideo(
     sourceUrl: String,
     sourceHeaders: Map<String, String>,
@@ -34,31 +54,55 @@ internal actual suspend fun resolveProviderDiagnosticVideo(
     }
 
     runCatching {
-        val requestBuilder = HttpRequest.newBuilder()
-            .uri(URI(normalizedUrl))
-            .timeout(Duration.ofSeconds(30))
-            .header("Range", "bytes=0-${MAX_DIAGNOSTIC_VIDEO_BYTES - 1L}")
-            .header("Accept", "video/*,application/octet-stream;q=0.8,*/*;q=0.2")
-            .GET()
-
-        sourceHeaders.forEach { (key, value) ->
-            if (key.isBlank() || value.isBlank() || key.equals("Range", ignoreCase = true) ||
-                key.equals("Accept", ignoreCase = true) ||
-                key.equals("Accept-Encoding", ignoreCase = true) ||
-                key.equals("Authorization", ignoreCase = true) ||
-                key.equals("Cookie", ignoreCase = true) ||
-                key.equals("Proxy-Authorization", ignoreCase = true) ||
-                isRestrictedJdkHeader(key)
+        var current = normalizedUrl
+        var hops = 0
+        var everyRedirectCacheable = true
+        var response = sendDiagnosticRequest(current, sourceHeaders)
+        while (response.statusCode() in 300..399) {
+            val location = response.headers().firstValue("Location").orElse(null)
+            val cacheControl = response.headers().firstValue("Cache-Control").orElse(null)
+            val expires = response.headers().firstValue("Expires").orElse(null)
+            runCatching { response.body().close() }
+            if (location == null) return@runCatching null
+            val next = runCatching { URI(current).resolve(location).toString() }.getOrNull()
+                ?: return@runCatching null
+            // Redirect.NORMAL never downgraded https to http; neither does this walk.
+            if (current.startsWith("https://", ignoreCase = true) &&
+                next.startsWith("http://", ignoreCase = true)
             ) {
-                return@forEach
+                return@runCatching null
             }
-            requestBuilder.header(key, value)
+            hops += 1
+            everyRedirectCacheable = everyRedirectCacheable &&
+                PlaybackRedirectResolver.ffmpegWouldCacheRedirect(cacheControl, expires)
+            if (PlaybackRedirectResolver.isDirectMediaHost(next) && !isPlaybackPlaceholderUrl(next)) {
+                // Same verdict PlaybackRedirectResolver would reach: FFmpeg keeps a cacheable hop
+                // itself, anything else is pinned.
+                val resolution = if (everyRedirectCacheable) {
+                    PlaybackRedirectResolution.unchanged(
+                        normalizedUrl,
+                        PlaybackRedirectResolution.Outcome.CacheableRedirect,
+                        hops,
+                    )
+                } else {
+                    PlaybackRedirectResolution(
+                        normalizedUrl,
+                        next,
+                        hops,
+                        PlaybackRedirectResolution.Outcome.Pinned,
+                    )
+                }
+                PlaybackRedirectResolver.seed(normalizedUrl, sourceHeaders, resolution)
+                log.i {
+                    "provider endpoint redirected to media CDN ${PlaybackRedirectResolver.hostOf(next)} " +
+                        "after $hops hop(s); not opened here, handed to the attach as ${resolution.outcome}"
+                }
+                return@runCatching null
+            }
+            if (hops > MAX_DIAGNOSTIC_REDIRECTS) return@runCatching null
+            current = next
+            response = sendDiagnosticRequest(current, sourceHeaders)
         }
-
-        val response = diagnosticVideoHttpClient.send(
-            requestBuilder.build(),
-            HttpResponse.BodyHandlers.ofInputStream(),
-        )
         response.body().use { body ->
             if (response.statusCode() !in 200..299) return@runCatching null
 
@@ -97,6 +141,38 @@ internal actual fun releaseProviderDiagnosticVideo(sourceUrl: String) {
     val path = runCatching { Path.of(sourceUrl).toAbsolutePath().normalize() }.getOrNull() ?: return
     if (!diagnosticVideoTempFiles.remove(path)) return
     runCatching { Files.deleteIfExists(path) }
+}
+
+private fun sendDiagnosticRequest(
+    url: String,
+    sourceHeaders: Map<String, String>,
+): HttpResponse<InputStream> {
+    val requestBuilder = HttpRequest.newBuilder()
+        .uri(URI(url))
+        .timeout(Duration.ofSeconds(30))
+        .header("Range", "bytes=0-${MAX_DIAGNOSTIC_VIDEO_BYTES - 1L}")
+        .header("Accept", "video/*,application/octet-stream;q=0.8,*/*;q=0.2")
+        .GET()
+
+    sourceHeaders.forEach { (key, value) ->
+        if (key.isBlank() || value.isBlank() || key.equals("Range", ignoreCase = true) ||
+            key.equals("Accept", ignoreCase = true) ||
+            key.equals("Accept-Encoding", ignoreCase = true) ||
+            key.equals("Authorization", ignoreCase = true) ||
+            key.equals("Cookie", ignoreCase = true) ||
+            key.equals("Proxy-Authorization", ignoreCase = true) ||
+            isRestrictedJdkHeader(key)
+        ) {
+            return@forEach
+        }
+        requestBuilder.header(key, value)
+    }
+
+    val request = requestBuilder.build()
+    // Timed so PerfNet shows the probe that holds the attach (it was invisible before).
+    return PerfTelemetry.timedHttp("provider-probe", request.method(), url, { it.statusCode() }) {
+        diagnosticVideoHttpClient.send(request, HttpResponse.BodyHandlers.ofInputStream())
+    }
 }
 
 private fun isRestrictedJdkHeader(name: String): Boolean =

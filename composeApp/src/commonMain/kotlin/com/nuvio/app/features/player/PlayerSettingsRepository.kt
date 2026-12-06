@@ -64,6 +64,8 @@ fun snapToAllowedTimeout(value: Int): Int {
     return bestValue
 }
 
+const val SKIP_AUTO_ACCEPT_MAX_DELAY_SECONDS = 10
+
 data class PlayerSettingsUiState(
     val showLoadingOverlay: Boolean = true,
     val resizeMode: PlayerResizeMode = PlayerResizeMode.Fit,
@@ -115,13 +117,16 @@ data class PlayerSettingsUiState(
     val desktopSourceNotchPosition: DesktopSourceNotchPosition = DesktopSourceNotchPosition.Right,
     // When false the notch only opens Sources on a click, so a pointer crossing that screen edge on
     // its way to another monitor no longer pulls the panel open.
-    val desktopSourceNotchHoverEnabled: Boolean = true,
+    val desktopSourceNotchHoverEnabled: Boolean = false,
     // Where the transient player pills (playback speed, volume, aspect ratio) are drawn.
     val desktopPlayerNotificationPosition: DesktopPlayerNotificationPosition =
-        DesktopPlayerNotificationPosition.Center,
+        DesktopPlayerNotificationPosition.TopCenter,
     val externalPlayerEnabled: Boolean = false,
     val externalPlayerForwardSubtitles: Boolean = false,
-    val externalPlayerId: String? = ExternalPlayerPlatform.defaultPlayerId(),
+    // Null = whatever ExternalPlayerPlatform.defaultPlayerId() finds, worked out when a player is
+    // actually opened. Never probed here: the probe runs reg.exe, and this state is built while
+    // the window's first frame is composing.
+    val externalPlayerId: String? = null,
     val preferredAudioLanguage: String = AudioLanguageOption.DEVICE,
     val secondaryPreferredAudioLanguage: String? = null,
     val preferredSubtitleLanguage: String = SubtitleLanguageOption.DEVICE,
@@ -145,7 +150,7 @@ data class PlayerSettingsUiState(
     val streamPrefetchCacheMinutes: Int = STREAM_PREFETCH_DEFAULT_CACHE_MINUTES,
     val streamPrefetchResolveLinks: Boolean = true,
     val streamCwCacheEnabled: Boolean = true,
-    val preloadNextEpisodeSources: Boolean = false,
+    val preloadNextEpisodeSources: Boolean = true,
     val decoderPriority: Int = 1,
     val nvidiaRtxSuperResolutionEnabled: Boolean = false,
     val nvidiaRtxHdrEnabled: Boolean = false,
@@ -169,6 +174,8 @@ data class PlayerSettingsUiState(
     val skipMovieCreditsToPostCredits: Boolean = false,
     /** Opt-in: outros auto-skipped too, from the sources the auto-accept mode trusts. */
     val skipAutoAcceptOutros: Boolean = false,
+    /** Seconds the skip prompt stays up before an auto-skip happens; 0 skips at once. */
+    val skipAutoAcceptDelaySeconds: Int = 0,
     val stripSdhSubtitles: Boolean = false,
     val automaticSubtitleSyncEnabled: Boolean = true,
     val animeSkipEnabled: Boolean = false,
@@ -283,6 +290,8 @@ data class PlayerSettingsUiState(
     // Free-form mpv options, one `key=value` per line, applied just before mpv_initialize so a
     // power user can override any of Nuvio's built-in options.
     val desktopCustomMpvOptions: String = "",
+    // Free-form CSS appended to the desktop WebView2 player HUD stylesheet on next playback.
+    val desktopCustomPlayerCss: String = "",
     // Curated mpv property overrides chosen from the in-player "Advanced (mpv)" menu (e.g.
     // deband=yes). Applied both at mpv init and at runtime; the raw options box above still wins.
     val desktopMpvPropertyOverrides: Map<String, String> = emptyMap(),
@@ -334,11 +343,11 @@ object PlayerSettingsRepository {
     private var desktopControlIconScalePercent = 0
     private var seekStepSeconds = DefaultSeekStepSeconds
     private var desktopSourceNotchPosition = DesktopSourceNotchPosition.Right
-    private var desktopSourceNotchHoverEnabled = true
-    private var desktopPlayerNotificationPosition = DesktopPlayerNotificationPosition.Center
+    private var desktopSourceNotchHoverEnabled = false
+    private var desktopPlayerNotificationPosition = DesktopPlayerNotificationPosition.TopCenter
     private var externalPlayerEnabled = false
     private var externalPlayerForwardSubtitles = false
-    private var externalPlayerId: String? = ExternalPlayerPlatform.defaultPlayerId()
+    private var externalPlayerId: String? = null
     private var preferredAudioLanguage = AudioLanguageOption.DEVICE
     private var secondaryPreferredAudioLanguage: String? = null
     private var preferredSubtitleLanguage = SubtitleLanguageOption.DEVICE
@@ -356,7 +365,7 @@ object PlayerSettingsRepository {
     private var streamPrefetchCacheMinutes = STREAM_PREFETCH_DEFAULT_CACHE_MINUTES
     private var streamPrefetchResolveLinks = true
     private var streamCwCacheEnabled = true
-    private var preloadNextEpisodeSources = false
+    private var preloadNextEpisodeSources = true
     private var decoderPriority = 1
     private var nvidiaRtxSuperResolutionEnabled = false
     private var nvidiaRtxHdrEnabled = false
@@ -374,6 +383,7 @@ object PlayerSettingsRepository {
     private var skipAutoAcceptMode = SkipAutoAcceptMode.MANUAL
     private var skipMovieCreditsToPostCredits = false
     private var skipAutoAcceptOutros = false
+    private var skipAutoAcceptDelaySeconds = 0
     private var stripSdhSubtitles = false
     private var automaticSubtitleSyncEnabled = true
     private var animeSkipEnabled = false
@@ -446,6 +456,7 @@ object PlayerSettingsRepository {
     private var desktopRateLimitReconnectSecondDelaySeconds = RATE_LIMIT_RECONNECT_SECOND_DEFAULT_SECONDS
     private var desktopMpvConfigMode = DesktopMpvConfigMode.Off
     private var desktopCustomMpvOptions = ""
+    private var desktopCustomPlayerCss = ""
     private var desktopMpvPropertyOverrides: Map<String, String> = emptyMap()
     private var heroTvTrailerEnabled = false
     private var heroTvTrailerDelaySeconds = 5
@@ -496,11 +507,11 @@ object PlayerSettingsRepository {
         desktopControlIconScalePercent = 0
         seekStepSeconds = DefaultSeekStepSeconds
         desktopSourceNotchPosition = DesktopSourceNotchPosition.Right
-        desktopSourceNotchHoverEnabled = true
-        desktopPlayerNotificationPosition = DesktopPlayerNotificationPosition.Center
+        desktopSourceNotchHoverEnabled = false
+        desktopPlayerNotificationPosition = DesktopPlayerNotificationPosition.TopCenter
         externalPlayerEnabled = false
         externalPlayerForwardSubtitles = false
-        externalPlayerId = ExternalPlayerPlatform.defaultPlayerId()
+        externalPlayerId = null
         preferredAudioLanguage = AudioLanguageOption.DEVICE
         secondaryPreferredAudioLanguage = null
         preferredSubtitleLanguage = SubtitleLanguageOption.DEVICE
@@ -518,7 +529,7 @@ object PlayerSettingsRepository {
         streamPrefetchCacheMinutes = STREAM_PREFETCH_DEFAULT_CACHE_MINUTES
         streamPrefetchResolveLinks = true
         streamCwCacheEnabled = true
-        preloadNextEpisodeSources = false
+        preloadNextEpisodeSources = true
         decoderPriority = 1
         nvidiaRtxSuperResolutionEnabled = false
         nvidiaRtxHdrEnabled = false
@@ -536,6 +547,7 @@ object PlayerSettingsRepository {
         skipAutoAcceptMode = SkipAutoAcceptMode.MANUAL
         skipMovieCreditsToPostCredits = false
         skipAutoAcceptOutros = false
+        skipAutoAcceptDelaySeconds = 0
         stripSdhSubtitles = false
         automaticSubtitleSyncEnabled = true
         animeSkipEnabled = false
@@ -607,6 +619,7 @@ object PlayerSettingsRepository {
         desktopRateLimitReconnectSecondDelaySeconds = RATE_LIMIT_RECONNECT_SECOND_DEFAULT_SECONDS
         desktopMpvConfigMode = DesktopMpvConfigMode.Off
         desktopCustomMpvOptions = ""
+        desktopCustomPlayerCss = ""
         desktopMpvPropertyOverrides = emptyMap()
         heroTvTrailerEnabled = false
         heroTvTrailerDelaySeconds = 5
@@ -686,14 +699,14 @@ object PlayerSettingsRepository {
             PlayerSettingsStorage.loadDesktopSourceNotchPosition(),
         )
         desktopSourceNotchHoverEnabled =
-            PlayerSettingsStorage.loadDesktopSourceNotchHoverEnabled() ?: true
+            PlayerSettingsStorage.loadDesktopSourceNotchHoverEnabled() ?: false
         desktopPlayerNotificationPosition = DesktopPlayerNotificationPosition.fromStorage(
             PlayerSettingsStorage.loadDesktopPlayerNotificationPosition(),
         )
         externalPlayerEnabled = PlayerSettingsStorage.loadExternalPlayerEnabled() ?: false
         externalPlayerForwardSubtitles = PlayerSettingsStorage.loadExternalPlayerForwardSubtitles() ?: false
+        // No saved choice stays null (the default player, found when one is opened).
         externalPlayerId = PlayerSettingsStorage.loadExternalPlayerId()
-            ?: ExternalPlayerPlatform.defaultPlayerId()
         preferredAudioLanguage =
             normalizeLanguageCode(PlayerSettingsStorage.loadPreferredAudioLanguage())
                 ?: AudioLanguageOption.DEVICE
@@ -763,7 +776,7 @@ object PlayerSettingsRepository {
             ?: STREAM_PREFETCH_DEFAULT_CACHE_MINUTES
         streamPrefetchResolveLinks = PlayerSettingsStorage.loadStreamPrefetchResolveLinks() ?: true
         streamCwCacheEnabled = PlayerSettingsStorage.loadStreamCwCacheEnabled() ?: true
-        preloadNextEpisodeSources = PlayerSettingsStorage.loadPreloadNextEpisodeSources() ?: false
+        preloadNextEpisodeSources = PlayerSettingsStorage.loadPreloadNextEpisodeSources() ?: true
         streamReuseLastLinkCacheHours = PlayerSettingsStorage.loadStreamReuseLastLinkCacheHours() ?: 24
         decoderPriority = PlayerSettingsStorage.loadDecoderPriority() ?: 1
         nvidiaRtxSuperResolutionEnabled = PlayerSettingsStorage.loadNvidiaRtxSuperResolutionEnabled() ?: false
@@ -807,6 +820,8 @@ object PlayerSettingsRepository {
             ?: SkipAutoAcceptMode.MANUAL
         skipMovieCreditsToPostCredits = PlayerSettingsStorage.loadSkipMovieCreditsToPostCredits() ?: false
         skipAutoAcceptOutros = PlayerSettingsStorage.loadSkipAutoAcceptOutros() ?: false
+        skipAutoAcceptDelaySeconds = (PlayerSettingsStorage.loadSkipAutoAcceptDelaySeconds() ?: 0)
+            .coerceIn(0, SKIP_AUTO_ACCEPT_MAX_DELAY_SECONDS)
         stripSdhSubtitles = PlayerSettingsStorage.loadStripSdhSubtitles() ?: false
         automaticSubtitleSyncEnabled = PlayerSettingsStorage.loadAutomaticSubtitleSyncEnabled() ?: true
         animeSkipEnabled = PlayerSettingsStorage.loadAnimeSkipEnabled() ?: false
@@ -943,6 +958,7 @@ object PlayerSettingsRepository {
                 ?.takeIf { it in RATE_LIMIT_RECONNECT_DELAY_VALUES }
                 ?: RATE_LIMIT_RECONNECT_SECOND_DEFAULT_SECONDS
         desktopCustomMpvOptions = PlayerSettingsStorage.loadDesktopCustomMpvOptions().orEmpty()
+        desktopCustomPlayerCss = PlayerSettingsStorage.loadDesktopCustomPlayerCss().orEmpty()
         desktopMpvConfigMode = PlayerSettingsStorage.loadDesktopMpvConfigMode()
             ?.let { runCatching { DesktopMpvConfigMode.valueOf(it) }.getOrNull() }
             // Preserve pre-mode installations which already relied on raw overrides.
@@ -1559,6 +1575,15 @@ object PlayerSettingsRepository {
         PlayerSettingsStorage.saveSkipAutoAcceptOutros(enabled)
     }
 
+    fun setSkipAutoAcceptDelaySeconds(seconds: Int) {
+        ensureLoaded()
+        val clamped = seconds.coerceIn(0, SKIP_AUTO_ACCEPT_MAX_DELAY_SECONDS)
+        if (skipAutoAcceptDelaySeconds == clamped) return
+        skipAutoAcceptDelaySeconds = clamped
+        publish()
+        PlayerSettingsStorage.saveSkipAutoAcceptDelaySeconds(clamped)
+    }
+
     fun setSkipMovieCreditsToPostCredits(enabled: Boolean) {
         ensureLoaded()
         if (skipMovieCreditsToPostCredits == enabled) return
@@ -1963,6 +1988,7 @@ object PlayerSettingsRepository {
             skipAutoAcceptMode = skipAutoAcceptMode,
             skipMovieCreditsToPostCredits = skipMovieCreditsToPostCredits,
             skipAutoAcceptOutros = skipAutoAcceptOutros,
+            skipAutoAcceptDelaySeconds = skipAutoAcceptDelaySeconds,
             stripSdhSubtitles = stripSdhSubtitles,
             automaticSubtitleSyncEnabled = automaticSubtitleSyncEnabled,
             animeSkipEnabled = animeSkipEnabled,
@@ -2034,6 +2060,7 @@ object PlayerSettingsRepository {
             desktopRateLimitReconnectSecondDelaySeconds = desktopRateLimitReconnectSecondDelaySeconds,
             desktopMpvConfigMode = desktopMpvConfigMode,
             desktopCustomMpvOptions = desktopCustomMpvOptions,
+            desktopCustomPlayerCss = desktopCustomPlayerCss,
             desktopMpvPropertyOverrides = desktopMpvPropertyOverrides,
             heroTvTrailerEnabled = heroTvTrailerEnabled,
             heroTvTrailerDelaySeconds = heroTvTrailerDelaySeconds,
@@ -2367,6 +2394,14 @@ object PlayerSettingsRepository {
         desktopCustomMpvOptions = options
         publish()
         PlayerSettingsStorage.saveDesktopCustomMpvOptions(options)
+    }
+
+    fun setDesktopCustomPlayerCss(css: String) {
+        ensureLoaded()
+        if (desktopCustomPlayerCss == css) return
+        desktopCustomPlayerCss = css
+        publish()
+        PlayerSettingsStorage.saveDesktopCustomPlayerCss(css)
     }
 
     fun setDesktopMpvConfigMode(mode: DesktopMpvConfigMode) {

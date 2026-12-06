@@ -1,6 +1,7 @@
 package com.nuvio.app.features.cast
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.player.ExternalProcessArgs
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -34,8 +35,13 @@ internal object Ffmpeg {
             ?.also { ffmpegLog.i { "Found $exe at ${it.absolutePath}" } }
     }
 
-    /** Input options carrying the stream's request headers (User-Agent has its own switch). */
-    fun inputHeaderArgs(headers: Map<String, String>): List<String> = buildList {
+    /**
+     * Input options carrying the stream's request headers (User-Agent has its own switch). A header
+     * with a quote or line break is left out: it would end its argument early and hand ffmpeg the
+     * rest as switches of its own (see [ExternalProcessArgs]).
+     */
+    fun inputHeaderArgs(rawHeaders: Map<String, String>): List<String> = buildList {
+        val headers = ExternalProcessArgs.safeHeaders(rawHeaders)
         headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.let {
             add("-user_agent")
             add(it.value)
@@ -71,6 +77,7 @@ internal object Ffmpeg {
      */
     fun startRemux(url: String, headers: Map<String, String>, startS: Double): Process {
         val exe = ffmpeg ?: error("ffmpeg is not installed")
+        require(ExternalProcessArgs.isSafe(url)) { "stream address holds a quote or control character" }
         val command = buildList {
             add(exe.absolutePath)
             addAll(listOf("-hide_banner", "-nostdin", "-v", "error"))
@@ -88,7 +95,8 @@ internal object Ffmpeg {
 
     private fun runProbe(args: List<String>, url: String, headers: Map<String, String>): String? {
         val exe = ffprobe ?: return null
-        val command = listOf(exe.absolutePath, "-v", "error") + inputHeaderArgs(headers) + args + url
+        if (!ExternalProcessArgs.isSafe(url)) return null
+        val command = listOf(exe.absolutePath, "-v", "error") + inputHeaderArgs(headers) + args + listOf("-i", url)
         return runCatching {
             val process = ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start()
             val output = process.inputStream.bufferedReader().readText()

@@ -4,6 +4,8 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.httpGetTextWithHeaders
 import com.nuvio.app.features.tmdb.TmdbService
 import com.nuvio.app.features.addons.httpRequestRaw
+import com.nuvio.app.features.watchprogress.WatchProgressClock
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
@@ -54,16 +56,26 @@ object TvdbImageService {
     private var loginRetryAfterMs: Long = 0L
     private const val LOGIN_RETRY_AFTER_MS = 60_000L
 
+    // Access-ordered, so even a read reorders the map: synchronized as well as behind each cache's
+    // mutex, because clearCache() is not suspending and clears them without taking the mutexes.
+    private fun <K, V> boundedLruMap(maxEntries: Int): MutableMap<K, V> =
+        java.util.Collections.synchronizedMap(
+            object : LinkedHashMap<K, V>(32, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+                    size > maxEntries
+            },
+        )
+
     // Image cache keyed by "tvdb:{numericId}"
-    private val imageCache = mutableMapOf<String, TvdbImages>()
+    private val imageCache = boundedLruMap<String, TvdbImages>(500)
     private val imageCacheMutex = Mutex()
 
     // Remote-ID → TVDB-numeric-ID cache (avoids repeat /search calls)
-    private val remoteIdCache = mutableMapOf<String, String>()
+    private val remoteIdCache = boundedLruMap<String, String>(1000)
     private val remoteIdCacheMutex = Mutex()
 
     // TVDB-numeric-ID → IMDB-ID cache (avoids repeat /extended calls)
-    private val imdbIdCache = mutableMapOf<String, String>()
+    private val imdbIdCache = boundedLruMap<String, String>(1000)
     private val imdbIdCacheMutex = Mutex()
 
     /**
@@ -77,13 +89,55 @@ object TvdbImageService {
 
     // TVDB-numeric-ID → air schedule cache; a failed lookup is cached too (as null) so a series
     // with no schedule costs one /extended call per run, not one per meta fetch.
-    private val airScheduleCache = mutableMapOf<String, TvdbAirSchedule?>()
+    private val airScheduleCache = boundedLruMap<String, TvdbAirSchedule?>(500)
     private val airScheduleCacheMutex = Mutex()
 
     /** Pre-warms the TVDB auth token so it is cached before any image fetch needs it. */
     suspend fun warmToken() {
         val apiKey = TvdbSettingsRepository.snapshot().apiKey.trim().takeIf(String::isNotBlank) ?: return
         acquireToken(apiKey) // no-op if already cached
+    }
+
+    // Shared single-flight + short-lived cache for `/series/{id}/extended` and `/movies/{id}/extended`
+    // so resolveImdbId, fetchAirSchedule and fetchCharacters opening a Details page share one trip.
+    // Kept small (16): each raw `/extended` response can be hundreds of KB of artwork/character JSON.
+    private val extendedMutex = Mutex()
+    private val extendedInFlight = mutableMapOf<String, kotlinx.coroutines.Deferred<String?>>()
+    private val extendedCache = object : LinkedHashMap<String, Pair<Long, String>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, String>>?): Boolean = size > 16
+    }
+    private val extendedScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+    )
+
+    private suspend fun fetchExtendedBody(endpoint: String, token: String): String? {
+        val now = WatchProgressClock.nowEpochMs()
+        extendedMutex.withLock {
+            extendedCache[endpoint]?.takeIf { now - it.first < 5 * 60_000L }?.let { return it.second }
+        }
+        val deferred = extendedMutex.withLock {
+            extendedInFlight.getOrPut(endpoint) {
+                extendedScope.async {
+                    try {
+                        val body = runCatching {
+                            httpGetTextWithHeaders("$BASE_URL/$endpoint", authHeaders(token))
+                        }.onFailure { log.w { "TVDB extended fetch failed for $endpoint: ${it.message}" } }
+                            .getOrNull()
+                        if (body != null) {
+                            extendedMutex.withLock { extendedCache[endpoint] = WatchProgressClock.nowEpochMs() to body }
+                        }
+                        body
+                    } finally {
+                        // Even when cancelled, as the debrid single-flight does: a Deferred left in the map would be
+                        // awaited by every later caller for this endpoint.
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            extendedMutex.withLock { extendedInFlight.remove(endpoint) }
+                        }
+                    }
+                }
+            }
+        }
+        return deferred.await()
     }
 
     /**
@@ -97,10 +151,7 @@ object TvdbImageService {
         imdbIdCacheMutex.withLock { imdbIdCache[tvdbId] }?.let { return it }
         val token = acquireToken(apiKey) ?: return null
         val endpoint = if (isTvType(type)) "series" else "movies"
-        val body = runCatching {
-            httpGetTextWithHeaders("$BASE_URL/$endpoint/$tvdbId/extended", authHeaders(token))
-        }.onFailure { log.w { "TVDB extended fetch failed for $endpoint/$tvdbId: ${it.message}" } }
-            .getOrNull() ?: return null
+        val body = fetchExtendedBody("$endpoint/$tvdbId/extended", token) ?: return null
 
         val imdbId = runCatching {
             json.decodeFromString<TvdbExtendedResponse>(body)
@@ -128,7 +179,7 @@ object TvdbImageService {
         }
         val token = acquireToken(apiKey) ?: return null
         val schedule = runCatching {
-            val body = httpGetTextWithHeaders("$BASE_URL/series/$tvdbId/extended", authHeaders(token))
+            val body = fetchExtendedBody("series/$tvdbId/extended", token) ?: return@runCatching null
             val data = json.decodeFromString<TvdbExtendedResponse>(body).data
             TvdbAirSchedule(
                 airsTime = data?.airsTime?.trim()?.takeIf(String::isNotBlank),
@@ -166,9 +217,8 @@ object TvdbImageService {
                 ).data.firstOrNull()?.movie?.id ?: return emptyList()
                 "movies/$found/extended"
             }
-            json.decodeFromString<TvdbCharactersResponse>(
-                httpGetTextWithHeaders("$BASE_URL/$endpoint", authHeaders(token)),
-            ).data?.characters.orEmpty()
+            val body = fetchExtendedBody(endpoint, token) ?: return emptyList()
+            json.decodeFromString<TvdbCharactersResponse>(body).data?.characters.orEmpty()
                 .filter { (it.peopleType.equals("Actor", ignoreCase = true) || it.type == 3) && !it.image.isNullOrBlank() }
                 .map { TvdbCharacter(person = it.personName.orEmpty(), character = it.name.orEmpty(), image = it.image!!) }
         }.onFailure { log.w { "TVDB characters failed for $type/$id: ${it.message}" } }

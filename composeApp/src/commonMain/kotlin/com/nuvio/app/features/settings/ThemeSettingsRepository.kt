@@ -2,6 +2,8 @@ package com.nuvio.app.features.settings
 
 import com.nuvio.app.core.ui.AccentGradientDirection
 import com.nuvio.app.core.ui.AppTheme
+import com.nuvio.app.core.ui.BrowsePageBackgroundMode
+import com.nuvio.app.features.home.HomeDisplayMode
 import com.nuvio.app.core.ui.NativeTabBridge
 import com.nuvio.app.core.ui.HoldToSelect
 import com.nuvio.app.core.ui.WasdNavigation
@@ -32,6 +34,9 @@ data class CustomThemeSettings(
 
 const val DEFAULT_APP_FONT_SCALE_PERCENT = 100
 val APP_FONT_SCALE_PERCENT_RANGE = 70..130
+/** Off by default (2026-11-23): an opt-in look. 50 is the poster Glow highlight's own strength. */
+const val DEFAULT_NAV_BAR_GLOW_PERCENT = 0
+val NAV_BAR_GLOW_PERCENT_RANGE = 0..100
 
 object ThemeSettingsRepository {
     private val _selectedTheme = MutableStateFlow(AppTheme.OCEAN)
@@ -45,6 +50,15 @@ object ThemeSettingsRepository {
 
     private val _amoledEnabled = MutableStateFlow(false)
     val amoledEnabled: StateFlow<Boolean> = _amoledEnabled.asStateFlow()
+
+    private val _browsePageBackgroundMode = MutableStateFlow(BrowsePageBackgroundMode.Default)
+    val browsePageBackgroundMode: StateFlow<BrowsePageBackgroundMode> =
+        _browsePageBackgroundMode.asStateFlow()
+
+    private val _browsePageBackgroundHomeStyles = MutableStateFlow(DefaultBrowsePageBackgroundHomeStyles)
+    /** The Home styles (Basic, Adaptive, TV Mode) whose browsing pages draw [browsePageBackgroundMode]. */
+    val browsePageBackgroundHomeStyles: StateFlow<Set<HomeDisplayMode>> =
+        _browsePageBackgroundHomeStyles.asStateFlow()
 
     private val _liquidGlassNativeTabBarEnabled = MutableStateFlow(false)
     val liquidGlassNativeTabBarEnabled: StateFlow<Boolean> = _liquidGlassNativeTabBarEnabled.asStateFlow()
@@ -82,7 +96,7 @@ object ThemeSettingsRepository {
     private val _desktopAppUiScalePercent = MutableStateFlow(0)
     val desktopAppUiScalePercent: StateFlow<Int> = _desktopAppUiScalePercent.asStateFlow()
 
-    private val _desktopAppUiScaleAppliesToDetails = MutableStateFlow(true)
+    private val _desktopAppUiScaleAppliesToDetails = MutableStateFlow(false)
     val desktopAppUiScaleAppliesToDetails: StateFlow<Boolean> = _desktopAppUiScaleAppliesToDetails.asStateFlow()
 
     // "" means the bundled JetBrains Sans. Any other value is an installed system family name,
@@ -95,18 +109,29 @@ object ThemeSettingsRepository {
     private val _appFontScalePercent = MutableStateFlow(DEFAULT_APP_FONT_SCALE_PERCENT)
     val appFontScalePercent: StateFlow<Int> = _appFontScalePercent.asStateFlow()
 
+    // The floating top bar's accent bloom (fork:navbar-glow), 0 (off: the plain bar) to 100.
+    private val _navBarGlowPercent = MutableStateFlow(DEFAULT_NAV_BAR_GLOW_PERCENT)
+    val navBarGlowPercent: StateFlow<Int> = _navBarGlowPercent.asStateFlow()
+
     private val _selectedAppLanguage = MutableStateFlow(AppLanguage.ENGLISH)
     val selectedAppLanguage: StateFlow<AppLanguage> = _selectedAppLanguage.asStateFlow()
 
+    private val loadLock = Any()
+    @Volatile
     private var hasLoaded = false
 
     fun ensureLoaded() {
         if (hasLoaded) return
-        loadFromDisk()
+        synchronized(loadLock) {
+            if (hasLoaded) return
+            loadFromDisk()
+        }
     }
 
     fun onProfileChanged() {
-        loadFromDisk()
+        synchronized(loadLock) {
+            loadFromDisk()
+        }
     }
 
     fun clearLocalState() {
@@ -115,6 +140,8 @@ object ThemeSettingsRepository {
         _customTheme.value = CustomThemeSettings()
         _accentGradientDirection.value = AccentGradientDirection.Default
         _amoledEnabled.value = false
+        _browsePageBackgroundMode.value = BrowsePageBackgroundMode.Default
+        _browsePageBackgroundHomeStyles.value = DefaultBrowsePageBackgroundHomeStyles
         _liquidGlassNativeTabBarEnabled.value = false
         _desktopColumnGuidesVisible.value = false
         _desktopSettingsFullWidth.value = false
@@ -127,11 +154,12 @@ object ThemeSettingsRepository {
         _desktopDiscoverTabVisible.value = true
         _desktopSidebarItemsTop.value = false
         _desktopAppUiScalePercent.value = 0
-        _desktopAppUiScaleAppliesToDetails.value = true
+        _desktopAppUiScaleAppliesToDetails.value = false
         NativeTabBridge.publishAccentColor(ThemeColors.Ocean.nativeAccentHex)
         NativeTabBridge.publishLiquidGlassEnabled(false)
         _appFontFamily.value = ""
         _appFontScalePercent.value = DEFAULT_APP_FONT_SCALE_PERCENT
+        _navBarGlowPercent.value = DEFAULT_NAV_BAR_GLOW_PERCENT
         _selectedAppLanguage.value = AppLanguage.ENGLISH
     }
 
@@ -173,6 +201,11 @@ object ThemeSettingsRepository {
         _accentGradientDirection.value =
             AccentGradientDirection.fromStorageOrDefault(ThemeSettingsStorage.loadAccentGradientDirection())
         _amoledEnabled.value = ThemeSettingsStorage.loadAmoledEnabled() ?: false
+        _browsePageBackgroundMode.value = BrowsePageBackgroundMode.fromStorageOrDefault(
+            ThemeSettingsStorage.loadBrowsePageBackgroundMode(),
+        )
+        _browsePageBackgroundHomeStyles.value =
+            parseBrowsePageBackgroundHomeStyles(ThemeSettingsStorage.loadBrowsePageBackgroundHomeStyles())
         val liquidGlassEnabled = ThemeSettingsStorage.loadLiquidGlassNativeTabBarEnabled() ?: false
         _liquidGlassNativeTabBarEnabled.value = liquidGlassEnabled
         NativeTabBridge.publishLiquidGlassEnabled(liquidGlassEnabled)
@@ -193,10 +226,12 @@ object ThemeSettingsRepository {
         _desktopAppUiScalePercent.value =
             ThemeSettingsStorage.loadDesktopAppUiScalePercent()?.coerceIn(-50, 50) ?: 0
         _desktopAppUiScaleAppliesToDetails.value =
-            ThemeSettingsStorage.loadDesktopAppUiScaleAppliesToDetails() ?: true
+            ThemeSettingsStorage.loadDesktopAppUiScaleAppliesToDetails() ?: false
         _appFontFamily.value = ThemeSettingsStorage.loadAppFontFamily()?.trim().orEmpty()
         _appFontScalePercent.value = ThemeSettingsStorage.loadAppFontScalePercent()
             ?.coerceIn(APP_FONT_SCALE_PERCENT_RANGE) ?: DEFAULT_APP_FONT_SCALE_PERCENT
+        _navBarGlowPercent.value = ThemeSettingsStorage.loadNavBarGlowPercent()
+            ?.coerceIn(NAV_BAR_GLOW_PERCENT_RANGE) ?: DEFAULT_NAV_BAR_GLOW_PERCENT
         val appLanguage = AppLanguage.fromCode(ThemeSettingsStorage.loadSelectedAppLanguage())
         ThemeSettingsStorage.applySelectedAppLanguage(appLanguage.code)
         _selectedAppLanguage.value = appLanguage
@@ -285,6 +320,21 @@ object ThemeSettingsRepository {
         if (_amoledEnabled.value == enabled) return
         _amoledEnabled.value = enabled
         ThemeSettingsStorage.saveAmoledEnabled(enabled)
+    }
+
+    fun setBrowsePageBackgroundMode(mode: BrowsePageBackgroundMode) {
+        ensureLoaded()
+        if (_browsePageBackgroundMode.value == mode) return
+        _browsePageBackgroundMode.value = mode
+        ThemeSettingsStorage.saveBrowsePageBackgroundMode(mode.name)
+    }
+
+    fun toggleBrowsePageBackgroundHomeStyle(style: HomeDisplayMode) {
+        ensureLoaded()
+        val current = _browsePageBackgroundHomeStyles.value
+        val next = if (style in current) current - style else current + style
+        _browsePageBackgroundHomeStyles.value = next
+        ThemeSettingsStorage.saveBrowsePageBackgroundHomeStyles(formatBrowsePageBackgroundHomeStyles(next))
     }
 
     fun setLiquidGlassNativeTabBar(enabled: Boolean) {
@@ -385,6 +435,14 @@ object ThemeSettingsRepository {
         if (_appFontFamily.value == next) return
         _appFontFamily.value = next
         ThemeSettingsStorage.saveAppFontFamily(next)
+    }
+
+    fun setNavBarGlowPercent(percent: Int) {
+        ensureLoaded()
+        val next = percent.coerceIn(NAV_BAR_GLOW_PERCENT_RANGE)
+        if (_navBarGlowPercent.value == next) return
+        _navBarGlowPercent.value = next
+        ThemeSettingsStorage.saveNavBarGlowPercent(next)
     }
 
     fun setAppFontScalePercent(percent: Int) {

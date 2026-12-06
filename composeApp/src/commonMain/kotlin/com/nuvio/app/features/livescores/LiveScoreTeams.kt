@@ -28,7 +28,7 @@ object LiveScoreTeams {
                             body = "",
                             callTimeoutMs = 12_000L,
                         )
-                        if (response.status in 200..299) parseEspnTeams(response.body, competition.sport) else emptyList()
+                        if (response.status in 200..299) parseEspnTeams(response.body, competition.sport, competition.key) else emptyList()
                     }.getOrDefault(emptyList())
                 }
             }.flatMap { it.await() }

@@ -54,6 +54,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioAsyncImage
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.selectionTextColor
 import kotlinx.coroutines.delay
 
 /*
@@ -189,7 +190,7 @@ private fun ReminderBanner(card: IptvReminderEngine.Card, height: Int, buttons: 
                         countdown(reminder.startMs, now),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = tokens.colors.accent,
+                        color = tokens.colors.selectionTextColor(),
                         maxLines = 1,
                     )
                 }

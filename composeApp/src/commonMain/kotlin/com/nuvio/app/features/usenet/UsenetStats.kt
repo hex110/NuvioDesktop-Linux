@@ -39,6 +39,7 @@ data class IndexerStats(
     /** Searches for a title, each of which can take several requests. */
     val searches: Long = 0,
     val searchMs: Long = 0,
+    val slowestSearchMs: Long = 0,
     val failedSearches: Long = 0,
     val emptySearches: Long = 0,
     val releases: Long = 0,
@@ -313,6 +314,7 @@ object UsenetStats {
             it.copy(
                 searches = it.searches + 1,
                 searchMs = it.searchMs + elapsedMs,
+                slowestSearchMs = maxOf(it.slowestSearchMs, elapsedMs),
                 failedSearches = it.failedSearches + if (releases == null) 1 else 0,
                 emptySearches = it.emptySearches + if (releases == 0) 1 else 0,
                 releases = it.releases + (releases ?: 0),
@@ -361,6 +363,30 @@ object UsenetStats {
         sessions[sessionId] = providerIds to null
     }
 
+    /**
+     * Records a failed open before a session was created (most commonly missing articles / 430
+     * during startup probing) so the provider's missing/error counts reflect it instead of staying
+     * at 0%.
+     */
+    internal fun providerOpenFailed(providerIds: List<String>, incomplete: Boolean) {
+        if (providerIds.isEmpty()) return
+        val at = now()
+        change { initial ->
+            var book = initial
+            providerIds.forEach { id ->
+                book = book.provider(id) {
+                    it.copy(
+                        missing = it.missing + if (incomplete) 1 else 0,
+                        errors = it.errors + if (incomplete) 0 else 1,
+                        sessions = it.sessions + 1,
+                        lastUsed = at,
+                    )
+                }
+            }
+            book
+        }
+    }
+
     internal fun sessionCounters(sessionId: String, diagnostics: JsonObject?) {
         val current = providerCounters(diagnostics).takeIf { it.isNotEmpty() } ?: return
         // The failure watcher and the seek probe both read diagnostics, so answers can cross:
@@ -375,13 +401,30 @@ object UsenetStats {
     }
 
     internal fun sessionClosed(sessionId: String) {
-        synchronized(sessions) { sessions.remove(sessionId) }
+        val removed = synchronized(sessions) { sessions.remove(sessionId) != null }
+        if (removed) flushPendingSave()
+    }
+
+    private fun flushPendingSave() {
+        val hadPending = synchronized(this) {
+            val active = saveJob?.isActive == true
+            saveJob?.cancel()
+            saveJob = null
+            active
+        }
+        if (hadPending) {
+            scope.launch {
+                runCatching { UsenetStorage.saveStats(json.encodeToString(UsenetStatsBook.serializer(), state.value)) }
+            }
+        }
     }
 
     private fun progress(counters: Map<Int, ProviderCounters>) = counters.values.sumOf { it.articles + it.missing + it.errors }
 
     private fun now() = System.currentTimeMillis()
 
-    private const val SAVE_DELAY_MS = 3_000L
+    // Diagnostics run periodically during playback; 3 s caused 10 JSON encodes + disk flushes every
+    // 30 s for the whole movie. 30 s (plus an immediate flush on session close) keeps stats fresh.
+    private const val SAVE_DELAY_MS = 30_000L
     private const val MAX_ORIGINS = 5_000
 }

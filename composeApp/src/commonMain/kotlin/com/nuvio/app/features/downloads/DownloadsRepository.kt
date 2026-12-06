@@ -1,6 +1,10 @@
 package com.nuvio.app.features.downloads
 
 import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.streams.StreamLinkCacheRepository
+import com.nuvio.app.features.usenet.UsenetEngine
+import com.nuvio.app.features.usenet.UsenetPreparationException
+import kotlinx.coroutines.CancellationException
 import com.nuvio.app.features.locallibrary.LocalLibraryRepository
 import com.nuvio.app.features.metadata.migrateLegacyAnimeContentId
 import com.nuvio.app.features.metadata.migrateLegacyAnimeVideoId
@@ -36,6 +40,7 @@ object DownloadsRepository {
     // second time under a load already in flight.
     private val loadLock = Any()
     private val fileResolveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val usenetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var fileResolveJob: Job? = null
 
     fun ensureLoaded() {
@@ -46,7 +51,15 @@ object DownloadsRepository {
     }
 
     fun onProfileChanged() {
-        synchronized(loadLock) { loadFromDisk() }
+        // Invalidate lazily rather than reading the store and stat-ing files on the profile-switch
+        // thread: warmProfileDeferredRepositories loads this on Dispatchers.IO after Home is up,
+        // and every caller that touches downloads first goes through ensureLoaded().
+        synchronized(loadLock) {
+            fileResolveJob?.cancel()
+            fileResolveJob = null
+            hasLoaded = false
+            _uiState.value = DownloadsUiState()
+        }
     }
 
     fun clearLocalState() {
@@ -154,12 +167,25 @@ object DownloadsRepository {
         val destinationDir = destinationDirOverride?.trim()?.takeIf { it.isNotEmpty() }
             ?: return DownloadEnqueueResult.MissingDestination
 
-        val sourceUrl = stream.playableDirectUrl
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?: return DownloadEnqueueResult.MissingUrl
+        // A Usenet release not opened yet (a season's queued episodes): the engine opens it when
+        // the download starts, so it is enqueued with no link. Only one Nuvio can open again later,
+        // which leaves out addon rows that bring their own servers.
+        val unopenedUsenet = if (stream.needsUsenetPreparation) {
+            StreamLinkCacheRepository.usenetEntry(stream, null, DownloadsClock.nowEpochMs())
+                ?: return DownloadEnqueueResult.MissingUrl
+        } else {
+            null
+        }
+        val sourceUrl = if (unopenedUsenet != null) {
+            ""
+        } else {
+            stream.playableDirectUrl
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: return DownloadEnqueueResult.MissingUrl
+        }
 
-        if (!sourceUrl.isSupportedDownloadUrl()) {
+        if (unopenedUsenet == null && !sourceUrl.isSupportedDownloadUrl()) {
             return DownloadEnqueueResult.UnsupportedFormat
         }
         if (!stream.isSafeVideoDownloadCandidate(sourceUrl)) {
@@ -200,6 +226,7 @@ object DownloadsRepository {
         if (existing != null) {
             replacedExisting = true
             activeHandles.remove(existing.id)?.cancel()
+            UsenetEngine.releaseDownload(existing.sourceUrl)
             if (!preserveExistingFileUntilSuccess) {
                 DownloadsPlatformDownloader.removeFile(playableLocalFileUri(existing) ?: existing.localFileUri)
             }
@@ -240,6 +267,8 @@ object DownloadsRepository {
             sourceUrl = sourceUrl,
             sourceHeaders = sanitizeRequestHeaders(stream.behaviorHints.proxyHeaders?.request),
             sourceResponseHeaders = sanitizeResponseHeaders(stream.behaviorHints.proxyHeaders?.response),
+            usenetSource = unopenedUsenet
+                ?: if (stream.nzbUrl != null) StreamLinkCacheRepository.usenetEntry(stream, null, now) else null,
             localFileUri = null,
             fileName = fileName,
             destinationDir = destinationDir,
@@ -330,6 +359,7 @@ object DownloadsRepository {
         if (doomed.isEmpty()) return emptySet()
         doomed.forEach { item ->
             activeHandles.remove(item.id)?.cancel()
+            UsenetEngine.releaseDownload(item.sourceUrl)
             DownloadsPlatformDownloader.removePartialFile(item.fileName, item.destinationDir)
         }
         val doomedIds = doomed.mapTo(hashSetOf()) { it.id }
@@ -404,6 +434,7 @@ object DownloadsRepository {
 
         itemsToCancel.forEach { item ->
             activeHandles.remove(item.id)?.cancel()
+            UsenetEngine.releaseDownload(item.sourceUrl)
             DownloadsPlatformDownloader.removeFile(playableLocalFileUri(item) ?: item.localFileUri)
             DownloadsPlatformDownloader.removePartialFile(item.fileName, item.destinationDir)
         }
@@ -532,6 +563,77 @@ object DownloadsRepository {
     }
 
     private fun startDownload(item: DownloadItem) {
+        val usenet = item.usenetSource
+        if (usenet != null && !UsenetEngine.isLiveDownload(item.sourceUrl)) {
+            reopenUsenetThenStart(item, usenet)
+        } else {
+            startTransfer(item)
+        }
+    }
+
+    /**
+     * A Usenet download whose engine session is gone (Nuvio restarted, or the download failed
+     * and is being retried) opens the release again first; the transfer then continues from the
+     * partial file, since the release reads the same bytes in every session.
+     */
+    private fun reopenUsenetThenStart(item: DownloadItem, source: com.nuvio.app.features.streams.CachedStreamLink) {
+        val stream = source.toUsenetStream()
+        if (stream == null) {
+            failItem(item.id, null, isTransient = false)
+            return
+        }
+        lateinit var placeholder: DownloadsTaskHandle
+        val job = usenetScope.launch {
+            val opened = try {
+                UsenetEngine.openForDownload(stream, item.seasonNumber, item.episodeNumber)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (activeHandles[item.id] === placeholder) activeHandles.remove(item.id)
+                // A provider or engine fault says nothing about the release, so the library retries it.
+                val transient = (e as? UsenetPreparationException)?.scope != UsenetPreparationException.Scope.SOURCE
+                failItem(item.id, e.message, isTransient = transient)
+                return@launch
+            }
+            val url = opened.playableDirectUrl
+            val current = _uiState.value.items.firstOrNull { it.id == item.id }
+            if (url == null || current == null || current.status != DownloadStatus.Downloading ||
+                activeHandles[item.id] !== placeholder
+            ) {
+                // Paused, cancelled or replaced while the release was opening.
+                UsenetEngine.releaseDownload(url)
+                if (url == null) failItem(item.id, null, isTransient = true)
+                return@launch
+            }
+            val reopened = current.copy(sourceUrl = url)
+            replaceItem(reopened)
+            persist()
+            startTransfer(reopened)
+        }
+        placeholder = object : DownloadsTaskHandle {
+            override fun cancel() = job.cancel()
+        }
+        activeHandles[item.id] = placeholder
+    }
+
+    private fun failItem(downloadId: String, message: String?, isTransient: Boolean) {
+        mutateItem(downloadId) { current ->
+            if (current.status != DownloadStatus.Downloading) {
+                current
+            } else {
+                current.copy(
+                    status = DownloadStatus.Failed,
+                    bytesPerSecond = null,
+                    errorMessage = message?.takeIf { it.isNotBlank() }
+                        ?: runBlocking { getString(Res.string.download_failed) },
+                    failureIsTransient = isTransient,
+                    updatedAtEpochMs = DownloadsClock.nowEpochMs(),
+                )
+            }
+        }
+    }
+
+    private fun startTransfer(item: DownloadItem) {
         val request = DownloadPlatformRequest(
             sourceUrl = item.sourceUrl,
             sourceHeaders = item.sourceHeaders,
@@ -575,6 +677,7 @@ object DownloadsRepository {
             },
             onSuccess = { localFileUri, totalBytes ->
                 activeHandles.remove(item.id)
+                UsenetEngine.releaseDownload(item.sourceUrl)
                 mutateItem(item.id) { current ->
                     current.copy(
                         status = DownloadStatus.Completed,
@@ -597,19 +700,10 @@ object DownloadsRepository {
             },
             onFailure = { message, isTransient ->
                 activeHandles.remove(item.id)
-                mutateItem(item.id) { current ->
-                    if (current.status != DownloadStatus.Downloading) {
-                        current
-                    } else {
-                        current.copy(
-                            status = DownloadStatus.Failed,
-                            bytesPerSecond = null,
-                            errorMessage = message.ifBlank { runBlocking { getString(Res.string.download_failed) } },
-                            failureIsTransient = isTransient,
-                            updatedAtEpochMs = DownloadsClock.nowEpochMs(),
-                        )
-                    }
-                }
+                val wasRunning = _uiState.value.items.any { it.id == item.id && it.status == DownloadStatus.Downloading }
+                failItem(item.id, message, isTransient)
+                // A pause cancels the transfer too; its session stays for the resume.
+                if (wasRunning) UsenetEngine.releaseDownload(item.sourceUrl)
             },
         )
 

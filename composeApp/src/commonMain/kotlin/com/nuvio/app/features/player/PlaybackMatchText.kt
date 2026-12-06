@@ -46,14 +46,43 @@ internal fun playbackMatchText(facts: PlayingMediaFacts): String = buildList {
     facts.audioLanguage?.takeIf { it.isNotBlank() }?.let(::add)
 }.distinct().joinToString(" ")
 
-/** The badges of [rules] that match what is playing; image badges only, as the HUD shows images. */
-internal fun playerBadges(facts: PlayingMediaFacts, rules: StreamBadgeRules): List<StreamBadge> {
+/**
+ * The badges of [rules] for what is playing; image badges only, as the HUD shows images. What the
+ * decoder reports comes first, and [streamText] (the playing stream's own name, description and
+ * file name, see [PlayingStreamBadgeText]) fills the badge groups it is silent on — see
+ * [StreamBadgeMatcher.matchedPlayerBadges].
+ */
+internal fun playerBadges(
+    facts: PlayingMediaFacts,
+    rules: StreamBadgeRules,
+    streamText: List<String> = emptyList(),
+): List<StreamBadge> {
     val text = playbackMatchText(facts)
-    if (text.isBlank()) return emptyList()
-    // Case-insensitive: the text is ours, so a pack's casing carries no meaning against it.
+    if (text.isBlank() && streamText.isEmpty()) return emptyList()
     return StreamBadgeMatcher
-        .matchedBadges(listOf(text), StreamBadgeMatcher.compile(rules, setOf(RegexOption.IGNORE_CASE)))
+        .matchedPlayerBadges(
+            playbackText = text,
+            // Case-insensitive: the text is ours, so a pack's casing carries no meaning against it.
+            playbackFilters = StreamBadgeMatcher.compile(rules, setOf(RegexOption.IGNORE_CASE)),
+            streamText = streamText,
+            // As the stream card matches it: a pack's casing can matter against an addon's text.
+            streamFilters = if (streamText.isEmpty()) emptyList() else StreamBadgeMatcher.compile(rules),
+        )
         .filter { it.imageURL.isNotBlank() }
+}
+
+/**
+ * The text the playing stream's card was badged from, published by the player screen for the
+ * desktop surface's badge loop, which has no stream of its own. One player plays at a time; the
+ * screen clears it when it leaves, so a trailer opened afterwards is not badged as the stream.
+ */
+internal object PlayingStreamBadgeText {
+    @kotlin.concurrent.Volatile
+    var candidates: List<String> = emptyList()
+
+    fun candidatesFor(stream: com.nuvio.app.features.streams.StreamItem?, title: String, description: String?): List<String> =
+        stream?.let(StreamBadgeMatcher::badgeMatchCandidates)
+            ?: listOfNotNull(title.takeIf { it.isNotBlank() }, description?.takeIf { it.isNotBlank() })
 }
 
 private fun resolutionTokens(width: Int?, height: Int?): List<String> {

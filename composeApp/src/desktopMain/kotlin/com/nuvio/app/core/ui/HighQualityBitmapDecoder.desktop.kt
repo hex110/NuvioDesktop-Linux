@@ -54,8 +54,17 @@ internal class HighQualityBitmapDecoder(
 
             val nothingToReduce = targetWidth >= encoded.width && targetHeight >= encoded.height
             val jpegScaled = if (nothingToReduce) null else decodeJpegEighths(bytes, targetWidth, targetHeight)
+            val maxHeroWidth = ImageCacheSettingsRepository.settings.value.backdropResolution.maxWidthPx
+            // Backdrop Resolution governs hero backdrops only; truly unsized (Size.ORIGINAL) decodes
+            // above UnsizedMaxDecodePx must also honor their cap instead of staying at source size.
+            val unsizedCapped = !options.hasDesktopArtworkDestinationSize() &&
+                maxOf(encoded.width, encoded.height) > UnsizedMaxDecodePx &&
+                (targetWidth < encoded.width || targetHeight < encoded.height)
+            val cappedBelowSource = unsizedCapped ||
+                (maxHeroWidth != null && options.size.isHeroArtworkSize() &&
+                    encoded.width > maxHeroWidth && targetWidth < encoded.width)
             val keepSourceSize = nothingToReduce ||
-                keepsSourceSizeForGpu(encoded.width, encoded.height, targetWidth, targetHeight)
+                (!cappedBelowSource && keepsSourceSizeForGpu(encoded.width, encoded.height, targetWidth, targetHeight))
             val bitmap = if (jpegScaled != null) {
                 if (keepsSourceSizeForGpu(jpegScaled.width, jpegScaled.height, targetWidth, targetHeight)) {
                     jpegScaled
@@ -102,8 +111,16 @@ internal class HighQualityBitmapDecoder(
      * small source being blown up to fill a large request.
      */
     private fun reductionMultiplier(srcWidth: Int, srcHeight: Int, options: Options): Double {
-        val dstWidth = (options.size.width as? Dimension.Pixels)?.px ?: srcWidth
-        val dstHeight = (options.size.height as? Dimension.Pixels)?.px ?: srcHeight
+        val rawWidth = (options.size.width as? Dimension.Pixels)?.px
+        val rawHeight = (options.size.height as? Dimension.Pixels)?.px
+        // Cap truly unsized (Size.ORIGINAL) decodes to 1920 px on the longest side so a stray
+        // unsized 4K backdrop never lands as a 31 MB RGBA bitmap in RAM.
+        val (dstWidth, dstHeight) = if (rawWidth == null && rawHeight == null && maxOf(srcWidth, srcHeight) > UnsizedMaxDecodePx) {
+            val scale = UnsizedMaxDecodePx.toDouble() / maxOf(srcWidth, srcHeight)
+            (srcWidth * scale).roundToInt().coerceAtLeast(1) to (srcHeight * scale).roundToInt().coerceAtLeast(1)
+        } else {
+            (rawWidth ?: srcWidth) to (rawHeight ?: srcHeight)
+        }
         val multiplier = DecodeUtils.computeSizeMultiplier(
             srcWidth = srcWidth,
             srcHeight = srcHeight,
@@ -134,6 +151,7 @@ internal class HighQualityBitmapDecoder(
 // taps in proportion to the ratio it reduces by. Halving while at least 2x of the target remains
 // leaves Lanczos a 2-4x step: simulated at 97% of a straight Lanczos from source, and it keeps a
 // 2000px poster into a 4K TV Mode card at ~30 ms (decode thread) instead of ~65 ms for the full kernel.
+private const val UnsizedMaxDecodePx = 1920
 private const val HalveWhileRatioAtLeast = 2
 
 /**

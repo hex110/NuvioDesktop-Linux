@@ -26,6 +26,23 @@ data class LibraryTitle(
     val isShow: Boolean get() = type == "series" || type == "anime" || type == "tv"
 }
 
+/** A video from the PC's signed-in YouTube account (`YOUTUBE` and `YT_SEARCH_RESULTS` lines). */
+data class YouTubeVideoInfo(
+    val videoId: String,
+    val title: String,
+    val channel: String?,
+    /** "1.2M views • 3 days ago", as YouTube words it. */
+    val details: String?,
+    /** "12:34"; null when YouTube gives no length. */
+    val duration: String?,
+    val thumbnail: String?,
+    /** How much of it the account has watched, 0 to 100; null when unwatched. */
+    val watchedPercent: Int?,
+) {
+    /** The link the PC's OPEN handler plays in its YouTube player. */
+    val watchUrl: String get() = "https://www.youtube.com/watch?v=$videoId"
+}
+
 /** A Continue Watching title on the PC (`CONTINUE` line): a film, or the episode of a show it stopped in. */
 data class ResumeItem(
     val type: String,
@@ -412,6 +429,43 @@ object LibraryLines {
             loading = parts[1] == "1",
             query = RemoteProtocol.decode(parts[2]),
             titles = titles(parts.getOrNull(3)),
+        )
+    }
+
+    /** `YOUTUBE <feed> <ready> <error> <videos>`; mirrors `youtubeFeedLine` in the PC's PhoneRemoteLibraryLines.kt. */
+    fun parseYouTube(line: String): ServerLine? {
+        val parts = line.trim().split(' ')
+        if (parts.size < 4 || parts[0] != "YOUTUBE") return null
+        return ServerLine.YouTube(
+            feed = parts[1],
+            ready = parts[2] == "1",
+            error = field(parts[3]),
+            videos = youtubeVideos(parts.getOrNull(4)),
+        )
+    }
+
+    /** `YT_SEARCH_RESULTS <loading> <query> <error> <videos>`; mirrors `youtubeSearchLine` in the PC's PhoneRemoteLibraryLines.kt. */
+    fun parseYouTubeSearch(line: String): ServerLine? {
+        val parts = line.trim().split(' ')
+        if (parts.size < 4 || parts[0] != "YT_SEARCH_RESULTS") return null
+        return ServerLine.YouTubeSearch(
+            loading = parts[1] == "1",
+            query = RemoteProtocol.decode(parts[2]),
+            error = field(parts[3]),
+            videos = youtubeVideos(parts.getOrNull(4)),
+        )
+    }
+
+    private fun youtubeVideos(field: String?): List<YouTubeVideoInfo> = records(field).mapNotNull { f ->
+        if (f.size < 7) return@mapNotNull null
+        YouTubeVideoInfo(
+            videoId = f[0] ?: return@mapNotNull null,
+            title = f[1] ?: return@mapNotNull null,
+            channel = f[2],
+            details = f[3],
+            duration = f[4],
+            thumbnail = f[5],
+            watchedPercent = f[6]?.toIntOrNull()?.coerceIn(0, 100),
         )
     }
 

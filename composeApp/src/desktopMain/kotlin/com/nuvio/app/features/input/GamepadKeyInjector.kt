@@ -1,5 +1,6 @@
 package com.nuvio.app.features.input
 
+import com.nuvio.app.features.player.AppShortcutAction
 import com.nuvio.app.features.player.AppShortcutsRepository
 import com.nuvio.app.features.player.PlayerShortcutsRepository
 import java.awt.Component
@@ -97,7 +98,11 @@ internal object GamepadKeyInjector {
      */
     private fun resolveKeyCode(target: GamepadTarget): Int? = when (target) {
         is GamepadTarget.FixedKey -> target.keyCode
-        is GamepadTarget.AppAction -> {
+        // Dismiss is Escape wherever it is bound (a rebound key is turned into Escape, DismissKeyRemap), so the pad
+        // sends Escape itself: the bound key could also be a player shortcut, which would win in the player.
+        is GamepadTarget.AppAction -> if (target.action == AppShortcutAction.DismissOverlay) {
+            KeyEvent.VK_ESCAPE
+        } else {
             AppShortcutsRepository.ensureLoaded()
             AppShortcutsRepository.keyCode(target.action)
         }

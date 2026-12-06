@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
@@ -227,6 +228,7 @@ private fun RowDot(
     val tokens = MaterialTheme.nuvio
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
+    val currentOnClick by rememberUpdatedState(onClick)
 
     val baseColor = dot.markerColor ?: tokens.colors.textPrimary
     val targetColor = when {
@@ -250,8 +252,10 @@ private fun RowDot(
             .hoverable(interactionSource)
             .onPointerEvent(PointerEventType.Enter) { onHoverChanged(true) }
             .onPointerEvent(PointerEventType.Exit) { onHoverChanged(false) }
-            .pointerInput(onClick) {
-                detectTapGestures(onTap = { onClick() })
+            // Keyed on Unit: the caller's lambda is new on every recomposition, and restarting the
+            // detector between press and release dropped the tap.
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { currentOnClick() })
             },
         contentAlignment = Alignment.Center,
     ) {

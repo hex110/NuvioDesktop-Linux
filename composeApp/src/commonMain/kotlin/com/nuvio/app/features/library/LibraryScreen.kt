@@ -141,10 +141,12 @@ fun LibraryScreen(
     onNavigateToHome: (() -> Unit)? = null,
     onCalendarClick: (() -> Unit)? = null,
 ) {
-    val uiState by remember {
-        LibraryRepository.ensureLoaded()
-        LibraryRepository.uiState
-    }.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.Default) {
+            LibraryRepository.ensureLoaded()
+        }
+    }
+    val uiState by LibraryRepository.uiState.collectAsStateWithLifecycle()
     val cloudUiState by CloudLibraryRepository.uiState.collectAsStateWithLifecycle()
     val cloudSettings by remember {
         DebridSettingsRepository.ensureLoaded()
@@ -259,8 +261,10 @@ fun LibraryScreen(
         cloudSettings.cloudLibraryWindow,
         cloudSettings.providerApiKeys,
     ) {
+        // Every mode, not only Cloud: the other views list the cloud sections too, and the listing is no
+        // longer fetched at launch (LibraryRepository.ensureLoaded). A no-op once it is loaded.
+        CloudLibraryRepository.ensureLoaded()
         if (sourceMode == LibraryViewMode.Cloud) {
-            CloudLibraryRepository.ensureLoaded()
             selectedCloudItemKey = null
         }
     }

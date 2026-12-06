@@ -77,6 +77,8 @@ internal data class FirstRunWizardDraft(
     val trailerInSearchEnabled: Boolean = true,
     /** -50..50, as Settings > Appearance > App UI Scale. */
     val uiScalePercent: Int = 0,
+    /** Settings > Video & Audio > Steady frame pacing (VRR). Off by default: it costs GPU. */
+    val steadyFramePacingEnabled: Boolean = false,
     val discoverPanel: Boolean = true,
     val tonightPanel: Boolean = true,
     val liveTvPanel: Boolean = false,

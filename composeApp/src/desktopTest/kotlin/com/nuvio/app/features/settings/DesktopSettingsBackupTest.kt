@@ -1,12 +1,37 @@
 package com.nuvio.app.features.settings
 
+import java.nio.file.Files
 import java.util.Properties
+import kotlin.io.path.deleteRecursively
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DesktopSettingsBackupTest {
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @Test
+    fun `credential-free backup leaves out the phone remote pin and paired tokens`() {
+        val directory = Files.createTempDirectory("nuvio-backup-test")
+        try {
+            val store = directory.resolve("nuvio_phone_remote.properties")
+            Files.newOutputStream(store).use { output ->
+                Properties().apply {
+                    setProperty("enabled", "true")
+                    setProperty("pin", "123456")
+                    setProperty("paired_devices", "[\"0123456789abcdef0123456789abcdef|Pixel\"]")
+                }.store(output, null)
+            }
+
+            assertNull(settingsPropertiesForBackup(store, includeCredentials = false))
+            assertNotNull(settingsPropertiesForBackup(store, includeCredentials = true))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Test
     fun removesCredentialKeysAtPropertyAndNestedJsonLevels() {
         val source = Properties().apply {

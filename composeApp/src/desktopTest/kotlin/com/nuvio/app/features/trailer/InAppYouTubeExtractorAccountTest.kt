@@ -62,7 +62,96 @@ class InAppYouTubeExtractorAccountTest {
 
         val unavailable = assertIs<TrailerResolution.Unavailable>(result)
         assertEquals(TrailerUnavailableReason.AGE_RESTRICTED, unavailable.reason)
+        assertEquals(false, unavailable.accountTried)
         assertTrue(youtube.playerHeaders.none { "cookie" in it }, "no account, so no cookie: ${youtube.playerHeaders}")
+    }
+
+    @Test
+    fun aRefusalThatSurvivesTheAccountSaysTheAccountWasTried(): Unit = runBlocking {
+        // A session Google no longer accepts: the account's requests are refused like anonymous ones.
+        val refusing = object {
+            suspend fun request(
+                url: String,
+                method: String,
+                headers: Map<String, String>,
+                body: String?,
+                timeoutMillis: Long,
+            ): TrailerRequestResponse {
+                val text = when {
+                    url.startsWith("https://www.youtube.com/watch") -> WATCH_PAGE
+                    url.startsWith("https://www.youtube.com/youtubei/v1/player") ->
+                        """{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}"""
+                    else -> return TrailerRequestResponse(ok = false, status = 404, statusText = "HTTP 404", url = url, body = "")
+                }
+                return TrailerRequestResponse(ok = true, status = 200, statusText = "HTTP 200", url = url, body = text)
+            }
+        }
+        val extractor = InAppYouTubeExtractor(performRequest = refusing::request, nowMs = { 1_000_000L }).apply {
+            accountHeaders = { mapOf("cookie" to "SAPISID=abc") }
+        }
+
+        val unavailable = assertIs<TrailerResolution.Unavailable>(extractor.extractPlaybackSource(TRAILER_URL))
+
+        assertTrue(unavailable.accountTried)
+    }
+
+    @Test
+    fun aPageReloadAnswerAsTheAccountDoesNotBlameTheSession(): Unit = runBlocking {
+        // A reporter's log: the session loaded every feed, yet the TV clients answered the bot-checked video with
+        // "The page needs to be reloaded". That is no verdict on the sign-in.
+        val extractor = InAppYouTubeExtractor(
+            performRequest = { url, _, headers, _, _ ->
+                val text = when {
+                    url.startsWith("https://www.youtube.com/watch") -> WATCH_PAGE
+                    "youtubei/v1/player" in url && "cookie" in headers ->
+                        """{"playabilityStatus":{"status":"UNPLAYABLE","reason":"The page needs to be reloaded."}}"""
+                    "youtubei/v1/player" in url ->
+                        """{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}"""
+                    else -> ""
+                }
+                TrailerRequestResponse(ok = true, status = 200, statusText = "HTTP 200", url = url, body = text)
+            },
+            nowMs = { 1_000_000L },
+        ).apply { accountHeaders = { mapOf("cookie" to "SAPISID=abc") } }
+
+        val unavailable = assertIs<TrailerResolution.Unavailable>(extractor.extractPlaybackSource(TRAILER_URL))
+
+        assertEquals(TrailerUnavailableReason.AGE_RESTRICTED, unavailable.reason)
+        assertEquals(false, unavailable.accountTried)
+    }
+
+    @Test
+    fun theAccountRetryCarriesTheSignedInPagesVisitorId(): Unit = runBlocking {
+        val sent = mutableListOf<Map<String, String>>()
+        var pageReads = 0
+        val extractor = InAppYouTubeExtractor(
+            performRequest = { url, _, headers, _, _ ->
+                val text = when {
+                    url == "https://www.youtube.com/" -> {
+                        pageReads++
+                        assertEquals("SAPISID=abc", headers["cookie"])
+                        """"LOGGED_IN":true,"VISITOR_DATA":"ACCOUNTVD""""
+                    }
+                    url.startsWith("https://www.youtube.com/watch") -> WATCH_PAGE
+                    "youtubei/v1/player" in url -> {
+                        sent += headers
+                        if ("cookie" in headers) PLAYABLE else LOGIN_REQUIRED
+                    }
+                    else -> ""
+                }
+                TrailerRequestResponse(ok = true, status = 200, statusText = "HTTP 200", url = url, body = text)
+            },
+            nowMs = { 1_000_000L },
+        ).apply { accountHeaders = { mapOf("cookie" to "SAPISID=abc") } }
+
+        assertIs<TrailerResolution.Available>(extractor.extractPlaybackSource(TRAILER_URL))
+        assertIs<TrailerResolution.Available>(extractor.extractPlaybackSource("https://www.youtube.com/watch?v=AAAAAAAAAAA"))
+
+        val (signed, anonymous) = sent.partition { "cookie" in it }
+        assertTrue(signed.isNotEmpty())
+        signed.forEach { assertEquals("ACCOUNTVD", it["x-goog-visitor-id"]) }
+        anonymous.forEach { assertTrue(it["x-goog-visitor-id"] != "ACCOUNTVD", "account id sent without the account") }
+        assertEquals(1, pageReads, "the signed-in page is read once per session, not per video")
     }
 
     @Test

@@ -5,12 +5,17 @@ import java.io.File
 
 private const val ENGINE_EXE = "nuvio-usenet.exe"
 
-/** Beside Nuvio.exe in a built app; on PATH in a development run (build/native/windows is put there). */
+/**
+ * Beside Nuvio.exe in a built app; on PATH in a development run (build/native/windows is put there).
+ * An installed app never looks on PATH: any folder there could hold a `nuvio-usenet.exe` it would run.
+ */
 internal actual fun usenetEngineExecutable(): File? {
     val dirs = buildList {
         System.getProperty("jpackage.app-path")?.takeIf { it.isNotBlank() }?.let { File(it).parentFile }?.let(::add)
-        System.getenv("PATH").orEmpty().split(File.pathSeparatorChar)
-            .map(String::trim).filter(String::isNotEmpty).forEach { add(File(it)) }
+        if (com.nuvio.app.core.build.DesktopDevRun.allowsLocalNativeBuilds) {
+            System.getenv("PATH").orEmpty().split(File.pathSeparatorChar)
+                .map(String::trim).filter(String::isNotEmpty).forEach { add(File(it)) }
+        }
     }
     return dirs.asSequence().map { File(it, ENGINE_EXE) }.firstOrNull { it.isFile }
 }

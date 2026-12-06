@@ -95,6 +95,12 @@ data class StreamItem(
     /** The archive password of a release named "Name{{password}}", for the Usenet engine. */
     @kotlinx.serialization.Transient
     val usenetPassword: String? = null,
+    /**
+     * The season and episode a built-in Usenet release was searched by, when the episode's own
+     * numbering differs (e.g. an anime catalog entry); the engine picks its file in a pack by these.
+     */
+    val usenetSeason: Int? = null,
+    val usenetEpisode: Int? = null,
 ) {
     val streamLabel: String
         // Read from composition for every row of a stream list, so it must not block: the resource

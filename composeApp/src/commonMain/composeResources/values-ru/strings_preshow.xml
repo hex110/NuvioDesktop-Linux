@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_discover_ai_provider_groq">Groq</string>
+    <string name="settings_ai_trivia_enabled">Викторина перед фильмом</string>
+    <string name="settings_ai_trivia_enabled_description">Показывать слайды с фактами перед началом фильма. Если выше настроен ИИ-провайдер, он пишет слайды и короткую викторину (один запрос на фильм при нажатии «Воспроизвести»; каждый результат сохраняется, поэтому повтор бесплатен). Без него или если он недоступен, слайды берутся из статьи фильма в Википедии.</string>
+    <string name="preshow_starting">Запуск предпоказа…</string>
+    <string name="preshow_starting_hint">Esc — пропустить</string>
+    <string name="trivia_skip">Пропустить</string>
+    <string name="trivia_hint_question">Вверх / вниз — выбор · Enter — ответить · Esc — пропустить предпоказ</string>
+    <string name="trivia_held">Приостановлено · вверх / вниз — продолжить</string>
+    <string name="trivia_not_right">Неверно?</string>
+    <string name="trivia_origin_ai">Написано ИИ</string>
+    <string name="trivia_origin_wikipedia">Из Википедии</string>
+    <string name="trivia_origin_metadata">Из сведений о фильме</string>
+    <string name="trivia_question_progress">Вопрос %1$d из %2$d</string>
+    <string name="trivia_correct">Верно</string>
+    <string name="trivia_incorrect">Не совсем</string>
+    <string name="trivia_category_production">Производство</string>
+    <string name="trivia_category_cast">В ролях</string>
+    <string name="trivia_category_legacy">Наследие</string>
+    <string name="trivia_category_awards">Награды</string>
+    <string name="trivia_category_trivia">Интересные факты</string>
+    <string name="settings_preroll_trailers">Трейлеры перед фильмом</string>
+    <string name="settings_preroll_trailers_description">Воспроизводить трейлеры похожих фильмов и сериалов (из «Похожего») перед началом фильма. Esc пропускает все.</string>
+    <string name="settings_preroll_trailers_off">Выкл.</string>
+    <string name="settings_preshow_keep_audio_alive">Не давать аудиовыходу засыпать</string>
+    <string name="settings_preshow_keep_audio_alive_description">Воспроизводит неслышимый сигнал во время предпоказа, чтобы HDMI-ресивер не сбрасывал вход между трейлерами, из-за чего в начале каждого может быть провал звука и вспышка Dolby.</string>
+    <string name="settings_music_keep_audio_alive">Не давать аудиовыходу засыпать для музыки</string>
+    <string name="settings_music_keep_audio_alive_description">Воспроизводит неслышимый сигнал во время музыки, чтобы HDMI-ресивер не сбрасывал вход между треками. Попробуйте, если слышите провал звука или видите вспышку индикатора формата при смене трека.</string>
+    <string name="compose_settings_page_preshow">Предпоказ</string>
+    <string name="settings_preshow_description">Что воспроизводится перед началом фильма, краткое содержание перед серией и карточки после титров.</string>
+    <string name="settings_preshow_section_trailers">Трейлеры</string>
+    <string name="settings_preshow_section_trivia">Викторина</string>
+    <string name="settings_preshow_trivia_needs_ai">ИИ-провайдер не настроен, поэтому факты берутся из Википедии и викторины нет. Для фактов, написанных ИИ, укажите провайдера (OpenAI, Groq, Anthropic и другие), модель и ключ в разделе «Обзор» &gt; «ИИ».</string>
+    <string name="settings_theme_song_section">Музыкальные темы</string>
+    <string name="settings_theme_song_trivia">Музыкальная тема во время викторины</string>
+    <string name="settings_theme_song_trivia_description">Тихо воспроизводит главную тему фильма или сериала, пока на экране карточки с фактами. Она ищется на YouTube и может быть не для каждого фильма или сериала.</string>
+    <string name="settings_theme_song_details">Музыкальная тема на экране сведений</string>
+    <string name="settings_theme_song_details_description">Воспроизводит главную тему на странице сведений о фильме или сериале. Молчит, пока трейлер в главном блоке играет со звуком.</string>
+    <string name="settings_theme_song_volume">Громкость музыкальной темы</string>
+</resources>

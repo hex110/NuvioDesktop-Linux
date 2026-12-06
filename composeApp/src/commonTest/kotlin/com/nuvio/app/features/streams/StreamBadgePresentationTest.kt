@@ -212,4 +212,42 @@ class StreamBadgePresentationTest {
         assertEquals(emptyList(), badgeNames(StreamBadgeRules()))
         assertEquals(listOf("WEB"), badgeNames(webRules))
     }
+
+    /** A big list is matched across threads (and remembered); order and results must not change. */
+    @Test
+    fun `a large list keeps its order and gets the same badges as one by one`() {
+        val rules = StreamBadgeRules(
+            imports = listOf(
+                StreamBadgeImport(
+                    sourceUrl = "https://example.test/badges.json",
+                    filters = listOf(
+                        StreamBadgeFilter(name = "4K", pattern = "(?i)2160p", imageURL = "https://example.test/4k.png"),
+                        StreamBadgeFilter(name = "WEB", pattern = "(?i)web-?dl", imageURL = "https://example.test/web.png"),
+                        StreamBadgeFilter(name = "REMUX", pattern = "(?i)remux", imageURL = "https://example.test/remux.png"),
+                    ),
+                ),
+            ),
+        )
+        val streams = (0 until 60).map { i ->
+            val name = when (i % 3) {
+                0 -> "Show.S01E01.2160p.WEB-DL-GRP$i"
+                1 -> "Show.S01E01.1080p.REMUX-GRP$i"
+                else -> "Show.S01E01.720p.HDTV-GRP$i"
+            }
+            StreamItem(name = name, url = "https://example.test/$i.mkv", addonName = "Direct", addonId = "direct")
+        }
+        val group = AddonStreamGroup(addonName = "Direct", addonId = "direct", streams = streams)
+        val compiled = StreamBadgeMatcher.compile(rules)
+
+        repeat(2) { // the second pass is served from what the first remembered
+            val presented = StreamBadgePresentation.apply(listOf(group), rules).single().streams
+            assertEquals(streams.map { it.name }, presented.map { it.name })
+            presented.forEachIndexed { i, stream ->
+                assertEquals(
+                    StreamBadgeMatcher.matchedBadges(streams[i], compiled).map { it.name },
+                    stream.badges.map { it.name },
+                )
+            }
+        }
+    }
 }

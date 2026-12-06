@@ -6,6 +6,8 @@ import coil3.PlatformContext
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import coil3.size.Scale
+import com.nuvio.app.core.ui.ImageCacheSettingsRepository
+import com.nuvio.app.core.ui.MemoryUse
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.tmdb.fullSizeTmdbBackdrop
 import kotlinx.coroutines.CompletableDeferred
@@ -14,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -52,17 +55,45 @@ internal object HeroBackdropPrefetcher {
     // Confined to [confined].
     private var queue: List<String> = emptyList()
     private var worker: Job? = null
+    private var settleJob: Job? = null
+
+    /**
+     * Wait this long after the latest focus move before decoding speculative neighbors.
+     * Browsing pauses longer than this so neighbors still land in the memory cache before the next
+     * click, while mouse-wheel scrolling (~250-450 ms per notch) and fast key-repeat never trigger
+     * speculative 4x24 MB neighbor decodes (2026-11-25 capture).
+     */
+    internal const val PrefetchSettleMs = 650L
 
     /** Read from any thread by [awaitInFlight]; written only on [confined]. */
     private val inFlight = MutableStateFlow<Map<String, CompletableDeferred<Unit>>>(emptyMap())
 
-    /** Replaces the pending queue with [models], nearest first. */
+    /**
+     * How many neighbours one settle may decode: the hero-size entries the memory cache keeps
+     * ([MemoryUse.largeArtworkEntries]) less the focused backdrop and one spare. Decoding more only
+     * evicts the focused one and the first neighbours (the likeliest next card, queued first) to
+     * make room for the last, so the next key press pays the decode anyway.
+     */
+    internal fun neighbourBudget(largeArtworkEntries: Int): Int = (largeArtworkEntries - 2).coerceIn(0, 4)
+
+    /** Replaces the pending queue with [models], nearest first, once focus has settled briefly. */
     fun request(context: PlatformContext, loader: ImageLoader, models: List<String>) {
         val (width, height) = slotSizePx.value ?: return
+        val budgeted = models.take(
+            neighbourBudget(ImageCacheSettingsRepository.settings.value.memoryUse.largeArtworkEntries),
+        )
         scope.launch {
-            queue = models
-            if (worker?.isActive == true) return@launch
-            worker = scope.launch { drain(context, loader, width, height) }
+            // Clear any queued-but-unstarted neighbors immediately so an already-running worker
+            // finishes at most the single decode in flight instead of churning through stale cards.
+            queue = emptyList()
+            settleJob?.cancel()
+            if (budgeted.isEmpty()) return@launch
+            settleJob = scope.launch {
+                delay(PrefetchSettleMs)
+                queue = budgeted
+                if (worker?.isActive == true) return@launch
+                worker = scope.launch { drain(context, loader, width, height) }
+            }
         }
     }
 

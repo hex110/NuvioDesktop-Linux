@@ -7,6 +7,11 @@ import androidx.compose.runtime.staticCompositionLocalOf
 internal data class StreamRowActions(
     val onCopyUrl: (StreamItem) -> Unit,
     val onDownload: ((StreamItem) -> Unit)?,
+    /**
+     * Whether a Usenet row can be downloaded: only into a library folder, so only when one exists.
+     * Other rows fall back to the browser without one.
+     */
+    val canDownloadUsenet: Boolean = false,
     val onOpenInBrowser: ((StreamItem) -> Unit)? = null,
     val onOpenExternal: (StreamItem) -> Unit,
     /** Sends the stream to a TV or player on the network; null where casting is unavailable. */
@@ -21,6 +26,12 @@ internal data class StreamRowActions(
      * outcome twice and asking the user to know which mechanism their provider supports.
      */
     val onDownloadSeason: ((StreamItem) -> Unit)? = null,
+    /**
+     * Opens the source's file listing on a row not detected as a pack. It only ever shows the
+     * listing: it used to share [onDownloadSeason], so where the listing could not be read it ran
+     * the season search instead and queued episodes the user had only asked to look at.
+     */
+    val onInspectSource: ((StreamItem) -> Unit)? = null,
     /**
      * Season the stream list is being browsed for, or null when it is not a season view. Lets the
      * menu hide the pack route on a pack that covers some *other* season — that action opens this

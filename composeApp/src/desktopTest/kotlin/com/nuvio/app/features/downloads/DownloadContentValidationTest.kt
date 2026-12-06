@@ -32,6 +32,19 @@ class DownloadContentValidationTest {
         }
     }
 
+    @Test
+    fun rejectsExecutableWhoseHeaderAlsoReadsLikeMp4() {
+        withTemporaryBytes(
+            byteArrayOf(
+                'M'.code.toByte(), 'Z'.code.toByte(), 0, 0,
+                'f'.code.toByte(), 'r'.code.toByte(), 'e'.code.toByte(), 'e'.code.toByte(),
+            ),
+            suffix = ".mp4",
+        ) { file ->
+            assertFalse(file.hasRecognizedVideoSignature())
+        }
+    }
+
     private fun withTemporaryBytes(
         bytes: ByteArray,
         suffix: String = ".part",

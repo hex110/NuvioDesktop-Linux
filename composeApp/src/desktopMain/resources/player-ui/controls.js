@@ -543,6 +543,7 @@ let state = {
   activeSubtitleLabel: "",
   appFullscreenKeyCode: 122,
   voiceKeyCode: 0,
+  dismissKeyCode: 0,
   playerShortcutKeyCodes: {},
   uiScalePercent: 0,
   controlIconScalePercent: 0,
@@ -924,6 +925,33 @@ const send = (type, value = 0) => {
   if (webViewBridge) webViewBridge.postMessage({ type, value });
 };
 
+// --- Files dropped on the player ----------------------------------------------------------------
+// A subtitle (.srt, .ass...) dropped during playback loads into the player; a video opens as a
+// dropped file does over the rest of the app. The page cannot read a dropped file's path, so the
+// files go to the bridge as WebView2 additional objects, which carry it. Without preventDefault
+// the WebView would try to open the file itself (the bridge cancels that navigation as well).
+(() => {
+  const webViewBridge = window.chrome && window.chrome.webview;
+  if (!webViewBridge || typeof webViewBridge.postMessageWithAdditionalObjects !== "function") return;
+  const carriesFiles = (event) =>
+    !!event.dataTransfer && Array.from(event.dataTransfer.types || []).includes("Files");
+  const accept = (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+  window.addEventListener("dragenter", accept);
+  window.addEventListener("dragover", accept);
+  window.addEventListener("drop", (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    const files = event.dataTransfer.files;
+    if (files && files.length > 0) {
+      webViewBridge.postMessageWithAdditionalObjects({ type: "filesDropped", value: files.length }, files);
+    }
+  });
+})();
+
 // --- Optimistic subtitle style ------------------------------------------------------------------
 // The Style tab answers a click at once: the change is predicted here and drawn before Kotlin has
 // saved it and pushed the new state back, which made every step feel like it was waiting on
@@ -1139,12 +1167,38 @@ const cssColorOrFallback = (value, fallback) => {
   return /^(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\))$/.test(text) ? text : fallback;
 };
 
+const isNearWhiteColor = color => {
+  const clean = String(color || "").trim().replace(/^#/, "");
+  let r;
+  let g;
+  let b;
+  if (clean.length === 3) {
+    r = parseInt(clean[0] + clean[0], 16);
+    g = parseInt(clean[1] + clean[1], 16);
+    b = parseInt(clean[2] + clean[2], 16);
+  } else if (clean.length === 6) {
+    r = parseInt(clean.slice(0, 2), 16);
+    g = parseInt(clean.slice(2, 4), 16);
+    b = parseInt(clean.slice(4, 6), 16);
+  } else if (clean.length === 8) {
+    r = parseInt(clean.slice(0, 2), 16);
+    g = parseInt(clean.slice(2, 4), 16);
+    b = parseInt(clean.slice(4, 6), 16);
+  } else {
+    return false;
+  }
+  return r >= 220 && g >= 220 && b >= 220 && (Math.max(r, g, b) - Math.min(r, g, b)) <= 24;
+};
+
 const applyTheme = () => {
   const style = document.documentElement.style;
   const setColor = (name, value, fallback) => {
     style.setProperty(name, cssColorOrFallback(value, fallback));
   };
-  setColor("--theme-accent", state.themeAccentColor, "#2f6fed");
+  const accentColor = cssColorOrFallback(state.themeAccentColor, "#2f6fed");
+  style.setProperty("--theme-accent", accentColor);
+  // Matches ThemeColors.kt selectionTextFallback (#D4AF37) when the theme's accent is white.
+  style.setProperty("--theme-accent-text", isNearWhiteColor(accentColor) ? "#d4af37" : accentColor);
   setColor("--theme-accent-strong", state.themeAccentStrongColor, "#3c7bff");
   // A paint, not a colour: cssColorOrFallback would reject the gradient form.
   const accentFill = typeof state.themeAccentFill === "string" ? state.themeAccentFill.trim() : "";
@@ -1208,8 +1262,10 @@ const durationLabelText = (durationMs, positionMs) => {
 };
 
 const applyDurationLabel = () => {
-  const durationMs = Math.max(0, Number(state.durationMs) || 0);
-  durationLabel.textContent = durationLabelText(durationMs, Number(state.positionMs) || 0);
+  const recording = iptvRecording();
+  const durationMs = recording ? recording.duration : Math.max(0, Number(state.durationMs) || 0);
+  const positionMs = (Number(state.positionMs) || 0) + (recording ? recording.offset : 0);
+  durationLabel.textContent = durationLabelText(durationMs, positionMs);
   durationLabel.title = showRemainingTime ? hudText("player_hud_click_to_show_total_duration", "Click to show total duration") : hudText("player_hud_click_to_show_time_remaining", "Click to show time remaining");
 };
 
@@ -1277,15 +1333,22 @@ const applyUltraHudLayout = enabled => {
 const setProgress = (positionMs, durationMs) => {
   // Live TV: positions arrive absolute; draw them against the rewind window.
   const liveWindow = iptvLiveWindow();
+  // Catch-up: positions count from where the recording's link starts; draw them against the programme.
+  const recording = iptvRecording();
+  let bufferedOffsetMs = 0;
   if (liveWindow) {
     positionMs = Math.max(0, positionMs - liveWindow.start);
     durationMs = liveWindow.end - liveWindow.start;
+  } else if (recording) {
+    positionMs = Math.max(0, positionMs + recording.offset);
+    durationMs = recording.duration;
+    bufferedOffsetMs = recording.offset;
   }
   const percent = durationMs > 0 ? Math.max(0, Math.min(100, positionMs / durationMs * 100)) : 0;
   seek.value = Math.round(percent * 10);
   seek.style.setProperty("--progress", `${percent}%`);
   // Buffered (demuxer-cached ahead) end, never drawn behind the played fill.
-  const bufferedMs = Math.max(0, Number(state.bufferedMs) || 0);
+  const bufferedMs = Math.max(0, Number(state.bufferedMs) || 0) + bufferedOffsetMs;
   const bufferedPercent = durationMs > 0
     ? Math.max(percent, Math.min(100, bufferedMs / durationMs * 100))
     : 0;
@@ -1582,6 +1645,22 @@ const showSeekThumbnailAt = event => {
   // means nothing there. Never a frame preview: that opens a second connection to the channel,
   // which providers that allow one connection per account answer by dropping the first.
   const liveWindow = iptvLiveWindow();
+  // Catch-up: the hovered time into the programme, never a frame preview (a second connection, as for live).
+  const recording = iptvRecording();
+  if (recording) {
+    const recordingRect = seek.getBoundingClientRect();
+    if (recordingRect.width <= 0) return hideSeekThumbnail();
+    const recordingProgress = Math.max(0, Math.min(1, (event.clientX - recordingRect.left) / recordingRect.width));
+    seekThumbnail.classList.add("no-preview");
+    seekThumbnail.classList.remove("seekr");
+    const recordingX = Math.max(112, Math.min(recordingRect.width - 112, event.clientX - recordingRect.left));
+    seekThumbnail.style.left = `${recordingRect.left - timeline.getBoundingClientRect().left + recordingX}px`;
+    seekThumbnailTime.textContent = formatTime(Math.round(recording.duration * recordingProgress));
+    seekThumbnailChapter.hidden = true;
+    seekThumbnailImage.removeAttribute("src");
+    seekThumbnail.hidden = false;
+    return;
+  }
   if (liveWindow) {
     const liveRect = seek.getBoundingClientRect();
     if (liveRect.width <= 0) return hideSeekThumbnail();
@@ -2009,6 +2088,9 @@ const normalizedOpeningProgress = () => {
 const playbackErrorText = () => String(state.playbackErrorMessage || "").trim();
 
 const rangePositionMs = (input = seek) => {
+  // Catch-up: in the recording link's own time, like state.positionMs; iptvRecordingSeek adds the offset back.
+  const recording = iptvRecording();
+  if (recording) return Math.round(recording.duration * Number(input.value) / 1000) - recording.offset;
   const liveWindow = iptvLiveWindow();
   if (liveWindow) {
     return Math.round(liveWindow.start + (liveWindow.end - liveWindow.start) * Number(input.value) / 1000);
@@ -3080,6 +3162,7 @@ const playbackSpeedMenuItem = (speed, fineSpeeds = []) => ({
   selectedField: "playbackSpeedValue",
   selectedValue: speed.toFixed(1),
   ...(fineSpeeds.length > 0 ? {
+    compactSubmenu: true,
     children: fineSpeeds.map(fineSpeed => ({
       label: `${fineSpeed.toFixed(1).replace(/\.0$/, "")}x`,
       action: `speed:${fineSpeed.toFixed(1)}`,
@@ -3140,13 +3223,15 @@ const currentHudLayoutValue = () => {
   return "standard";
 };
 
+const CONTEXT_MENU_CHEVRON_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`;
+
 const contextMenuItems = [
   {
     label: "Playback", textKey: "player_hud_playback",
     children: [
       // Labels carry the configured step, so they are rewritten by refreshSeekStepLabels()
       // whenever the setting changes rather than baked in at build time.
-      { label: "Playback speed", textKey: "player_hud_playback_speed", children: playbackSpeedMenuItems },
+      { label: "Playback speed", textKey: "player_hud_playback_speed", compactSubmenu: true, children: playbackSpeedMenuItems },
       { label: "Previous episode", textKey: "player_hud_previous_episode", action: "send:previousEpisode", youTube: false },
       { label: "Next episode", textKey: "player_hud_next_episode", action: "send:nextEpisode", youTube: false },
       { label: "Picture in picture", textKey: "player_hud_picture_in_picture", action: "send:pictureInPicture" },
@@ -3263,7 +3348,7 @@ const contextMenuItems = [
     ],
   },
   {
-    label: "Tools", textKey: "player_hud_tools",
+    label: "Tools", textKey: "player_hud_tools", dividerBefore: true,
     children: [
       { label: "Sources", textKey: "player_hud_sources", action: "modal:sources" },
       { label: "Episodes", textKey: "player_hud_episodes", action: "modal:episodes" },
@@ -3277,7 +3362,7 @@ const contextMenuItems = [
       { label: "Close playback", textKey: "player_hud_close_playback", action: "send:back", shortcut: "Esc" },
     ],
   },
-  { label: "Copy stream link", textKey: "player_hud_copy_stream_link", action: "copyStreamUrl" },
+  { label: "Copy stream link", textKey: "player_hud_copy_stream_link", dividerBefore: true, action: "copyStreamUrl" },
 ];
 
 let contextMenuOpen = false;
@@ -3337,6 +3422,7 @@ const contextMenuValue = key => {
   if (key === "uiScalePercentValue") return String(Number(state.uiScalePercent) || 0);
   if (key === "hudLayoutValue") return currentHudLayoutValue();
   if (key === "playbackSpeedValue") return parsedPlaybackSpeed().toFixed(1);
+  if (key === "playbackSpeedLabel") return `${parsedPlaybackSpeed().toFixed(2).replace(/\.?0+$/, "")}x`;
   if (key === "outlineEnabled" || key === "shadowEnabled" || key === "bold" || key === "italic") {
     return Boolean(state.subtitleStyle && state.subtitleStyle[key]);
   }
@@ -3348,7 +3434,13 @@ const contextMenuValue = key => {
 const applyOptimisticContextSelection = button => {
   const selectedField = button.dataset.selectedField;
   if (selectedField) {
-    state = { ...state, [selectedField]: button.dataset.selectedValue };
+    if (selectedField === "playbackSpeedValue") {
+      const speedNum = Number.parseFloat(button.dataset.selectedValue || "1");
+      const speedLabel = Number.isFinite(speedNum) ? `${speedNum.toFixed(2).replace(/\.?0+$/, "")}x` : "1x";
+      state = { ...state, playbackSpeedLabel: speedLabel };
+    } else {
+      state = { ...state, [selectedField]: button.dataset.selectedValue };
+    }
     return;
   }
   const toggleKey = button.dataset.toggleKey;
@@ -3398,13 +3490,17 @@ const refreshContextMenuIndicators = () => {
       const toggleKey = button.dataset.toggleKey;
       const selectedField = button.dataset.selectedField;
       const indicator = button.querySelector(".context-menu-state");
-      if (!indicator) return;
       if (toggleKey) {
         const enabled = Boolean(contextMenuValue(toggleKey));
-        indicator.textContent = enabled ? (state.onLabel || "On") : (state.offLabel || "Off");
-        indicator.classList.toggle("is-on", enabled);
+        button.classList.toggle("is-active", enabled);
+        if (indicator) {
+          indicator.textContent = "";
+          indicator.classList.toggle("is-on", enabled);
+        }
       } else if (selectedField) {
-        indicator.textContent = contextMenuValue(selectedField) === button.dataset.selectedValue ? "✓" : "";
+        const selected = contextMenuValue(selectedField) === button.dataset.selectedValue;
+        button.classList.toggle("is-active", selected);
+        if (indicator) indicator.textContent = "";
       }
     });
 };
@@ -3456,6 +3552,13 @@ const setContextMenuDynamicItems = (key, items) => {
     selected: Boolean(item.selected),
     swatch: item.swatch,
   })), submenu);
+  // Track names (an addon subtitle's release name, since upstream's longer labels) run far past the
+  // menu's width: these lists get a wider flyout whose rows wrap to two lines, with the whole name on
+  // hover. Colour and font lists keep the narrow flyout.
+  if (key === "subtitleTracks" || key === "addonSubtitles" || key === "audioTracks") {
+    submenu.classList.add("context-menu-submenu-tracks");
+    submenu.querySelectorAll(".context-menu-label").forEach(label => { label.title = label.textContent; });
+  }
   if (normalized.length === 0) {
     const empty = document.createElement("div");
     empty.className = "context-menu-empty";
@@ -3824,12 +3927,26 @@ const positionSubmenu = group => {
   submenu.style.top = "";
   submenu.style.maxHeight = "";
   submenu.style.overflowY = "";
+  submenu.style.overflowX = "";
+  submenu.style.maxWidth = "";
   if (!hasNested) {
     submenu.style.maxHeight = `${Math.max(120, window.innerHeight - margin * 2)}px`;
     submenu.style.overflowY = "auto";
+    // Scrolling on y makes x "auto" too, and a menu opened to the left has its hover bridge (::before) poking
+    // 10px past the flyout's right edge: that drew a sideways scrollbar under the list.
+    submenu.style.overflowX = "hidden";
   }
-  const rect = submenu.getBoundingClientRect();
+  let rect = submenu.getBoundingClientRect();
   if (rect.height <= 0) return;
+  // A wide flyout (a track list) narrows to the room left beside its parent rather than running off
+  // the window; its rows then wrap sooner.
+  if (rect.right > window.innerWidth - margin) {
+    submenu.style.maxWidth = `${Math.max(180, Math.floor(window.innerWidth - margin - rect.left))}px`;
+    rect = submenu.getBoundingClientRect();
+  } else if (rect.left < margin) {
+    submenu.style.maxWidth = `${Math.max(180, Math.floor(rect.right - margin))}px`;
+    rect = submenu.getBoundingClientRect();
+  }
   if (rect.bottom > window.innerHeight - margin) {
     const groupRect = group.getBoundingClientRect();
     const shift = rect.bottom - (window.innerHeight - margin);
@@ -3842,6 +3959,7 @@ const buildContextMenu = (items, parent) => {
   items.forEach(item => {
     const group = document.createElement("div");
     group.className = "context-menu-group";
+    if (item.dividerBefore) group.classList.add("context-menu-group-divider");
     // Rows that do nothing for a YouTube tab video (no episodes, other sources or embedded subtitles):
     // hidden while one plays (.youtube-video in controls.css).
     if (item.youTube === false) group.dataset.youtubeHidden = "true";
@@ -3858,6 +3976,9 @@ const buildContextMenu = (items, parent) => {
       button.dataset.selectedValue = String(item.selectedValue ?? hudText(item.textKey, item.label));
       if (item.selectedValue == null && item.textKey) button.dataset.i18nSelectedValue = item.textKey;
     }
+    if (item.selected) {
+      button.classList.add("is-active");
+    }
     if (item.swatch) {
       const dot = document.createElement("span");
       dot.className = "context-menu-swatch";
@@ -3869,17 +3990,16 @@ const buildContextMenu = (items, parent) => {
     label.textContent = hudText(item.textKey, item.label);
     if (item.textKey) label.dataset.i18n = item.textKey;
     button.appendChild(label);
-    if (item.toggleKey || item.selectedField || item.selected) {
+    if (item.toggleKey) {
       const indicator = document.createElement("span");
       indicator.className = "context-menu-state";
-      if (item.selected) indicator.textContent = "✓";
       button.appendChild(indicator);
     }
     if (item.action) {
       button.addEventListener("click", event => {
         event.preventDefault();
         event.stopPropagation();
-        // Optimistically reflect the choice so the checkmark/On-Off moves immediately, even while
+        // Optimistically reflect the choice so the highlight/On pill moves immediately, even while
         // paused (some options only reach mpv once playback resumes); the real state sync corrects
         // it later if needed.
         applyOptimisticContextSelection(button);
@@ -3893,10 +4013,12 @@ const buildContextMenu = (items, parent) => {
     if (item.children) {
       const arrow = document.createElement("span");
       arrow.className = "context-menu-arrow";
-      arrow.textContent = "›";
+      arrow.innerHTML = CONTEXT_MENU_CHEVRON_SVG;
       button.appendChild(arrow);
       const submenu = document.createElement("div");
-      submenu.className = "context-menu-submenu";
+      submenu.className = item.compactSubmenu
+        ? "context-menu-submenu context-menu-submenu-compact"
+        : "context-menu-submenu";
       submenu.setAttribute("role", "menu");
       if (item.dynamicKey) contextMenuDynamicSubmenus.set(item.dynamicKey, submenu);
       buildContextMenu(item.children, submenu);
@@ -4034,7 +4156,7 @@ const buildQuickActionsSection = parent => {
   button.appendChild(label);
   const arrow = document.createElement("span");
   arrow.className = "context-menu-arrow";
-  arrow.textContent = "›";
+  arrow.innerHTML = CONTEXT_MENU_CHEVRON_SVG;
   button.appendChild(arrow);
   const submenu = document.createElement("div");
   submenu.className = "context-menu-submenu";
@@ -4103,8 +4225,13 @@ const refreshQuickTiles = () => {
     if (toggleKey) tile.classList.toggle("is-on", Boolean(contextMenuValue(toggleKey)));
   });
   contextMenu.querySelectorAll(".context-menu-quick-section .context-menu-item[data-quick-toggle]").forEach(row => {
+    const enabled = Boolean(contextMenuValue(row.dataset.quickToggle));
+    row.classList.toggle("is-active", enabled);
     const indicator = row.querySelector(".context-menu-state");
-    if (indicator) indicator.textContent = contextMenuValue(row.dataset.quickToggle) ? "✓" : "";
+    if (indicator) {
+      indicator.textContent = "";
+      indicator.classList.toggle("is-on", enabled);
+    }
   });
 };
 
@@ -4288,13 +4415,9 @@ const applyMpvOptionSelection = (submenu, list) => {
       const group = choiceGroups[choiceIndex];
       const button = group && group.querySelector(":scope > .context-menu-item");
       if (!button) return;
-      let indicator = button.querySelector(".context-menu-state");
-      if (!indicator) {
-        indicator = document.createElement("span");
-        indicator.className = "context-menu-state";
-        button.appendChild(indicator);
-      }
-      indicator.textContent = choice.selected ? "✓" : "";
+      button.classList.toggle("is-active", Boolean(choice.selected));
+      const indicator = button.querySelector(".context-menu-state");
+      if (indicator) indicator.textContent = "";
     });
   });
 };
@@ -4571,7 +4694,26 @@ const appendTrackRow = (container, label, detail, selected, onSelect, closeAfter
   container.appendChild(row);
 };
 
-const appendSubtitleTrackRow = (container, label, detail, selected, onSelect) => {
+const subtitleFormatBadgeLabel = codec => {
+  switch (String(codec || "").trim().toLowerCase()) {
+    case "ass":
+    case "ssa":
+      return "ASS";
+    case "hdmv_pgs_subtitle":
+    case "pgssub":
+      return "PGS";
+    case "dvd_subtitle":
+    case "dvdsub":
+      return "VobSub";
+    case "dvb_subtitle":
+    case "dvbsub":
+      return "DVB";
+    default:
+      return "";
+  }
+};
+
+const appendSubtitleTrackRow = (container, label, detail, selected, onSelect, formatBadge = "") => {
   const row = document.createElement("button");
   row.type = "button";
   row.className = `track-row stream-row subtitle-track-row${selected ? " selected" : ""}`;
@@ -4581,11 +4723,20 @@ const appendSubtitleTrackRow = (container, label, detail, selected, onSelect) =>
   });
   const copy = document.createElement("span");
   copy.className = "track-copy";
+  const titleRow = document.createElement("span");
+  titleRow.className = "subtitle-title-row";
   const name = document.createElement("span");
   name.className = "stream-name";
   name.textContent = label;
   setTrackRowTooltipText(name, label);
-  copy.appendChild(name);
+  titleRow.appendChild(name);
+  if (formatBadge) {
+    const chip = document.createElement("span");
+    chip.className = "subtitle-format-chip";
+    chip.textContent = formatBadge;
+    titleRow.appendChild(chip);
+  }
+  copy.appendChild(titleRow);
   if (detail) {
     const metadata = document.createElement("span");
     metadata.className = "stream-addon subtitle-track-detail";
@@ -4645,6 +4796,7 @@ const renderSubtitleTrackList = () => {
         label: item.label || "",
         id: item.id || "",
         language: item.languageLabel || "",
+        formatBadge: item.formatBadge || "",
         selected: nativeSelectionByIndex.has(Number(item.index) || 0)
           ? nativeSelectionByIndex.get(Number(item.index) || 0)
           : Boolean(item.isSelected),
@@ -4661,12 +4813,14 @@ const renderSubtitleTrackList = () => {
   tracks.forEach(track => {
     const label = track.label || track.language || hudFormat("player_hud_subtitle_1_s", "Subtitle %1$s", Number(track.index || 0) + 1);
     const detail = [track.language, track.id ? `ID: ${track.id}` : ""].filter(Boolean).join(" · ");
+    const formatBadge = track.formatBadge || subtitleFormatBadgeLabel(track.codec);
     appendSubtitleTrackRow(
       subtitleTrackList,
       label,
       detail,
       Boolean(track.selected),
       () => send("selectBuiltInSubtitleTrack", Number(track.index) || 0),
+      formatBadge,
     );
   });
 };
@@ -4687,6 +4841,7 @@ const renderAddonSubtitleList = () => {
       item.display,
       item.languageLabel,
       item.addonName,
+      item.formatBadge || "",
       Boolean(item.isSelected),
       Boolean(item.isDownloading),
       Boolean(item.isAutoSynced),
@@ -4745,11 +4900,20 @@ const renderAddonSubtitleList = () => {
     });
     const copy = document.createElement("span");
     copy.className = "track-copy";
+    const titleRow = document.createElement("span");
+    titleRow.className = "subtitle-title-row";
     const name = document.createElement("span");
     name.className = "stream-name";
     name.textContent = label;
     setTrackRowTooltipText(name, label);
-    copy.appendChild(name);
+    titleRow.appendChild(name);
+    if (item.formatBadge) {
+      const chip = document.createElement("span");
+      chip.className = "subtitle-format-chip";
+      chip.textContent = item.formatBadge;
+      titleRow.appendChild(chip);
+    }
+    copy.appendChild(titleRow);
     if (secondary) {
       const detail = document.createElement("span");
       detail.className = "stream-addon";
@@ -6026,6 +6190,43 @@ const moveKeyboardEpisodeStream = delta => {
   renderEpisodeStreams();
 };
 
+// Left/Right on a source list steps through its addon chips (a TV remote has no other way to
+// reach them). Returns the neighbouring chip's id, or null at either end of the row.
+const steppedFilterId = (filters, selectedId, delta) => {
+  const list = normalizeItems(filters);
+  if (list.length < 2) return null;
+  const ids = list.map(filter => String(filter.id || ""));
+  const at = Math.max(0, ids.indexOf(String(selectedId || "")));
+  const next = at + delta;
+  return next >= 0 && next < ids.length ? ids[next] : null;
+};
+
+const revealSelectedFilterChip = container => {
+  const chip = container && container.querySelector(".filter-chip.selected");
+  if (chip) chip.scrollIntoView({ block: "nearest", inline: "nearest" });
+};
+
+const stepKeyboardSourceFilter = delta => {
+  const next = steppedFilterId(state.sourceFilters, sourceFilterId, delta);
+  if (next == null) return;
+  sourceFilterId = next;
+  keyboardSourceIndex = 0;
+  pinSourceListTop();
+  renderSourceModal();
+  revealSelectedFilterChip(sourceFilterList);
+};
+
+// False at the first chip, so Left there can still go back to the episode list.
+const stepKeyboardEpisodeStreamFilter = delta => {
+  const next = steppedFilterId(state.episodeStreamFilters, episodeStreamFilterId, delta);
+  if (next == null) return false;
+  episodeStreamFilterId = next;
+  keyboardEpisodeStreamIndex = 0;
+  renderEpisodeStreams();
+  revealSelectedFilterChip(episodeStreamFilterList);
+  return true;
+};
+
 const moveKeyboardSeason = delta => {
   const seasons = normalizeItems(state.episodeSeasons);
   if (seasons.length === 0) return;
@@ -6620,10 +6821,19 @@ const iptvRawBehindLiveMs = () => {
 // which looked like the player seeking back and forth when playback itself only moved once.
 const iptvBehindLiveMs = () => (iptvOpeningJumpPending() ? 0 : iptvRawBehindLiveMs());
 
+// Catch-up (a programme from the provider's recordings): its length and where the playing link starts in it, or null
+// when live. The seek bar is then the programme's, not the rewind window.
+const iptvRecording = () => {
+  const iptv = state.iptv;
+  const duration = Number(iptv && iptv.recordingDurationMs) || 0;
+  if (duration <= 0) return null;
+  return { duration, offset: Math.max(0, Number(iptv.recordingOffsetMs) || 0) };
+};
+
 // [start, end] of the live seek bar in absolute stream time, or null when not live TV.
 const iptvLiveWindow = () => {
   const iptv = state.iptv;
-  if (!iptv) return null;
+  if (!iptv || iptvRecording()) return null;
   const positionMs = Math.max(0, Number(state.positionMs) || 0);
   const end = iptvOpeningJumpPending() ? positionMs : Math.max(positionMs, Number(state.bufferedMs) || 0);
   // A new channel (or a reconnect that restarted the clock) starts a new window.
@@ -6654,7 +6864,7 @@ let iptvAutoLiveSentAt = 0;
 // True from a channel's first update until its opening jump has landed (or was not needed).
 function iptvOpeningJumpPending() {
   const iptv = state.iptv;
-  if (!iptv) return false;
+  if (!iptv || iptvRecording()) return false;
   if (iptv.channelLabel !== iptvAutoLiveChannel || !iptvAutoLiveDone) return true;
   return iptvAutoLiveSentAt > 0 &&
     Date.now() - iptvAutoLiveSentAt < IPTV_AUTO_LIVE_LANDING_MS &&
@@ -6662,6 +6872,11 @@ function iptvOpeningJumpPending() {
 }
 
 const maybeAutoGoLive = iptv => {
+  // A recording starts where it was asked to; joining live after it gets the opening jump afresh.
+  if (iptvRecording()) {
+    iptvAutoLiveChannel = null;
+    return;
+  }
   const positionMs = Math.max(0, Number(state.positionMs) || 0);
   if (iptv.channelLabel !== iptvAutoLiveChannel) {
     iptvAutoLiveChannel = iptv.channelLabel;
@@ -6707,7 +6922,8 @@ const renderIptvLive = () => {
   iptvNowFill.style.width = `${Math.max(0, Math.min(1, progress || 0)) * 100}%`;
   iptvNext.textContent = iptv.nextLabel || "";
   const behindMs = iptvBehindLiveMs();
-  const behind = behindMs > IPTV_LIVE_SLACK_MS;
+  // A recording is always behind: the badge is its way back to the channel live.
+  const behind = Boolean(iptvRecording()) || behindMs > IPTV_LIVE_SLACK_MS;
   iptvLiveBadge.classList.toggle("behind", behind);
   iptvLiveLabel.textContent = behind ? (iptv.goLiveLabel || "Go live") : (iptv.liveLabel || "LIVE");
   iptvLiveBehind.textContent = "";
@@ -6717,6 +6933,10 @@ const renderIptvLive = () => {
 
 iptvLiveBadge.addEventListener("click", event => {
   event.stopPropagation();
+  if (state.iptv && iptvRecording()) {
+    send("iptvGoLive", 1);
+    return;
+  }
   if (!state.iptv || iptvBehindLiveMs() <= IPTV_LIVE_SLACK_MS) return;
   // Short of the received end, so mpv lands on data it has and keeps a cushion: at the very edge
   // any pause in the provider's delivery longer than the gap left shows up as a stall. The bridge
@@ -7137,9 +7357,17 @@ const updatePlayerClock = () => {
   // Live TV never ends; the same spot (and its click, "back") is the way out.
   playerEndTime.textContent = state.iptv
     ? (state.iptv.exitLabel || state.closeLabel || "Exit")
-    : `${contentLabel} ends at ${playerClockFormatter.format(endTime)}`;
+    : hudFormat("player_hud_ends_at", "%1$s ends at %2$s", contentLabel, playerClockFormatter.format(endTime));
 };
 window.setInterval(updatePlayerClock, 1000);
+
+// Full-screen hero trailers: the hero's own backdrop over the video until it is moving, then dissolved away, so the
+// artwork melts into the trailer instead of cutting to black (2026-11-24). Under the scrim and the hero text.
+const heroTrailerRevealCover = document.createElement("img");
+heroTrailerRevealCover.id = "heroTrailerRevealCover";
+heroTrailerRevealCover.alt = "";
+heroTrailerRevealCover.style.display = "none";
+root.appendChild(heroTrailerRevealCover);
 
 const heroTrailerFade = document.createElement("div");
 heroTrailerFade.id = "heroTrailerFade";
@@ -7340,9 +7568,29 @@ function applyHeroTrailerContent() {
   }
 }
 
+const applyHeroTrailerRevealCover = (active) => {
+  const url = active ? String(state.heroTrailerRevealCoverUrl || "").trim() : "";
+  if (!url) {
+    heroTrailerRevealCover.style.display = "none";
+    heroTrailerRevealCover.classList.remove("revealed");
+    heroTrailerRevealCover.dataset.src = "";
+    return;
+  }
+  if (heroTrailerRevealCover.dataset.src !== url) {
+    // A new trailer: back to fully covering, without a transition, before the new picture shows.
+    heroTrailerRevealCover.classList.remove("revealed");
+    heroTrailerRevealCover.dataset.src = url;
+    heroTrailerRevealCover.src = url;
+  }
+  heroTrailerRevealCover.style.objectPosition = String(state.heroTrailerRevealCoverPosition || "50% 50%");
+  heroTrailerRevealCover.style.display = "block";
+  heroTrailerRevealCover.classList.toggle("revealed", Boolean(state.heroTrailerRevealed));
+};
+
 const applyHeroTrailer = () => {
   const active = Boolean(state.heroTrailerMode);
   root.classList.toggle("hero-trailer-active", active);
+  applyHeroTrailerRevealCover(active && !isChromelessSurface);
   if (!active) {
     heroTrailerFade.style.display = "none";
     heroTrailerContent.style.display = "none";
@@ -7448,6 +7696,24 @@ const awtKeyCodeForEvent = event =>
   Object.prototype.hasOwnProperty.call(JS_TO_AWT_KEYCODE, event.keyCode)
     ? JS_TO_AWT_KEYCODE[event.keyCode]
     : event.keyCode;
+
+// Settings > Keyboard shortcuts > Dismiss, rebound away from Escape: that key is turned into Escape before any
+// handler here sees it, as the app's window does (DismissKeyRemap.kt), so every panel, menu and the player itself
+// answers to it. Escape keeps working. Kotlin sends 0 when it is Escape or a player shortcut owns the key.
+// Window capture runs before every document listener; not in a text box, where the key types.
+const dismissRemapEvent = (event, type) => {
+  const dismissKey = Math.max(0, Number(state.dismissKeyCode) || 0);
+  if (!event.isTrusted || dismissKey <= 0 || dismissKey === 27) return;
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (awtKeyCodeForEvent(event) !== dismissKey || isTextEntryTarget(event.target)) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  (event.target || document).dispatchEvent(new KeyboardEvent(type, {
+    key: "Escape", code: "Escape", keyCode: 27, which: 27, repeat: event.repeat, bubbles: true, cancelable: true,
+  }));
+};
+window.addEventListener("keydown", event => dismissRemapEvent(event, "keydown"), true);
+window.addEventListener("keyup", event => dismissRemapEvent(event, "keyup"), true);
 
 const shortcutCommandForEvent = event => {
   if (event.metaKey || event.ctrlKey || event.altKey) return "";
@@ -7794,7 +8060,7 @@ window.nuvioShowScoreCard = card => {
     const size = big ? 30 : 18;
     if (card.away) {
       row.appendChild(text("span", card.home, `flex:1;text-align:right;font-weight:700;font-size:${size}px;${scored("home")}`));
-      row.appendChild(text("span", scoreText, `flex:none;width:${big ? 130 : 70}px;text-align:center;font-weight:800;font-size:${size + (big ? 10 : 2)}px`));
+      row.appendChild(text("span", scoreText, `flex:none;min-width:${big ? 130 : 70}px;padding:0 6px;white-space:nowrap;text-align:center;font-weight:800;font-size:${size + (big ? 10 : 2)}px`));
       row.appendChild(text("span", card.away, `flex:1;font-weight:700;font-size:${size}px;${scored("away")}`));
     } else {
       row.appendChild(text("span", card.home, `flex:1;font-weight:700;font-size:${size}px`));
@@ -9019,6 +9285,9 @@ window.nuvioOpenKeyboardPanel = panel => {
 };
 
 window.nuvioHandleKeyboardPanelKey = code => {
+  if (!keyboardPanelMode && (activeModal === "sources" || activeModal === "episodes")) {
+    keyboardPanelMode = activeModal;
+  }
   if (!keyboardPanelMode) return;
   if (keyboardPanelMode === "controls") {
     handleBarNavKey(code);
@@ -9035,6 +9304,8 @@ window.nuvioHandleKeyboardPanelKey = code => {
   if (keyboardPanelMode === "sources") {
     if (code === "ArrowUp") moveKeyboardSource(-1);
     if (code === "ArrowDown") moveKeyboardSource(1);
+    if (code === "ArrowLeft") stepKeyboardSourceFilter(-1);
+    if (code === "ArrowRight") stepKeyboardSourceFilter(1);
     if (code === "Enter") {
       const item = sourceVirtualItems[keyboardSourceIndex];
       if (item) send("selectSource", Number(item.index) || 0);
@@ -9045,7 +9316,8 @@ window.nuvioHandleKeyboardPanelKey = code => {
     if (keyboardEpisodeShowingStreams) {
       if (code === "ArrowUp") moveKeyboardEpisodeStream(-1);
       if (code === "ArrowDown") moveKeyboardEpisodeStream(1);
-      if (code === "ArrowLeft") send("backToEpisodes", 0);
+      if (code === "ArrowLeft" && !stepKeyboardEpisodeStreamFilter(-1)) send("backToEpisodes", 0);
+      if (code === "ArrowRight") stepKeyboardEpisodeStreamFilter(1);
       if (code === "Enter") {
         const item = visibleKeyboardEpisodeStreams()[keyboardEpisodeStreamIndex];
         if (item) send("selectEpisodeStream", Number(item.index) || 0);
@@ -9194,6 +9466,16 @@ nextEpisodeCard.addEventListener("click", event => {
   }
 });
 
+// Catch-up recordings cannot seek on their connection: the app reopens them at the programme position instead.
+const sendScrubFinish = positionMs => {
+  const recording = iptvRecording();
+  if (recording) {
+    send("iptvRecordingSeek", Math.max(0, positionMs + recording.offset));
+  } else {
+    send("scrubFinish", positionMs);
+  }
+};
+
 seek.addEventListener("input", () => {
   noteChromeActivity();
   isScrubbing = true;
@@ -9206,7 +9488,7 @@ seek.addEventListener("change", () => {
   noteChromeActivity();
   scrubPositionMs = rangePositionMs();
   isScrubbing = false;
-  send("scrubFinish", scrubPositionMs);
+  sendScrubFinish(scrubPositionMs);
   state.positionMs = scrubPositionMs;
   render();
   // Clicking the range leaves DOM focus on the slider, which makes it swallow Space/arrows like a
@@ -9229,7 +9511,7 @@ if (pipSeek) {
     noteChromeActivity();
     scrubPositionMs = rangePositionMs(pipSeek);
     isScrubbing = false;
-    send("scrubFinish", scrubPositionMs);
+    sendScrubFinish(scrubPositionMs);
     state.positionMs = scrubPositionMs;
     render();
     focusShortcutRoot();
@@ -10144,7 +10426,11 @@ document.addEventListener("keydown", event => {
   }
   // In the channel search box Left/Right move the caret; Up/Down/Enter still walk the list.
   const caretKey = isTextEntryTarget(event.target) && (event.code === "ArrowLeft" || event.code === "ArrowRight");
-  if (keyboardPanelMode && !caretKey && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "NumpadEnter"].includes(event.code)) {
+  const navKey = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "NumpadEnter"].includes(event.code);
+  if (!keyboardPanelMode && !isTextEntryTarget(event.target) && (activeModal === "sources" || activeModal === "episodes") && navKey) {
+    keyboardPanelMode = activeModal;
+  }
+  if (keyboardPanelMode && !caretKey && navKey) {
     event.preventDefault();
     window.nuvioHandleKeyboardPanelKey(event.code === "NumpadEnter" ? "Enter" : event.code);
     return;

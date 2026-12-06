@@ -192,7 +192,8 @@ object LibraryRepository {
         SimklSettingsRepository.ensureLoaded()
         SimklAuthRepository.ensureLoaded()
         SimklLibraryRepository.ensureLoaded()
-        CloudLibraryRepository.ensureLoaded()
+        // Not CloudLibraryRepository: its listing is a network fetch (TorBox: three calls, ~1.6 s), so the library
+        // views ask for it when they show (HomeScreen's Library mode, LibraryScreen), as do cloud Continue Watching cards.
         LocalLibraryRepository.ensureLoaded()
         observeLibraryProviders()
         activeLibraryProvider()?.let { provider ->

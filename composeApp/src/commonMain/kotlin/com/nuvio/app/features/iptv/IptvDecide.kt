@@ -154,10 +154,21 @@ object IptvDecide {
      * Where each followed thing is on, in [ahead] (programmes that have not ended): a lineup channel first, then the
      * soonest start, one slot per channel, at most [limit] each. A follow with no match comes back with none.
      */
-    fun follows(follows: List<String>, ahead: List<IptvWallProgramme>, lineup: ((IptvMergedChannel) -> Boolean)?, limit: Int = 2): List<IptvFollowResult> =
+    fun follows(
+        follows: List<String>,
+        ahead: List<IptvWallProgramme>,
+        lineup: ((IptvMergedChannel) -> Boolean)?,
+        limit: Int = 2,
+        rank: ((IptvWallProgramme) -> Int)? = null,
+    ): List<IptvFollowResult> =
         follows.map { text ->
             val found = ahead.filter { matchesFollow(text, it.entry.title) }
-                .sortedWith(compareBy({ lineup != null && !lineup(it.channel) }, { it.entry.startMs }, { IptvChannelMerge.rank(it.channel.primary.name) * -1 }))
+                .sortedWith(
+                    compareByDescending<IptvWallProgramme> { rank?.invoke(it) ?: 0 }
+                        .thenBy { lineup != null && !lineup(it.channel) }
+                        .thenBy { it.entry.startMs }
+                        .thenByDescending { IptvChannelMerge.rank(it.channel.primary.name) },
+                )
                 .distinctBy { it.channel.primary.uid }
                 .take(limit)
                 .sortedBy { it.entry.startMs }

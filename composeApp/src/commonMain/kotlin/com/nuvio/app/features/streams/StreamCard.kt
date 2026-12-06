@@ -277,13 +277,15 @@ internal fun StreamCard(
             val usenetSettings by com.nuvio.app.features.usenet.UsenetSettingsRepository.uiState.collectAsState()
             val usenetSubject = LocalUsenetFormatSubject.current
             val useUsenetFormatter = badgeSettings.useUsenetFormatterForAll
+            val failedUsenetVersion by com.nuvio.app.features.usenet.UsenetFailedReleases.version.collectAsState()
             val displayStream = remember(
                 stream,
                 useUsenetFormatter,
                 usenetSubject,
                 usenetSettings.sources.showReleaseNames,
+                failedUsenetVersion,
             ) {
-                if (useUsenetFormatter) {
+                val formatted = if (useUsenetFormatter) {
                     com.nuvio.app.features.usenet.UsenetStreamFormat.formatForAllResults(
                         stream = stream,
                         subject = usenetSubject ?: com.nuvio.app.features.usenet.UsenetStreamFormat.Subject(),
@@ -292,6 +294,7 @@ internal fun StreamCard(
                 } else {
                     stream
                 }
+                com.nuvio.app.features.usenet.UsenetStreamFormat.markDead(formatted)
             }
 
             StreamNameWithInstantService(

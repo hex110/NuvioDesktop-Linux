@@ -55,4 +55,13 @@ class DesktopArtworkMemoryCacheLargeCapTest {
         assertNull(cache[key("hero2")])
         assertNotNull(cache[key("hero1")])
     }
+
+    @Test
+    fun caps1080pBackdropsBelow8MiB() {
+        val cache = newCache()
+        val bytes1080p = 1920L * 1080L * 4L // 8,294,400 B (~7.91 MiB)
+        listOf("bg1", "bg2", "bg3", "bg4").forEach { cache.put(it, bytes1080p) }
+        assertNull(cache[key("bg1")])
+        listOf("bg2", "bg3", "bg4").forEach { assertNotNull(cache[key(it)], it) }
+    }
 }

@@ -22,6 +22,9 @@
       "glob": "icons/*.ico"
     },
     {
+      "glob": "navigation/audio/**"
+    },
+    {
       "glob": "hero_discovery.json"
     },
     {

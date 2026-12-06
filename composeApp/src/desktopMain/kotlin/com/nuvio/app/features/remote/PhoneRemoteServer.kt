@@ -58,6 +58,10 @@ internal interface PhoneRemoteListener {
     fun onPickSubtitle(number: Int, reply: (String) -> Unit) = Unit
     /** Searches the catalogs for [query], handing each SEARCH_RESULTS line to [reply] (this phone only) as it fills. */
     fun onSearch(query: String, reply: (String) -> Unit) = Unit
+    /** Loads the signed-in YouTube [feed] (`home`, `subscriptions`, `history`), handing each YOUTUBE line to [reply]. */
+    fun onYouTubeFeed(feed: String, reply: (String) -> Unit) = Unit
+    /** Searches YouTube for [query] using the signed-in session, handing each YT_SEARCH_RESULTS line to [reply]. */
+    fun onYouTubeSearch(query: String, reply: (String) -> Unit) = Unit
     /** The QUEUE line; after a [onQueueAction] too, so the phone sees the change. */
     fun onQueue(): String? = null
     /** Then hands the fresh QUEUE line to [reply], once the change has landed. */
@@ -356,6 +360,8 @@ internal class PhoneRemoteServer(
                             RemoteMessage.SubtitlesRequest -> listener.onSubtitles(::trySend)
                             is RemoteMessage.PickSubtitle -> listener.onPickSubtitle(message.number, ::trySend)
                             is RemoteMessage.Search -> listener.onSearch(message.query, ::trySend)
+                            is RemoteMessage.YouTubeFeed -> listener.onYouTubeFeed(message.feed, ::trySend)
+                            is RemoteMessage.YouTubeSearch -> listener.onYouTubeSearch(message.query, ::trySend)
                             RemoteMessage.Queue -> listener.onQueue()?.let(::send)
                             is RemoteMessage.QueueAction -> listener.onQueueAction(message.action, message.videoId, ::trySend)
                             RemoteMessage.LyricsRequest -> listener.onLyrics(::trySend)

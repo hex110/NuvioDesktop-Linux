@@ -36,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwctype>
+#include <share.h>
 #include <deque>
 #include <functional>
 #include <future>
@@ -215,13 +216,42 @@ constexpr UINT_PTR NUVIO_TIMER_ID = 0x4E50;
 // DesktopStorage resolved (a portable install keeps it beside the app), else %LOCALAPPDATA%\NuvioHTPC.
 // Keep five player sessions in total: the active log plus four previous logs. Normal
 // playback writes only bridge lifecycle markers and mpv warnings/errors; full verbose
-// mpv output requires RTX VSR/HDR to be active or the NUVIO_MPV_VERBOSE environment
-// variable (see the requestLogMessages call in startMpv).
+// mpv output requires the NUVIO_MPV_VERBOSE environment variable (see requestLogMessages
+// in startMpv).
 constexpr int NUVIO_MPV_LOG_COUNT = 5;
 std::mutex gPlaybackLogMutex;
 std::wstring gLatestMainPlaybackLog;
+std::wstring gSessionLogOpenPath;
+FILE *gSessionLogFile = nullptr;
+FILE *gLatestMainLogFile = nullptr;
 std::atomic<unsigned long long> gPlaybackSessionSequence{0};
 thread_local std::wstring gPlaybackThreadLog;
+
+void closeCachedPlaybackLogsLocked() {
+    if (gSessionLogFile) {
+        fclose(gSessionLogFile);
+        gSessionLogFile = nullptr;
+    }
+    gSessionLogOpenPath.clear();
+    if (gLatestMainLogFile) {
+        fclose(gLatestMainLogFile);
+        gLatestMainLogFile = nullptr;
+    }
+}
+
+void nuvioMpvLogCloseSession(const std::wstring &sessionPath) {
+    if (sessionPath.empty()) return;
+    std::lock_guard<std::mutex> lock(gPlaybackLogMutex);
+    if (gSessionLogFile && gSessionLogOpenPath == sessionPath) {
+        fclose(gSessionLogFile);
+        gSessionLogFile = nullptr;
+        gSessionLogOpenPath.clear();
+    }
+    if (gLatestMainLogFile && sessionPath == gLatestMainPlaybackLog) {
+        fclose(gLatestMainLogFile);
+        gLatestMainLogFile = nullptr;
+    }
+}
 
 
 // Set once by NativePlayerBridge's initializer, before any other bridge call; empty until then.
@@ -270,6 +300,7 @@ std::wstring nuvioMpvLogPath(int backupIndex = 0) {
 
 void nuvioMpvLogReset(const std::wstring &sessionPath) {
     std::lock_guard<std::mutex> lock(gPlaybackLogMutex);
+    closeCachedPlaybackLogsLocked();
     gLatestMainPlaybackLog = sessionPath;
     // Rotate once per native player initialization. The session that just ended becomes .1,
     // which preserves its failure evidence even when autoplay immediately creates a new player.
@@ -283,8 +314,9 @@ void nuvioMpvLogReset(const std::wstring &sessionPath) {
     }
 
     const std::wstring path = nuvioMpvLogPath();
-    FILE *f = nullptr;
-    if (_wfopen_s(&f, path.c_str(), L"w") == 0 && f) fclose(f);
+    FILE *f = _wfsopen(path.c_str(), L"w", _SH_DENYNO);
+    if (f) fclose(f);
+    gLatestMainLogFile = _wfsopen(path.c_str(), L"a", _SH_DENYNO);
 }
 
 void nuvioMpvLogAppend(const std::string &line, const std::wstring &sessionPath = {}) {
@@ -322,16 +354,32 @@ void nuvioMpvLogAppend(const std::string &line, const std::wstring &sessionPath 
         size_t urlEnd = line.find_first_of(" \t\r\n\"'<>[](){}", authorityEnd);
         cursor = urlEnd == std::string::npos ? line.size() : urlEnd;
     }
-    auto append = [&](const std::wstring &target) {
-        FILE *f = nullptr;
-        if (_wfopen_s(&f, target.c_str(), L"a") == 0 && f) {
-            fwrite(safeLine.data(), 1, safeLine.size(), f);
-            fclose(f);
-        }
-    };
-    append(path);
+    // Keep persistent handles with per-line fflush: avoids two open/close syscalls per line while
+    // preserving every line up to a hard crash.
+    if (gSessionLogFile && gSessionLogOpenPath != path) {
+        fclose(gSessionLogFile);
+        gSessionLogFile = nullptr;
+        gSessionLogOpenPath.clear();
+    }
+    if (!gSessionLogFile) {
+        gSessionLogFile = _wfsopen(path.c_str(), L"a", _SH_DENYNO);
+        if (gSessionLogFile) gSessionLogOpenPath = path;
+    }
+    if (gSessionLogFile) {
+        fwrite(safeLine.data(), 1, safeLine.size(), gSessionLogFile);
+        fflush(gSessionLogFile);
+    }
     // Keep the familiar current log, but trailers and outgoing sessions never write into it.
-    if (!explicitPath.empty() && explicitPath == gLatestMainPlaybackLog) append(nuvioMpvLogPath());
+    if (!explicitPath.empty() && explicitPath == gLatestMainPlaybackLog) {
+        if (!gLatestMainLogFile) {
+            const std::wstring mainPath = nuvioMpvLogPath();
+            if (!mainPath.empty()) gLatestMainLogFile = _wfsopen(mainPath.c_str(), L"a", _SH_DENYNO);
+        }
+        if (gLatestMainLogFile) {
+            fwrite(safeLine.data(), 1, safeLine.size(), gLatestMainLogFile);
+            fflush(gLatestMainLogFile);
+        }
+    }
 }
 
 // Wall-clock HH:MM:SS.mmm so bridge markers can be correlated with the app's Kotlin-side
@@ -395,6 +443,7 @@ std::string sourceHostSummary(const std::string &sourceUrl) {
 }
 const wchar_t *kMessageWindowClass = L"NuvioPlayerBridgeMessageWindow";
 const wchar_t *kContainerWindowClass = L"NuvioPlayerBridgeContainerWindow";
+constexpr DWORD kDwmwaCloak = 13;
 constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
 constexpr DWORD kDwmwaUseImmersiveDarkModeLegacy = 19;
 constexpr DWORD kDwmwaBorderColor = 34;
@@ -787,6 +836,12 @@ void applyDwmWindowChrome(HWND hwnd, bool darkMode, COLORREF captionColor, COLOR
     setDwmWindowAttribute(hwnd, kDwmwaTextColor, &textColor, sizeof(textColor));
 }
 
+void setWindowCloaked(HWND hwnd, bool cloaked) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    BOOL value = cloaked ? TRUE : FALSE;
+    setDwmWindowAttribute(hwnd, kDwmwaCloak, &value, sizeof(value));
+}
+
 bool containsCaseInsensitive(const std::string &haystack, const std::string &needle) {
     return lowerCopy(haystack).find(lowerCopy(needle)) != std::string::npos;
 }
@@ -1008,9 +1063,10 @@ struct AutoCropBars {
 // bgr0/rgb0-style formats, 8 for rgba64). Each edge is walked inwards until a row/column has
 // more than a couple of bright samples (logos and noise are tolerated). Bars are made symmetric
 // (only what both sides agree on is trimmed) and hairlines are dropped. Returns false when the
-// frame cannot be judged, e.g. a fade to black.
+// frame cannot be judged, e.g. a fade to black. raw gets the same bars before hairlines are
+// dropped, so a strip of bar only a few rows tall can still be told from picture.
 static bool detectAutoCropBars(const uint8_t *data, int64_t width, int64_t height, int64_t stride,
-                               int bytesPerPixel, AutoCropBars &out) {
+                               int bytesPerPixel, AutoCropBars &out, AutoCropBars &raw) {
     constexpr int threshold = 16;  // 0-255; at or below counts as black
     constexpr int samples = 64;    // probes per row/column, across the middle 90% of the other axis
     constexpr int stray = 2;       // bright probes tolerated per row/column
@@ -1059,6 +1115,8 @@ static bool detectAutoCropBars(const uint8_t *data, int64_t width, int64_t heigh
 
     double vertical = std::min((double)top / height, (double)(height - bottom) / height);
     double horizontal = std::min((double)left / width, (double)(width - right) / width);
+    raw.top = raw.bottom = vertical;
+    raw.left = raw.right = horizontal;
     if (vertical < minimumBar) vertical = 0.0;
     if (horizontal < minimumBar) horizontal = 0.0;
     out.top = out.bottom = vertical;
@@ -1607,9 +1665,15 @@ bool removeLegacyStartMenuShortcut(const std::wstring &exePath) {
     return DeleteFileW(linkPath.c_str()) != 0;
 }
 
-void initializeAppIdentity() {
+// Must run before any window exists (Windows caches the process AppUserModelID early); cheap.
+void setAppUserModelId() {
     SetCurrentProcessExplicitAppUserModelID(kNuvioAppUserModelId);
+}
 
+// The Start Menu shortcut and the AUMID repair on existing pins: COM and a walk of every .lnk on
+// the taskbar and desktop, so it runs on its own thread after the AUMID is set, not before the
+// window (it was most of the 165-533 ms "app identity" step, Nov 24).
+void repairAppShortcuts() {
     const std::wstring exePath = currentExecutablePath();
     if (exePath.empty()) return;
 
@@ -1965,6 +2029,7 @@ public:
             javaVm = nullptr;
         }
         nuvioBridgeLog("shutdown complete");
+        nuvioMpvLogCloseSession(playbackLogPath);
     }
 
     void processUiTasks() {
@@ -2368,15 +2433,28 @@ public:
             initialStartProgressFraction = 0.0;
             seekToMilliseconds(0L);
         } else if (requestedStart > 0.0) {
-            // Exact (hr) seek: the resume transaction validates the landed position against a
-            // ±2s tolerance before unpausing. A keyframe seek can settle several seconds off
-            // target on sparse-keyframe encodes and then never satisfy that check, leaving
-            // playback force-paused forever.
-            seekToMilliseconds((long long)std::llround(requestedStart * 1000.0), true);
-            nuvioMpvLogAppend(std::string("[nuvio] initial resume applied at ") + reason +
-                " target=" + std::to_string(requestedStart) +
-                " duration=" + std::to_string(duration) +
-                " params=" + (parametersResolved ? "resolved" : "unresolved") + "\n");
+            // When loadfile already received a guarded start=<sec> option, mpv opens directly at
+            // the target position; skip a redundant seek if it already landed within tolerance.
+            const double currentPosition = initialStartOptionPassed ? doubleProperty("time-pos", -1.0) : -1.0;
+            const bool alreadyOnTarget = initialStartOptionPassed &&
+                currentPosition >= 0.0 &&
+                std::abs(currentPosition - requestedStart) <= 2.0;
+            if (alreadyOnTarget) {
+                nuvioMpvLogAppend(std::string("[nuvio] initial resume satisfied by start= at ") + reason +
+                    " target=" + std::to_string(requestedStart) +
+                    " position=" + std::to_string(currentPosition) +
+                    " duration=" + std::to_string(duration) + "\n");
+            } else {
+                // Exact (hr) seek: the resume transaction validates the landed position against a
+                // ±2s tolerance before unpausing. A keyframe seek can settle several seconds off
+                // target on sparse-keyframe encodes and then never satisfy that check, leaving
+                // playback force-paused forever.
+                seekToMilliseconds((long long)std::llround(requestedStart * 1000.0), true);
+                nuvioMpvLogAppend(std::string("[nuvio] initial resume applied at ") + reason +
+                    " target=" + std::to_string(requestedStart) +
+                    " duration=" + std::to_string(duration) +
+                    " params=" + (parametersResolved ? "resolved" : "unresolved") + "\n");
+            }
         }
     }
 
@@ -2419,6 +2497,11 @@ public:
                     }
                 }
                 if (initialResumeReady) {
+                    if (restoreHrSeekNoAfterInitialStart) {
+                        restoreHrSeekNoAfterInitialStart = false;
+                        std::lock_guard<std::mutex> lock(mpvMutex);
+                        if (mpv) mpvApi().setPropertyString(mpv, "hr-seek", "no");
+                    }
                     startupPlaybackReady = true;
                     initialResumeTransactionPending.store(false);
                     eofSuppressedUntil.store(
@@ -3108,12 +3191,23 @@ public:
     void setResizeMode(int mode) {
         // Runs on the mpv call thread, which also owns the auto crop state.
         if (mode == 3 || mode == 4) {
-            // Zoom's fill, applied to the frame once video-crop has trimmed its bars.
+            // Mode 3 starts as Fit; updateAutoCropPanscan() raises panscan once video-crop has
+            // trimmed the bars, and only as far as this window needs to hide what is left of them.
+            // Mode 4 (hero trailers) always fills its region.
             setStringProperty("keepaspect", "yes");
-            setStringProperty("panscan", "1.0");
             setStringProperty("video-unscaled", "no");
             // Mode 4 is the hero trailer's: same crop, decided in about two seconds.
-            autoCropQuick = mode == 4;
+            const bool quick = mode == 4;
+            const bool wasQuick = autoCropQuick.exchange(quick);
+            if (autoCropEnabled.load()) {
+                // Already cropping: asking for Auto Crop again keeps the zoom it has (resetting
+                // panscan here flashed the bars until the next re-fit); only a change between the
+                // main player's and the trailer's rule re-fits now.
+                if (wasQuick != quick) updateAutoCropPanscan();
+                return;
+            }
+            setStringProperty("panscan", quick ? "1.0" : "0.0");
+            autoCropPanscan = quick ? 1.0 : 0.0;
             if (!autoCropEnabled.exchange(true)) {
                 resetAutoCropState();
                 autoCropNextCheckAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(autoCropQuick ? 0 : 500);
@@ -3149,13 +3243,98 @@ public:
 
     // Event thread: queues a check once one is due. Cheap enough for every loop tick.
     void scheduleAutoCropIfDue() {
-        if (!autoCropEnabled.load() || autoCropCheckQueued.load()) return;
+        if (!autoCropEnabled.load()) return;
+        scheduleAutoCropPanscan();
+        if (autoCropCheckQueued.load()) return;
         if (std::chrono::steady_clock::now() < autoCropNextCheckAt.load()) return;
         autoCropCheckQueued = true;
         postMpvCall([this]() {
             runAutoCropCheck();
             autoCropCheckQueued = false;
         });
+    }
+
+    // Event thread: re-checks the window against the cropped picture a few times a second, so
+    // resizing the window or toggling fullscreen re-fits it without waiting for a frame grab.
+    void scheduleAutoCropPanscan() {
+        if (autoCropPanscanQueued.load()) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (now < autoCropPanscanNextAt.load()) return;
+        autoCropPanscanNextAt = now + std::chrono::milliseconds(250);
+        autoCropPanscanQueued = true;
+        postMpvCall([this]() {
+            updateAutoCropPanscan();
+            autoCropPanscanQueued = false;
+        });
+    }
+
+    // mpv call thread. video-crop has already removed the bars; this decides how far to zoom the
+    // cropped picture into the window.
+    //  - window at least as wide as the picture (e.g. 21:9 screen, 2:1 film): Fit. Nothing is cut
+    //    and no bar is left above or below the picture.
+    //  - window narrower than the picture (e.g. 16:9 screen, 2:1 film): Fit would leave bars
+    //    above and below, so zoom until they are gone (panscan=1), which trims the sides.
+    // Mode 4 (hero trailers) always fills (panscan=1).
+    //
+    // The crop keeps a strip of each bar (kAutoCropEdgeStrip, see applyAutoCropBars), which Fit
+    // or Fill alone would show as a thin black line along the picture's edge. video-zoom then
+    // scales the cropped frame so the picture itself is placed as Fit or Fill would place it if
+    // the crop were flush, which pushes the strips just off screen.
+    void updateAutoCropPanscan() {
+        if (!autoCropEnabled.load()) return;
+        const bool quick = autoCropQuick.load();
+        double target = quick ? 1.0 : 0.0;
+        double zoom = 0.0;
+        // Read even with no crop applied: the log line below names the window either way.
+        const double windowWidth = doubleProperty("osd-width", 0.0);
+        const double windowHeight = doubleProperty("osd-height", 0.0);
+        if (!autoCropAppliedCrop.empty()) {
+            const double frameWidth = doubleProperty("video-params/dw", 0.0);
+            const double frameHeight = doubleProperty("video-params/dh", 0.0);
+            if (frameWidth <= 0.0 || frameHeight <= 0.0 || windowWidth <= 0.0 || windowHeight <= 0.0) return;
+            const double pictureWidth = frameWidth * (1.0 - autoCropAppliedBars.left - autoCropAppliedBars.right);
+            const double pictureHeight = frameHeight * (1.0 - autoCropAppliedBars.top - autoCropAppliedBars.bottom);
+            const double cropWidth = frameWidth * (1.0 - autoCropAppliedTrim.left - autoCropAppliedTrim.right);
+            const double cropHeight = frameHeight * (1.0 - autoCropAppliedTrim.top - autoCropAppliedTrim.bottom);
+            if (pictureWidth <= 0.0 || pictureHeight <= 0.0 || cropWidth <= 0.0 || cropHeight <= 0.0) return;
+            if (!quick) {
+                const double pictureAspect = pictureWidth / pictureHeight;
+                const double windowAspect = windowWidth / windowHeight;
+                target = windowAspect < pictureAspect * (1.0 + kAutoCropFillTolerance) ? 1.0 : 0.0;
+            }
+            // panscan is 0 (fit) or 1 (fill), so mpv's scale of the cropped frame is known.
+            const bool fill = target >= 1.0;
+            const auto scaleOf = [&](double width, double height) {
+                const double x = windowWidth / width, y = windowHeight / height;
+                return fill ? std::max(x, y) : std::min(x, y);
+            };
+            const double mpvScale = scaleOf(cropWidth, cropHeight);
+            const double wanted = scaleOf(pictureWidth, pictureHeight);
+            if (mpvScale > 0.0 && wanted > mpvScale) zoom = std::log2(wanted / mpvScale);
+        }
+        const bool panscanChanged = std::fabs(target - autoCropPanscan) >= 0.005;
+        const bool zoomChanged = std::fabs(zoom - autoCropZoom) >= 0.0005;
+        if (!panscanChanged && !zoomChanged) return;
+        // A new video-crop only reaches the screen at the next video reconfig (~100 ms later).
+        // Zooming out before then shows the old, still-cropped frame un-zoomed - a flash of
+        // bars when an IMAX scene zooms out on a 16:9 screen - so it waits for the reconfig
+        // (onAutoCropVideoReconfig). Zooming in early is harmless: it only happens sooner.
+        const bool lowering = (panscanChanged && target < autoCropPanscan) || (zoomChanged && zoom < autoCropZoom);
+        if (lowering && std::chrono::steady_clock::now() < autoCropPanscanHoldUntil) return;
+        char text[48];
+        if (panscanChanged) {
+            autoCropPanscan = target;
+            std::snprintf(text, sizeof(text), "%.3f", target);
+            setStringProperty("panscan", text);
+        }
+        if (zoomChanged) {
+            autoCropZoom = zoom;
+            std::snprintf(text, sizeof(text), "%.4f", zoom);
+            setStringProperty("video-zoom", text);
+        }
+        std::snprintf(text, sizeof(text), "panscan=%.3f video-zoom=%.4f", autoCropPanscan, autoCropZoom);
+        nuvioMpvLogAppend(std::string("[nuvio] auto crop: ") + text + " (window " +
+            std::to_string((int64_t)std::llround(windowWidth)) + "x" + std::to_string((int64_t)std::llround(windowHeight)) + ")\n");
     }
 
     // Event thread: a new file starts learning from scratch (video-crop is a global option, so a
@@ -3184,7 +3363,13 @@ public:
     void onAutoCropVideoReconfig() {
         if (!autoCropEnabled.load()) return;
         postMpvCall([this]() {
-            if (!autoCropEnabled.load() || autoCropAppliedCrop.empty()) return;
+            if (!autoCropEnabled.load()) return;
+            // The crop just set is on screen now: panscan may follow it down (see updateAutoCropPanscan).
+            if (autoCropPanscanHoldUntil != std::chrono::steady_clock::time_point{}) {
+                autoCropPanscanHoldUntil = std::chrono::steady_clock::time_point{};
+                updateAutoCropPanscan();
+            }
+            if (autoCropAppliedCrop.empty()) return;
             const int64_t frameWidth = int64Property("video-out-params/w", 0);
             const int64_t frameHeight = int64Property("video-out-params/h", 0);
             if (frameWidth <= 0 || frameHeight <= 0) return;
@@ -3200,6 +3385,21 @@ public:
     void resetAutoCropState() {
         autoCropHistory.clear();
         autoCropAppliedBars = AutoCropBars{};
+        autoCropAppliedTrim = AutoCropBars{};
+        autoCropPanscanHoldUntil = std::chrono::steady_clock::time_point{};
+        autoCropTrustedShapes.clear();
+        autoCropOpenSuspect = false;
+        autoCropReopenPending = false;
+        // The crop goes (below), so its zoom goes too: a new file (replaceSource) or a mode change
+        // must not start zoomed in for the previous file's bars. The trailer's rule always fills.
+        if (autoCropZoom != 0.0) {
+            autoCropZoom = 0.0;
+            setStringProperty("video-zoom", "0");
+        }
+        if (autoCropEnabled.load() && !autoCropQuick.load() && autoCropPanscan != 0.0) {
+            autoCropPanscan = 0.0;
+            setStringProperty("panscan", "0.0");
+        }
         autoCropLearnChecks = 0;
         autoCropAttempts = 0;
         autoCropLocked = false;
@@ -3226,7 +3426,7 @@ public:
     }
 
     // Grabs the current video frame (no OSD/subtitles, after filters) and measures its bars.
-    bool captureAutoCropBars(AutoCropBars &out, int64_t &grabWidth, int64_t &grabHeight) {
+    bool captureAutoCropBars(AutoCropBars &out, AutoCropBars &raw, int64_t &grabWidth, int64_t &grabHeight) {
         mpv_handle *handle = nullptr;
         {
             std::lock_guard<std::mutex> lock(mpvMutex);
@@ -3273,7 +3473,7 @@ public:
             : (format == "bgr0" || format == "bgra" || format == "rgb0" || format == "rgba") ? 4 : 0;
         bool judged = false;
         if (bytesPerPixel > 0) {
-            judged = detectAutoCropBars(data, width, height, stride, bytesPerPixel, out);
+            judged = detectAutoCropBars(data, width, height, stride, bytesPerPixel, out, raw);
         } else {
             nuvioMpvLogAppend("[nuvio] auto crop: unsupported screenshot format \"" + format + "\"\n");
         }
@@ -3297,8 +3497,14 @@ public:
         // while a dark or black frame can't tighten anything.
         const bool loosenOnly = autoCropLocked && !autoCropVariableAspect;
         const bool quick = autoCropQuick.load();
+        // Variable-aspect films are checked every second, so a return to a shape already trusted
+        // (two agreeing grabs, see below) takes about two seconds.
         autoCropNextCheckAt = now + (loosenOnly ? std::chrono::milliseconds(30000)
-            : quick ? kAutoCropQuickInterval : std::chrono::milliseconds(3000));
+            : quick ? kAutoCropQuickInterval
+            : autoCropVariableAspect ? kAutoCropVariableInterval : std::chrono::milliseconds(3000));
+        // The re-measure after zooming out for an IMAX scene: a dark or unjudgeable grab tries again in a
+        // second rather than leaving the opened-up crop on screen for the locked film's 30 s.
+        if (autoCropReopenPending) autoCropNextCheckAt = now + kAutoCropVariableInterval;
         if (flagProperty("pause", false) || flagProperty("seeking", false)) {
             autoCropNextCheckAt = now + (quick ? kAutoCropQuickInterval : std::chrono::milliseconds(1000));
             return;
@@ -3315,10 +3521,38 @@ public:
             nuvioMpvLogAppend("[nuvio] auto crop: too few usable frames, locked as applied\n");
             return;
         }
-        AutoCropBars measured;
+        AutoCropBars measured, raw;
         int64_t grabWidth = 0, grabHeight = 0;
-        if (!captureAutoCropBars(measured, grabWidth, grabHeight)) return; // unjudgeable frame: keep whatever is applied
-        const AutoCropBars bars = autoCropBarsOfFullFrame(measured, grabWidth, grabHeight);
+        if (!captureAutoCropBars(measured, raw, grabWidth, grabHeight)) return; // unjudgeable frame: keep whatever is applied
+        bool openedUpTopBottom = false, openedUpSides = false;
+        const AutoCropBars bars = autoCropBarsOfFullFrame(measured, raw, grabWidth, grabHeight,
+            openedUpTopBottom, openedUpSides);
+        if (openedUpTopBottom || openedUpSides) {
+            // Picture has filled the strip of bar left inside the crop: the frame opened up past
+            // what is cropped (an IMAX scene), and a cropped grab can't say how far. The strip is
+            // only a few rows, so one frame of compression ringing can look the same: a second
+            // grab a moment later has to agree before anything changes.
+            if (!autoCropOpenSuspect) {
+                autoCropOpenSuspect = true;
+                autoCropNextCheckAt = now + std::chrono::milliseconds(250);
+                return;
+            }
+            autoCropOpenSuspect = false;
+            // Zoom out on that axis now; the next grab sees the whole frame and measures the new
+            // bars (see autoCropReopenPending for what it decides).
+            AutoCropBars opened = autoCropAppliedBars;
+            if (openedUpTopBottom) opened.top = opened.bottom = 0.0;
+            if (openedUpSides) opened.left = opened.right = 0.0;
+            nuvioMpvLogAppend(std::string("[nuvio] auto crop: picture opened up past the crop (") +
+                (openedUpTopBottom && openedUpSides ? "all edges" : openedUpTopBottom ? "top/bottom" : "sides") +
+                "), zooming out to re-measure\n");
+            autoCropReopenPending = !autoCropVariableAspect;
+            autoCropReopenFrom = autoCropAppliedBars;
+            applyAutoCropBars(opened);
+            autoCropNextCheckAt = now + std::chrono::milliseconds(500);
+            return;
+        }
+        autoCropOpenSuspect = false;
         const double frameAspect = frameWidth / frameHeight;
         const double visibleWidth = 1.0 - bars.left - bars.right;
         const double visibleHeight = 1.0 - bars.top - bars.bottom;
@@ -3329,7 +3563,34 @@ public:
                 " ignored as a dark scene (picture " + std::to_string(visibleAspect) + ":1)\n");
             return;
         }
-        if (loosenOnly) {
+        if (autoCropReopenPending) {
+            // The first whole-frame grab after the picture opened up past the crop. A clearly
+            // taller picture (an IMAX scene) makes the film variable-aspect: checked every second
+            // from now on. Bars within a couple of percent of the old crop mean that crop was a
+            // few rows too tight: it is loosened to what this grab shows and the film keeps its
+            // lock, instead of paying for a grab a second for the rest of it.
+            autoCropReopenPending = false;
+            const AutoCropBars &from = autoCropReopenFrom;
+            if (bars.top + 0.02 < from.top || bars.left + 0.02 < from.left) {
+                autoCropVariableAspect = true;
+                autoCropLocked = false;
+                // loosenOnly and the next check's time were decided for the locked film above.
+                autoCropNextCheckAt = now + kAutoCropVariableInterval;
+                nuvioMpvLogAppend("[nuvio] auto crop: variable aspect ratio (picture " +
+                    std::to_string(visibleAspect) + ":1 past the crop), checking continuously\n");
+            } else {
+                AutoCropBars loosened = from;
+                loosened.top = loosened.bottom = std::min(from.top, bars.top);
+                loosened.left = loosened.right = std::min(from.left, bars.left);
+                nuvioMpvLogAppend("[nuvio] auto crop: crop was slightly tight, loosened to top/bottom " +
+                    std::to_string(loosened.top * 100.0) + "% sides " + std::to_string(loosened.left * 100.0) + "%\n");
+                autoCropHistory.clear();
+                autoCropHistory.push_back({now, loosened});
+                applyAutoCropBars(loosened);
+                return;
+            }
+        }
+        if (loosenOnly && !autoCropVariableAspect) {
             // A clear margin, so a frame that differs by a row or two doesn't nudge the crop.
             if (bars.top + 0.01 < autoCropAppliedBars.top || bars.left + 0.01 < autoCropAppliedBars.left) {
                 AutoCropBars loosened = autoCropAppliedBars;
@@ -3357,12 +3618,70 @@ public:
 
         nuvioMpvLogAppend("[nuvio] auto crop: check " + std::to_string(autoCropAttempts) +
             " bars top/bottom " + std::to_string(bars.top * 100.0) + "% sides " +
-            std::to_string(bars.left * 100.0) + "% (picture " + std::to_string(visibleAspect) + ":1)\n");
+            std::to_string(bars.left * 100.0) + "% (picture " + std::to_string(visibleAspect) + ":1" +
+            (autoCropKnownShape(bars, frameAspect) ? "" : ", unusual shape") + ")\n");
         autoCropHistory.push_back({now, bars});
+        // A logo or intro shown full frame before the film (0% bars) would otherwise stay in the
+        // history and, through the smallest-bars rule below, hold the crop at nothing for the
+        // whole film. When the latest kAutoCropStableSamples checks agree with each other on bars
+        // clearly larger than anything older, the picture has settled into a new shape: the older
+        // samples belong to something else and are forgotten. Bars shrinking (a taller picture
+        // appearing) never does this, so the protection for opening-up scenes stays. Bars are
+        // symmetric, so top/left stand for all four edges.
+        // Only for the opening: the samples forgotten must all come from the first
+        // kAutoCropOpeningWindow of learning, and the new shape must be a usual film shape.
+        // Otherwise a long dark scene in a 16:9 show (four agreeing checks of dark edges) would
+        // throw away the full-frame samples that keep it uncropped.
+        if (!autoCropVariableAspect && autoCropHistory.size() > kAutoCropStableSamples &&
+            autoCropHistory[autoCropHistory.size() - kAutoCropStableSamples - 1].at - autoCropHistory.front().at <=
+                kAutoCropOpeningWindow &&
+            autoCropKnownShape(bars, frameAspect)) {
+            const size_t firstRecent = autoCropHistory.size() - kAutoCropStableSamples;
+            double recentTopMin = 1.0, recentTopMax = 0.0, recentLeftMin = 1.0, recentLeftMax = 0.0;
+            double olderTopMin = 1.0, olderLeftMin = 1.0;
+            for (size_t i = 0; i < autoCropHistory.size(); ++i) {
+                const AutoCropBars &b = autoCropHistory[i].bars;
+                if (i >= firstRecent) {
+                    recentTopMin = std::min(recentTopMin, b.top);
+                    recentTopMax = std::max(recentTopMax, b.top);
+                    recentLeftMin = std::min(recentLeftMin, b.left);
+                    recentLeftMax = std::max(recentLeftMax, b.left);
+                } else {
+                    olderTopMin = std::min(olderTopMin, b.top);
+                    olderLeftMin = std::min(olderLeftMin, b.left);
+                }
+            }
+            const bool settled = recentTopMax - recentTopMin <= kAutoCropQuickTolerance &&
+                recentLeftMax - recentLeftMin <= kAutoCropQuickTolerance;
+            const bool larger = recentTopMin > olderTopMin + 0.01 || recentLeftMin > olderLeftMin + 0.01;
+            if (settled && larger) {
+                nuvioMpvLogAppend("[nuvio] auto crop: picture settled on larger bars, forgetting " +
+                    std::to_string(firstRecent) + " earlier check(s)\n");
+                autoCropHistory.erase(autoCropHistory.begin(),
+                    autoCropHistory.begin() + (std::ptrdiff_t)firstRecent);
+            }
+        }
         // Learning keeps every sample; continuous checking trusts only the last few seconds.
         if (autoCropVariableAspect) {
             while (!autoCropHistory.empty() && now - autoCropHistory.front().at > std::chrono::seconds(8)) {
                 autoCropHistory.pop_front();
+            }
+            // Back to a shape this film has already held (the 2.39 scenes between IMAX ones):
+            // two agreeing grabs are enough to zoom back in, instead of five seconds of history.
+            // Only zooming in goes through here; zooming out is never held back anyway.
+            if (autoCropHistory.size() >= 2) {
+                const AutoCropBars &previous = autoCropHistory[autoCropHistory.size() - 2].bars;
+                for (const AutoCropBars &shape : autoCropTrustedShapes) {
+                    const bool zoomsIn = shape.top > autoCropAppliedBars.top + kAutoCropSameShape ||
+                        shape.left > autoCropAppliedBars.left + kAutoCropSameShape;
+                    if (!zoomsIn || !autoCropSameShape(bars, shape) || !autoCropSameShape(previous, shape)) continue;
+                    nuvioMpvLogAppend("[nuvio] auto crop: back to a shape seen before (picture " +
+                        std::to_string(autoCropPictureAspect(shape, frameAspect)) + ":1), zooming in\n");
+                    // Older samples (the taller scene) would otherwise pull the crop straight back out.
+                    autoCropHistory.erase(autoCropHistory.begin(), autoCropHistory.end() - 2);
+                    applyAutoCropBars(shape);
+                    return;
+                }
             }
         }
         // The smallest bars seen are the safe estimate: bright pixels prove picture is there,
@@ -3374,8 +3693,13 @@ public:
             smallest.left = std::min(smallest.left, sample.bars.left);
             smallest.right = std::min(smallest.right, sample.bars.right);
         }
-        bool ready = autoCropHistory.size() >= 3 &&
-            now - autoCropHistory.front().at >= std::chrono::seconds(5);
+        // A film shape (see kAutoCropKnownRatios) is trusted after three samples over five
+        // seconds; anything else is more likely a scene that happens to be dark at the edges, so
+        // it needs twice the samples over seven seconds (variable-aspect history only keeps eight).
+        const bool knownTarget = autoCropKnownShape(smallest, frameAspect);
+        bool ready = knownTarget
+            ? autoCropHistory.size() >= 3 && now - autoCropHistory.front().at >= std::chrono::seconds(5)
+            : autoCropHistory.size() >= 6 && now - autoCropHistory.front().at >= std::chrono::seconds(7);
         if (quick && !autoCropVariableAspect) {
             // Upstream's trailer rule (e22baecec): the last four samples agree to within 1.5% of
             // the frame, and the crop is the smallest of those four. A trailer is two minutes
@@ -3398,6 +3722,8 @@ public:
             // Not settled: the newest sample may still zoom out (the block below never zooms in).
             if (!ready) smallest = autoCropHistory.back().bars;
         }
+        // The trailer rule above may have replaced smallest: judge the shape actually applied.
+        const bool knownApplied = autoCropKnownShape(smallest, frameAspect);
         AutoCropBars target = smallest;
         if (!ready) {
             // Too little history to zoom in yet, but zooming out is always allowed.
@@ -3414,29 +3740,79 @@ public:
                 std::to_string(smallest.top * 100.0) + "% sides " + std::to_string(smallest.left * 100.0) +
                 "%, frame checks stopped\n");
         }
+        // A film shape that passed the full wait becomes one the fast path above can return to.
+        if (ready && knownApplied && (target.top > 0.0 || target.left > 0.0)) rememberAutoCropShape(target, frameAspect);
         applyAutoCropBars(target);
+    }
+
+    // Common film shapes. A picture within kAutoCropRatioTolerance of one of these, or the full
+    // frame, is a known shape; see where ready is decided in runAutoCropCheck.
+    static constexpr double kAutoCropKnownRatios[] = {
+        2.76, 2.55, 2.40, 2.35, 2.20, 2.00, 1.90, 1.85, 16.0 / 9.0, 1.66, 1.50, 1.43, 1.37, 4.0 / 3.0, 1.25,
+    };
+    static constexpr double kAutoCropRatioTolerance = 0.015;
+
+    static double autoCropPictureAspect(const AutoCropBars &bars, double frameAspect) {
+        const double height = 1.0 - bars.top - bars.bottom;
+        return height > 0.0 ? frameAspect * (1.0 - bars.left - bars.right) / height : 0.0;
+    }
+
+    static bool autoCropKnownShape(const AutoCropBars &bars, double frameAspect) {
+        if (bars.top <= 0.0 && bars.left <= 0.0) return true;
+        const double aspect = autoCropPictureAspect(bars, frameAspect);
+        for (double ratio : kAutoCropKnownRatios) {
+            if (std::fabs(aspect / ratio - 1.0) <= kAutoCropRatioTolerance) return true;
+        }
+        return false;
+    }
+
+    static bool autoCropSameShape(const AutoCropBars &a, const AutoCropBars &b) {
+        return std::fabs(a.top - b.top) <= kAutoCropSameShape && std::fabs(a.left - b.left) <= kAutoCropSameShape;
+    }
+
+    void rememberAutoCropShape(const AutoCropBars &shape, double frameAspect) {
+        for (const AutoCropBars &known : autoCropTrustedShapes) {
+            if (autoCropSameShape(known, shape)) return;
+        }
+        if (autoCropTrustedShapes.size() >= 6) autoCropTrustedShapes.erase(autoCropTrustedShapes.begin());
+        autoCropTrustedShapes.push_back(shape);
+        nuvioMpvLogAppend("[nuvio] auto crop: trusting picture " +
+            std::to_string(autoCropPictureAspect(shape, frameAspect)) + ":1 for quick returns\n");
     }
 
     // Trims the bars off the frame itself with video-crop; panscan=1 then fills the window with
     // what is left, exactly as Zoom does with a frame that never had bars. Cropping (rather than
     // video-zoom) keeps the video rectangle on screen, which is what subtitles are placed in,
     // and lets mpv re-fit on window resizes by itself.
+    //
+    // screenshot-raw returns the frame after video-crop, so a crop flush with the picture would
+    // leave no way to see it open up (an IMAX scene). kAutoCropEdgeStrip of each bar is therefore
+    // left inside the crop: it is black while the bars are there, and picture appearing in it is
+    // what autoCropBarsOfFullFrame reports as opened up. On screen it would be a thin black line
+    // along the picture (Fill on a window narrower than the picture, Fit on a wider one);
+    // updateAutoCropPanscan's video-zoom pushes it just off screen.
     void applyAutoCropBars(const AutoCropBars &bars) {
         const int64_t frameWidth = int64Property("video-out-params/w", int64Property("video-params/w", 0));
         const int64_t frameHeight = int64Property("video-out-params/h", int64Property("video-params/h", 0));
         if (frameWidth <= 0 || frameHeight <= 0) return;
-        const int64_t x = (int64_t)std::llround(frameWidth * bars.left);
-        const int64_t y = (int64_t)std::llround(frameHeight * bars.top);
+        AutoCropBars trim;
+        trim.top = trim.bottom = std::max(0.0, bars.top - kAutoCropEdgeStrip);
+        trim.left = trim.right = std::max(0.0, bars.left - kAutoCropEdgeStrip);
+        const int64_t x = (int64_t)std::llround(frameWidth * trim.left);
+        const int64_t y = (int64_t)std::llround(frameHeight * trim.top);
         const int64_t width = frameWidth - 2 * x;
         const int64_t height = frameHeight - 2 * y;
         if (width <= 0 || height <= 0) return;
         const std::string crop = (x == 0 && y == 0) ? std::string()
             : std::to_string(width) + "x" + std::to_string(height) + "+" + std::to_string(x) + "+" + std::to_string(y);
         autoCropAppliedBars = bars;
+        autoCropAppliedTrim = trim;
         if (crop == autoCropAppliedCrop) return;
         autoCropAppliedCrop = crop;
         autoCropAppliedFrameWidth = frameWidth;
         autoCropAppliedFrameHeight = frameHeight;
+        // Until the reconfig that puts this crop on screen; the timeout covers one that never comes.
+        autoCropPanscanHoldUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
         setAutoCropProperty(crop);
         nuvioMpvLogAppend("[nuvio] auto crop: video-crop=" + (crop.empty() ? std::string("none") : crop) +
             " for bars top/bottom " + std::to_string(bars.top * 100.0) + "% sides " +
@@ -3459,22 +3835,34 @@ public:
     // Bars measured on a grab, as fractions of the full frame. Whether screenshot-raw returns
     // the frame before or after video-crop isn't something to rely on, so it is told apart by
     // size: a grab the size of the applied crop shows only what is left, and its bars are added
-    // to the ones already trimmed.
-    AutoCropBars autoCropBarsOfFullFrame(const AutoCropBars &measured, int64_t grabWidth, int64_t grabHeight) {
+    // to the ones already trimmed. In a cropped grab the strip of bar left inside the crop (see
+    // applyAutoCropBars) is too thin to count as a bar, so it reads as no bar and maps back to the
+    // applied bars; when picture fills it instead, the axis is reported as opened up.
+    AutoCropBars autoCropBarsOfFullFrame(const AutoCropBars &measured, const AutoCropBars &raw,
+                                         int64_t grabWidth, int64_t grabHeight,
+                                         bool &openedUpTopBottom, bool &openedUpSides) {
+        openedUpTopBottom = openedUpSides = false;
         if (autoCropAppliedCrop.empty() || autoCropAppliedFrameWidth <= 0 || autoCropAppliedFrameHeight <= 0) {
             return measured;
         }
-        const double croppedWidth = autoCropAppliedFrameWidth * (1.0 - 2.0 * autoCropAppliedBars.left);
-        const double croppedHeight = autoCropAppliedFrameHeight * (1.0 - 2.0 * autoCropAppliedBars.top);
+        const AutoCropBars &trim = autoCropAppliedTrim;
+        const double croppedWidth = autoCropAppliedFrameWidth * (1.0 - 2.0 * trim.left);
+        const double croppedHeight = autoCropAppliedFrameHeight * (1.0 - 2.0 * trim.top);
         const bool grabIsCropped = std::llabs(grabWidth - (int64_t)std::llround(croppedWidth)) <= 2 &&
             std::llabs(grabHeight - (int64_t)std::llround(croppedHeight)) <= 2 &&
             (grabWidth != autoCropAppliedFrameWidth || grabHeight != autoCropAppliedFrameHeight);
         if (!grabIsCropped) return measured;
-        const double keptHeight = 1.0 - 2.0 * autoCropAppliedBars.top;
-        const double keptWidth = 1.0 - 2.0 * autoCropAppliedBars.left;
+        const double keptHeight = 1.0 - 2.0 * trim.top;
+        const double keptWidth = 1.0 - 2.0 * trim.left;
+        // Each strip is about kAutoCropEdgeStrip of the frame; under half of it still black means
+        // picture has moved into it.
+        const double stripTop = autoCropAppliedBars.top - trim.top;
+        const double stripLeft = autoCropAppliedBars.left - trim.left;
+        if (trim.top > 0.0 && raw.top * keptHeight < stripTop * 0.5) openedUpTopBottom = true;
+        if (trim.left > 0.0 && raw.left * keptWidth < stripLeft * 0.5) openedUpSides = true;
         AutoCropBars full;
-        full.top = full.bottom = autoCropAppliedBars.top + measured.top * keptHeight;
-        full.left = full.right = autoCropAppliedBars.left + measured.left * keptWidth;
+        full.top = full.bottom = trim.top + std::max(measured.top * keptHeight, stripTop);
+        full.left = full.right = trim.left + std::max(measured.left * keptWidth, stripLeft);
         return full;
     }
 
@@ -3665,6 +4053,30 @@ public:
         }
         markTrackJsonDirty();
         command({"sub-add", url, "select"});
+        refreshSubtitleAssOverrideMode();
+    }
+
+    // The dropped paths as a JSON array of strings, emptying the queue.
+    std::string takeDroppedFilesJson() {
+        std::vector<std::string> paths;
+        {
+            std::lock_guard<std::mutex> lock(droppedFilePathsMutex);
+            paths.swap(droppedFilePaths);
+        }
+        std::string json = "[";
+        for (size_t index = 0; index < paths.size(); index++) {
+            if (index > 0) json += ",";
+            json += "\"" + jsonEscape(paths[index]) + "\"";
+        }
+        return json + "]";
+    }
+
+    // A subtitle file the viewer brought (dropped on the player). Unlike addSubtitleUrl it is not
+    // marked app-added, so it is listed with the built-in tracks, as a sibling .srt mpv loads is.
+    void addLocalSubtitleFile(const std::string &path) {
+        if (path.empty()) return;
+        markTrackJsonDirty();
+        command({"sub-add", path, "select"});
         refreshSubtitleAssOverrideMode();
     }
 
@@ -4035,6 +4447,10 @@ public:
         postUiTask([self]() {
             self->redrawQueued.store(false);
             if (!self->containerHwnd || !IsWindow(self->containerHwnd)) return;
+            // Nothing is rendered before FILE_LOADED; running the 1px hide/resize workaround early
+            // does nothing useful and can leave containerHwnd at width-1xheight-1 right as
+            // FILE_LOADED reads GetClientRect for VSR scaling.
+            if (!self->fileLoadedForCurrentSource.load()) return;
             if (!self->isPaused() && !self->svpPrerollPending) {
                 InvalidateRect(self->containerHwnd, nullptr, FALSE);
                 self->profileRedrawIssued.store(true);
@@ -4495,7 +4911,9 @@ private:
     // without hearing about every post-seek restart. Only touched on the mpv event thread.
     bool playbackRestartPendingForFile = false;
     bool startupPlaybackReady = false;
-    bool fileLoadedForCurrentSource = false;
+    std::atomic<bool> fileLoadedForCurrentSource{false};
+    bool initialStartOptionPassed = false;
+    bool restoreHrSeekNoAfterInitialStart = false;
     bool startupFailureReported = false;
     // Audio passthrough (audio-spdif=...) was requested for this load. When the output device
     // cannot bitstream (laptop speakers, a shared-mode-only endpoint) the wasapi AO open fails in
@@ -4562,10 +4980,37 @@ private:
     static constexpr std::chrono::milliseconds kAutoCropQuickInterval{400};
     static constexpr size_t kAutoCropQuickSamples = 4;
     static constexpr double kAutoCropQuickTolerance = 0.015;
+    // Learning: this many consecutive checks agreeing on larger bars replace older, smaller ones.
+    static constexpr size_t kAutoCropStableSamples = 4;
+    // Variable-aspect films: a grab every second, and shapes the film has already held steady
+    // (2.39 between IMAX scenes) that two agreeing grabs can zoom back into. Bars this close
+    // (fraction of the frame, ~16 rows at 2160) are the same shape.
+    static constexpr std::chrono::milliseconds kAutoCropVariableInterval{1000};
+    static constexpr double kAutoCropSameShape = 0.0075;
+    std::vector<AutoCropBars> autoCropTrustedShapes; // mpv call thread
     std::atomic_bool autoCropCheckQueued = false;
+    // How far the cropped picture is zoomed into the window (mpv panscan), see updateAutoCropPanscan.
+    static constexpr double kAutoCropFillTolerance = 0.03; // window this close to the picture: fill it
+    std::atomic_bool autoCropPanscanQueued = false;
+    std::atomic<std::chrono::steady_clock::time_point> autoCropPanscanNextAt{std::chrono::steady_clock::time_point{}};
+    double autoCropPanscan = 0.0; // mpv call thread
+    double autoCropZoom = 0.0;    // mpv call thread: video-zoom hiding the edge strips (log2 scale)
+    // Learning: full-frame samples older than this (a studio logo) may be forgotten, see runAutoCropCheck.
+    static constexpr std::chrono::seconds kAutoCropOpeningWindow{20};
+    // mpv call thread. One grab saw picture in the edge strip; the next must agree.
+    bool autoCropOpenSuspect = false;
+    // mpv call thread. Zoomed out after the picture opened up; the next grab decides between an
+    // IMAX-style change (variable aspect) and a crop that was a few rows tight (loosen, keep lock).
+    bool autoCropReopenPending = false;
+    AutoCropBars autoCropReopenFrom;
+    // mpv call thread: panscan may not go down before this (a video-crop change is in flight).
+    std::chrono::steady_clock::time_point autoCropPanscanHoldUntil{};
     std::atomic<std::chrono::steady_clock::time_point> autoCropNextCheckAt{std::chrono::steady_clock::time_point{}};
     std::deque<AutoCropSample> autoCropHistory;
-    AutoCropBars autoCropAppliedBars;
+    AutoCropBars autoCropAppliedBars; // the bars as measured
+    AutoCropBars autoCropAppliedTrim; // what video-crop actually removes (bars minus the edge strip)
+    // Part of each bar left inside the crop so a cropped grab can see the picture open up.
+    static constexpr double kAutoCropEdgeStrip = 0.006;
     std::string autoCropAppliedCrop; // video-crop value, empty = none
     int64_t autoCropAppliedFrameWidth = 0;
     int64_t autoCropAppliedFrameHeight = 0;
@@ -4595,6 +5040,9 @@ private:
     // because addSubtitleUrl (UI thread) and subtitleTracksJson (timer thread) race.
     std::unordered_set<std::string> appAddedSubtitleUrls;
     std::mutex appAddedSubtitleUrlsMutex;
+    // Paths of files dropped on the controls page (UTF-8), waiting for Kotlin's takeDroppedFiles.
+    std::vector<std::string> droppedFilePaths;
+    std::mutex droppedFilePathsMutex;
     // User's desktop mpv options ("key=value"), applied just before mpv_initialize so they
     // override Nuvio's built-in options. Carries the audio-passthrough and custom-options settings.
     std::vector<std::string> extraMpvOptions;
@@ -4925,10 +5373,13 @@ private:
                                 // Lock the HUD to its own page. Without this, dragging a file or link
                                 // onto the player navigated the HUD to it and the controls were gone
                                 // for the rest of the session, and whatever page loaded kept
-                                // chrome.webview.postMessage into handleWebMessage.
+                                // chrome.webview.postMessage into handleWebMessage. The full player
+                                // takes file drops again (a subtitle or video, see "filesDropped"):
+                                // controls.js handles the drop and the navigation guard below still
+                                // cancels anything it lets through. Trailer surfaces take none.
                                 ComPtr<ICoreWebView2Controller4> controller4;
                                 if (SUCCEEDED(createdController->QueryInterface(IID_PPV_ARGS(&controller4))) && controller4) {
-                                    controller4->put_AllowExternalDrop(FALSE);
+                                    controller4->put_AllowExternalDrop(controllerSelf->passiveSurface ? FALSE : TRUE);
                                 }
                                 if (controllerSelf->webView) {
                                     EventRegistrationToken navigationToken = {};
@@ -4978,6 +5429,12 @@ private:
                                                 if (!trustedSource) return S_OK;
                                                 PWSTR messageJson = nullptr;
                                                 if (SUCCEEDED(args->get_WebMessageAsJson(&messageJson)) && messageJson) {
+                                                    // Files dropped on the page arrive as additional objects
+                                                    // that carry their paths; take them before the event.
+                                                    if (!messageSelf->passiveSurface &&
+                                                        extractJsonString(std::wstring(messageJson), L"type") == "filesDropped") {
+                                                        messageSelf->collectDroppedFiles(args);
+                                                    }
                                                     messageSelf->handleWebMessage(std::wstring(messageJson));
                                                     CoTaskMemFree(messageJson);
                                                 }
@@ -5099,6 +5556,8 @@ private:
     // instance starts the next file exactly as a fresh one would. Must not hold mpvMutex.
     void resetPerFileStartupState(bool playWhenReady) {
         fileLoadedForCurrentSource = false;
+        initialStartOptionPassed = false;
+        restoreHrSeekNoAfterInitialStart = false;
         startupPlaybackReady = false;
         {
             // A fresh load starts with no app-injected subtitles; mpv drops the previous file's
@@ -5174,18 +5633,14 @@ private:
                 // an unclean resume (black frame / audio underrun). So verbose must be DELIVERED
                 // whenever SVP is active.
                 const bool svpActive = !animeSvpFilter.empty();
-                // RTX VSR / True HDR are suppressed on the anime enhancement layer (see
-                // applyDesktopAnimeProfile), so their verbose pipeline logging has nothing to
-                // diagnose there; only pay for it when RTX can actually run.
-                const bool animeEnhancementActive = initialAnimeLayer || svpActive;
-                const bool rtxVerbose = (nvidiaRtxSuperResolutionEnabled || nvidiaRtxHdrEnabled) &&
-                    !animeEnhancementActive;
-                const bool deliverVerbose = verboseEnvSet || rtxVerbose || svpActive;
+                // Nothing parses RTX verbose lines; `[nuvio]` RTX summary lines are logged directly
+                // via nuvioMpvLogAppend regardless of mpv's log level. Keeping RTX at warn level
+                // avoids delivering hundreds of `[v]` probe lines through the event thread.
+                const bool deliverVerbose = verboseEnvSet || svpActive;
                 // Writing the verbose flood to disk is the actual startup-jank source, so keep it
-                // off for the SVP-only case: verbose is delivered for detection but the file stays
-                // quiet unless we are explicitly diagnosing (env var or the RTX pipeline).
-                mpvLogVerboseToFile = verboseEnvSet || rtxVerbose;
-                const char *logLevel = deliverVerbose ? "v" : (svpActive ? "info" : "warn");
+                // off unless explicitly requested via NUVIO_MPV_VERBOSE.
+                mpvLogVerboseToFile = verboseEnvSet;
+                const char *logLevel = deliverVerbose ? "v" : "warn";
                 nuvioMpvLogAppend(std::string("[nuvio] Logging enabled (level=") + logLevel +
                     (deliverVerbose && !mpvLogVerboseToFile ? std::string(" file=quiet") : std::string()) +
                     ")\n");
@@ -5245,6 +5700,7 @@ private:
             setMpvOptionStringLocked("gpu-api", "d3d11");
 
             if (!fullUserConfig) {
+            setMpvOptionStringLocked("load-auto-profiles", "no");
             setMpvOptionStringLocked("input-default-bindings", "yes");
             // mpv's bundled stats overlay defaults to 20px text / 1.65px border. Keep diagnostics
             // readable but less dominant over the video by rendering it at roughly 75% size.
@@ -5404,11 +5860,17 @@ private:
             // User-supplied options (audio passthrough + custom options box) are applied last so
             // they override any of Nuvio's built-in options above. Each entry is "key=value";
             // a malformed line (no '=') is skipped rather than aborting playback.
+            std::string initialStartOption;
+            bool userConfiguredHrSeek = false;
             for (const std::string &option : extraMpvOptions) {
                 if (option.rfind("@nuvio-trace-id=", 0) == 0) continue;
                 if (option.rfind("@nuvio-config-mode=", 0) == 0) continue;
                 if (option.rfind("@nuvio-low-vram=", 0) == 0) continue;
                 if (option.rfind("@nuvio-anime-", 0) == 0) continue;
+                if (option.rfind("@nuvio-start-seconds=", 0) == 0) {
+                    initialStartOption = option.substr(21);
+                    continue;
+                }
                 const bool userOption = option.rfind("@nuvio-user:", 0) == 0;
                 const std::string optionText = userOption ? option.substr(12) : option;
                 std::string::size_type equals = optionText.find('=');
@@ -5436,6 +5898,8 @@ private:
                     // The passthrough setting or a hand-typed line; last writer wins, and an empty
                     // value means passthrough is off for this load.
                     audioPassthroughRequested = !value.empty();
+                } else if (key == "hr-seek") {
+                    userConfiguredHrSeek = true;
                 }
             }
             recordNuvioConfiguredOptions = false;
@@ -5517,14 +5981,44 @@ private:
                 }
             }
 
-            // Resume is applied at FILE_LOADED, once mpv exposes the real duration. Passing a
-            // start option here can seek directly to (or a few milliseconds beyond) EOF before
-            // Nuvio has enough information to apply its near-end reset policy.
-            std::vector<const char *> loadCommand = {"loadfile", playbackSource.c_str()};
-            loadCommand.push_back(nullptr);
-
-            nuvioBridgeLog("mpv loadfile");
-            int commandResult = api.command(mpv, loadCommand.data());
+            // Resume is normally applied at FILE_LOADED once mpv exposes the real duration, so
+            // near-EOF resets and provider-wait-clip guards run before seeking. For trusted
+            // non-placeholder sources (built-in Usenet, local files, torrents) with a known
+            // duration well short of 90%, Kotlin passes @nuvio-start-seconds=<sec> so mpv opens
+            // directly at the resume position without fetching/decoding t=0 first.
+            std::string perFileStartOpt;
+            int commandResult = -1;
+            nuvioBridgeLog(initialStartOption.empty()
+                ? "mpv loadfile"
+                : ("mpv loadfile start=" + initialStartOption));
+            if (!initialStartOption.empty()) {
+                // With hr-seek=no, mpv's start= snaps to the prior keyframe, which can land >2s
+                // off target and trigger a retry seek. Use exact seeking for the initial open and
+                // restore hr-seek=no once initial resume completes.
+                if (!fullUserConfig && !userConfiguredHrSeek) {
+                    if (api.setPropertyString(mpv, "hr-seek", "yes") >= 0) {
+                        restoreHrSeekNoAfterInitialStart = true;
+                    }
+                }
+                perFileStartOpt = "start=" + initialStartOption;
+                const char *withIndex[] = {
+                    "loadfile", playbackSource.c_str(), "replace", "-1", perFileStartOpt.c_str(), nullptr
+                };
+                commandResult = api.command(mpv, withIndex);
+                if (commandResult < 0) {
+                    const char *withoutIndex[] = {
+                        "loadfile", playbackSource.c_str(), "replace", perFileStartOpt.c_str(), nullptr
+                    };
+                    commandResult = api.command(mpv, withoutIndex);
+                }
+                if (commandResult >= 0) {
+                    initialStartOptionPassed = true;
+                }
+            }
+            if (commandResult < 0) {
+                std::vector<const char *> loadCommand = {"loadfile", playbackSource.c_str(), nullptr};
+                commandResult = api.command(mpv, loadCommand.data());
+            }
             if (commandResult < 0) {
                 throw std::runtime_error(std::string("mpv loadfile failed: ") + api.errorText(commandResult));
             }
@@ -5713,6 +6207,32 @@ private:
         if (attached) {
             AttachThreadInput(thisThread, targetThread, FALSE);
         }
+    }
+
+    // The paths of the files a "filesDropped" message carries (WebView2 1.0.1661+: older runtimes
+    // have no additional objects, and the drop is then just ignored).
+    void collectDroppedFiles(ICoreWebView2WebMessageReceivedEventArgs *args) {
+        ComPtr<ICoreWebView2WebMessageReceivedEventArgs2> args2;
+        if (FAILED(args->QueryInterface(IID_PPV_ARGS(&args2))) || !args2) return;
+        ComPtr<ICoreWebView2ObjectCollectionView> objects;
+        if (FAILED(args2->get_AdditionalObjects(&objects)) || !objects) return;
+        UINT32 count = 0;
+        if (FAILED(objects->get_Count(&count))) return;
+        std::vector<std::string> paths;
+        for (UINT32 index = 0; index < count && index < 16; index++) {
+            ComPtr<IUnknown> object;
+            if (FAILED(objects->GetValueAtIndex(index, &object)) || !object) continue;
+            ComPtr<ICoreWebView2File> file;
+            if (FAILED(object.As(&file)) || !file) continue;
+            PWSTR path = nullptr;
+            if (SUCCEEDED(file->get_Path(&path)) && path) {
+                paths.push_back(toUtf8(std::wstring(path)));
+                CoTaskMemFree(path);
+            }
+        }
+        logBridge("files dropped on the player: " + std::to_string(paths.size()));
+        std::lock_guard<std::mutex> lock(droppedFilePathsMutex);
+        droppedFilePaths.insert(droppedFilePaths.end(), paths.begin(), paths.end());
     }
 
     void handleWebMessage(const std::wstring &messageJson) {
@@ -6213,6 +6733,7 @@ private:
         retireThumbnailWorker(request.sourceUrl, request.headerLines);
 
         // Everything a fresh instance starts a file with (see startMpv and the member defaults).
+        const bool restoreHrSeek = restoreHrSeekNoAfterInitialStart;
         deferredAnimeSvpFilter = request.animeSvpFilter;
         resetPerFileStartupState(request.playWhenReady);
         playbackRestartPendingForFile = false;
@@ -6267,6 +6788,9 @@ private:
                 api.setPropertyString(mpv, key.c_str(), value.c_str());
             }
             runtimePropertyBaseline.clear();
+            if (restoreHrSeek) {
+                api.setPropertyString(mpv, "hr-seek", "no");
+            }
             // Track choices and the subtitle offset were the previous file's; the app picks and
             // applies them again once the new track list is in.
             api.setPropertyString(mpv, "aid", "auto");
@@ -6382,7 +6906,10 @@ private:
             // Both of these wait on the demuxer resolving real stream parameters, which can land
             // after FILE_LOADED with no event of its own — so they are retried on the tick rather
             // than applied once at load. Each is a cheap no-op after it has run.
-            tryApplyInitialResume("params-retry");
+            // Gate initial resume on fileLoadedForCurrentSource so it never seeks before the
+            // FILE_LOADED handler has installed the initial RTX d3d11vpp filter (which would
+            // tear down the video chain mid-seek and force a duplicate seek).
+            if (fileLoadedForCurrentSource) tryApplyInitialResume("params-retry");
             // Ahead of the SVP install: once vf changes, video-params read empty while the graph
             // builds, and the profile pass at fileLoaded would run without the HDR state.
             tryReportHdrStateFromParams();
@@ -6604,6 +7131,13 @@ private:
                 }
             }
             if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) onAutoCropPlaybackRestart();
+            if (event->event_id == MPV_EVENT_PLAYBACK_RESTART &&
+                restoreHrSeekNoAfterInitialStart &&
+                !initialResumeTransactionPending.load()) {
+                restoreHrSeekNoAfterInitialStart = false;
+                std::lock_guard<std::mutex> lock(mpvMutex);
+                if (mpv) mpvApi().setPropertyString(mpv, "hr-seek", "no");
+            }
             if (event->event_id == MPV_EVENT_PLAYBACK_RESTART && liveHrSeekOffsetApplied.exchange(false)) {
                 mpvApi().setPropertyString(mpv, "hr-seek-demuxer-offset", "0");
             }
@@ -6623,7 +7157,6 @@ private:
                 // never come (see reseedPerFileMirror), so publish it now either way.
                 reseedPerFileMirror();
                 rebuildTrackJsonIfDirty();
-                tryApplyInitialResume("fileLoaded");
                 // Ahead of the HDR event on purpose: both land in the same burst, and Kotlin holds
                 // the anime shader chain back while the size is unknown, so reporting the size
                 // second would cost an extra full video-profile pass on every load.
@@ -6654,8 +7187,9 @@ private:
                 int64_t videoHeight = int64Property("video-params/h", 0);
                 double vsrScale = 1.0;
                 RECT surfaceBounds{};
-                if (videoWidth > 0 && videoHeight > 0 && containerHwnd &&
-                    GetClientRect(containerHwnd, &surfaceBounds)) {
+                HWND boundsHwnd = hostHwnd ? hostHwnd : containerHwnd;
+                if (videoWidth > 0 && videoHeight > 0 && boundsHwnd &&
+                    GetClientRect(boundsHwnd, &surfaceBounds)) {
                     double surfaceWidth = (double)(surfaceBounds.right - surfaceBounds.left);
                     double surfaceHeight = (double)(surfaceBounds.bottom - surfaceBounds.top);
                     double widthScale = surfaceWidth / (double)videoWidth;
@@ -6709,6 +7243,10 @@ private:
                             std::string(resolvedHdr ? "yes" : "no") + " vf=" + initialRtxFilters + "\n");
                     }
                 }
+
+                // Apply initial resume AFTER the initial RTX filter is in place so installing
+                // d3d11vpp never tears down an in-flight resume seek and triggers a second seek.
+                tryApplyInitialResume("fileLoaded");
 
                 // A known 1x anime session can prepare SVP here: playback has not restarted yet,
                 // which avoids both unsafe pre-probe VapourSynth initialization and the old
@@ -7678,8 +8216,8 @@ private:
             : (!trim(language).empty()
                 ? trim(language)
                 : (type == "sub" ? "Subtitle " + std::to_string(index + 1) : "Track " + std::to_string(index + 1)));
-        std::string codecName = codecDisplayName(codec);
-        if (codecName.empty()) codecName = codecDisplayName(decoderDescription);
+        std::string codecName = type == "sub" ? "" : codecDisplayName(codec);
+        if (type != "sub" && codecName.empty()) codecName = codecDisplayName(decoderDescription);
         std::string channelName = type == "audio" ? channelLayoutName(channels, channelCount) : "";
 
         std::vector<std::string> details;
@@ -8107,8 +8645,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setDataDirectory(J
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_initializeAppIdentity(JNIEnv *, jobject) {
-    initializeAppIdentity();
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setAppUserModelId(JNIEnv *, jobject) {
+    setAppUserModelId();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_repairAppShortcuts(JNIEnv *, jobject) {
+    repairAppShortcuts();
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -8297,6 +8840,21 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addSubtitleUrl(JNI
     player->postMpvCall([p = player.get(), urlText]() { p->addSubtitleUrl(urlText); });
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_takeDroppedFiles(JNIEnv *env, jobject, jlong handle) {
+    auto player = playerFromHandle(handle);
+    std::string json = player ? player->takeDroppedFilesJson() : std::string("[]");
+    return newJavaStringUtf8(env, json);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addLocalSubtitleFile(JNIEnv *env, jobject, jlong handle, jstring path) {
+    auto player = playerFromHandle(handle);
+    if (!player) return;
+    std::string pathText = jstringToUtf8(env, path);
+    player->postMpvCall([p = player.get(), pathText]() { p->addLocalSubtitleFile(pathText); });
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setCornerRadius(JNIEnv *, jobject, jlong handle, jint radiusPx) {
     auto player = playerFromHandle(handle);
@@ -8475,6 +9033,16 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_applyWindowChrome(
         rgbIntToColorRef(borderColorRgb),
         rgbIntToColorRef(textColorRgb)
     );
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowCloaked(
+    JNIEnv *,
+    jobject,
+    jlong windowHwnd,
+    jboolean cloaked
+) {
+    setWindowCloaked((HWND)(intptr_t)windowHwnd, cloaked == JNI_TRUE);
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -2,6 +2,7 @@
 package com.nuvio.app.features.usenet
 
 import com.nuvio.app.features.metadata.isAnimeNativeId
+import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.tmdb.TmdbSeasonEpisodeCount
 
 /** The content types the built-in Usenet search covers. */
@@ -78,4 +79,14 @@ internal fun seasonOf(absolute: Int, counts: List<TmdbSeasonEpisodeCount>): Pair
         before += count.episodeCount
     }
     return null
+}
+
+/**
+ * The season and episode the engine picks a pack's file by: those the release was searched by
+ * when they differ from the episode's own, the episode's otherwise.
+ */
+internal fun engineEpisode(stream: StreamItem, season: Int?, episode: Int?): Pair<Int?, Int?> {
+    val searchedSeason = stream.usenetSeason
+    val searchedEpisode = stream.usenetEpisode
+    return if (searchedSeason != null && searchedEpisode != null) searchedSeason to searchedEpisode else season to episode
 }

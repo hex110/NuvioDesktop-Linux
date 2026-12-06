@@ -120,7 +120,7 @@ import com.nuvio.app.features.discover.BrowseFilterIconAction
 import androidx.compose.ui.layout.ContentScale
 import com.nuvio.app.core.ui.ditheredBackground
 import com.nuvio.app.core.ui.trackTextInputFocus
-import com.nuvio.app.features.settings.settingsSkyBackground
+import com.nuvio.app.features.settings.panelBackground
 import kotlinx.coroutines.CancellationException
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Person
@@ -151,10 +151,10 @@ internal object MusicTabState {
      */
     var submitted by mutableStateOf("")
 
-    /** Puts [text] in the box and searches it now. */
+    /** Searches [text] now and clears the box for follow-up searches (history keeps what was run). */
     fun search(text: String) {
-        typed = text
         submitted = text.trim()
+        typed = ""
     }
 
     /**
@@ -257,7 +257,9 @@ fun MusicTabScreen(
     }
     // A search typed into the top bar while a ladder is open is meant to be seen.
     LaunchedEffect(query) {
-        if (query.isNotBlank()) ladder = null else MusicTabState.focusResultsWhenReady = false
+        // Enter empties the box as it sends the search: only a cleared search drops the "focus the results" request.
+        if (query.isNotBlank()) ladder = null
+        else if (MusicTabState.submitted.isBlank()) MusicTabState.focusResultsWhenReady = false
     }
 
     // fork:music - a ladder replaces the tab body while it is open
@@ -310,8 +312,8 @@ fun MusicTabScreen(
         modifier = modifier
             .fillMaxSize()
             .then(leaveSearchOnEscape)
-            // The settings sky, so the glass header and the cover grid sit on the same night wash.
-            .settingsSkyBackground(tokens.colors.background, tokens.colors.accent)
+            // The same page background as Settings, so the glass header and the cover grid match it.
+            .panelBackground()
             // fork:music-navbar - with the box on the bar, what is under it starts right below the bar.
             .padding(top = if (MusicTabState.barHosted) (topChromePadding - BAR_HOSTED_TRIM).coerceAtLeast(0.dp) else topChromePadding),
         horizontalAlignment = Alignment.CenterHorizontally,

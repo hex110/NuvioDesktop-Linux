@@ -250,6 +250,34 @@ struct PlaybackStartupTest {
             p->tryApplyInitialResume("test-next-tick");
             assert(commands.size() == 1);
         }
+        // Guarded start= on loadfile: when mpv already opened within tolerance of the target,
+        // tryApplyInitialResume completes without issuing a redundant seek; near-EOF still resets to 0.
+        {
+            auto p = player();
+            p->initialStartSeconds.store(380.672);
+            p->initialResumeTransactionPending.store(true);
+            p->initialStartOptionPassed = true;
+            p->fileLoadedForCurrentSource = true;
+            properties["duration"] = "2979.268";
+            properties["time-pos"] = "380.5";
+            p->tryApplyInitialResume("test-start-on-target");
+            assert(p->initialResumeApplied);
+            assert(commands.empty());
+        }
+        {
+            auto p = player();
+            p->initialStartSeconds.store(950.0);
+            p->initialResumeTransactionPending.store(true);
+            p->initialStartOptionPassed = true;
+            p->fileLoadedForCurrentSource = true;
+            properties["duration"] = "1000.0";
+            properties["time-pos"] = "950.0";
+            p->tryApplyInitialResume("test-start-near-eof");
+            assert(p->initialResumeApplied);
+            assert(p->initialStartSeconds.load() == 0.0);
+            assert(commands.size() == 1 && commands[0][0] == "seek");
+            assert(std::abs(std::stod(commands[0][1])) < 0.001);
+        }
         // A late SVP graph inherits play intent from the resume gate, not its forced pause.
         {
             auto p = player();

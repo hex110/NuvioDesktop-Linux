@@ -215,6 +215,15 @@ fun DetailHero(
                 "${meta.id} -> $state"
             }
         }
+        // Same for the backdrop: every change is one line, so a page that cycles backdrops while
+        // it loads shows as several lines for one title.
+        val backdropUrlForLog = fullSizeTmdbBackdrop(meta.background) ?: meta.poster
+        LaunchedEffect(meta.id, backdropUrlForLog) {
+            co.touchlab.kermit.Logger.withTag("DetailHeroBackdrop").i {
+                val state = backdropUrlForLog?.let { "image:" + it.safeImageUrlForLog() } ?: "NONE"
+                "${meta.id} -> $state"
+            }
+        }
         val boundedHeroTrailer = desktopOverlay &&
             heroTrailerPlaybackMode == MetaHeroTrailerPlaybackMode.Hero
         val fullHeroTrailer = heroTrailerSourceUrl != null && !boundedHeroTrailer

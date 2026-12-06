@@ -24,9 +24,13 @@ class UsenetSearchModeTest {
             asked += params
             val body = when {
                 params["t"] == "caps" -> CAPS
+                params["imdbid"] == "8084058" -> rss(item("Suits.S01E02.2011.1080p.WEB-DL-DBTV", "/get?id=wrong-series"))
+                params["imdbid"] == "0290978" -> rss(item("The.Office.US.S01E01.1080p.WEB-DL-GRP", "/get?id=wrong-office"))
                 params["imdbid"] != null || params["tvdbid"] != null -> rss() // The ID search finds nothing here.
                 params["q"] == "A Show S07E05" -> rss(item("A.Show.S07E05.1080p.WEB-DL-GRP", "/get?id=episode"))
                 params["q"] == "A Show S07" -> rss(item("A.Show.S07.1080p.WEB-DL-GRP", "/get?id=pack"))
+                params["q"] == "Suits S01E02" -> rss(item("Suits.2018.S01E02.1080p.NF.WEB-DL-TSRG", "/get?id=suits-2018"))
+                params["q"] == "The Office S01E01" -> rss(item("The.Office.UK.S01E01.1080p.BluRay-GRP", "/get?id=office-uk"))
                 else -> rss()
             }
             val bytes = body.toByteArray()
@@ -72,6 +76,47 @@ class UsenetSearchModeTest {
     fun `both asks by id and by title and merges`() {
         assertEquals(listOf("episode", "pack"), search(UsenetSearchMode.BOTH))
         assertTrue(asked.any { it["imdbid"] != null } && asked.any { it["q"] == "A Show S07E05" })
+    }
+
+    @Test
+    fun `an id search returning only another series falls back to title in auto mode`() = runBlocking {
+        val indexer = indexer(UsenetSearchMode.AUTO)
+        val koreanSuits = UsenetSearchRequest(
+            imdbId = "tt8084058",
+            title = "Suits",
+            year = 2018,
+            seasonYear = 2018,
+            series = true,
+            season = 1,
+            episode = 2,
+        )
+        val found = client.search(indexer, koreanSuits, client.capabilities(indexer))
+        assertEquals(listOf("Suits.2018.S01E02.1080p.NF.WEB-DL-TSRG"), found.map { it.title })
+        assertTrue(asked.any { it["imdbid"] == "8084058" })
+        assertTrue(asked.any { it["q"] == "Suits S01E02" })
+    }
+
+    @Test
+    fun `an id search returning only a country-mismatched namesake still falls back to title in auto mode`() = runBlocking {
+        val indexer = indexer(UsenetSearchMode.AUTO)
+        val officeUk = UsenetSearchRequest(
+            imdbId = "tt0290978",
+            title = "The Office",
+            year = 2001,
+            seasonYear = 2001,
+            countries = setOf("GB"),
+            namesakes = listOf(UsenetNamesake(2005, setOf("US"), 5765)),
+            series = true,
+            season = 1,
+            episode = 1,
+        )
+        val found = client.search(indexer, officeUk, client.capabilities(indexer))
+        assertTrue(asked.any { it["imdbid"] == "0290978" })
+        assertTrue(asked.any { it["q"] == "The Office S01E01" })
+        assertEquals(
+            listOf("The.Office.UK.S01E01.1080p.BluRay-GRP"),
+            NewznabProtocol.seriesResultsOf(officeUk, found).map { it.title },
+        )
     }
 
     private companion object {

@@ -127,6 +127,18 @@ internal object NativeImageSupport {
                 }
                 outcome.getOrThrow()
             }
+            // The Settings colour swatches' dialog, built the same way (HexColorPicker).
+            probe("color chooser") {
+                var outcome: Result<String> = Result.failure(IllegalStateException("did not run"))
+                javax.swing.SwingUtilities.invokeAndWait {
+                    outcome = runCatching {
+                        javax.swing.UIManager.setLookAndFeel(javax.swing.UIManager.getSystemLookAndFeelClassName())
+                        val chooser = javax.swing.JColorChooser()
+                        "${chooser.ui.javaClass.simpleName} panels=${chooser.chooserPanels.size}"
+                    }
+                }
+                outcome.getOrThrow()
+            }
             println("Info: (NativeSelfTest) done passed=$passed failed=$failed")
         }.apply { name = "nuvio-native-selftest"; isDaemon = true }.start()
     }
@@ -148,6 +160,13 @@ internal object NativeImageSupport {
         }
         // ...and signed out: the auth session is stored machine-wide, outside the data directory.
         if (selfTestRequested) com.nuvio.app.core.network.SupabaseProvider.memoryOnlySession = true
+        // A test profile (-Dnuvio.desktop.dataDir) keeps its sign-in in its own folder; otherwise
+        // it would pick up, and on sign-out erase, the real profile's registry session.
+        if (!System.getProperty("nuvio.desktop.dataDir").isNullOrBlank()) {
+            com.nuvio.app.core.network.SupabaseProvider.sessionManagerFactory = { backendUrl ->
+                com.nuvio.app.core.auth.DataDirSessionManager(backendUrl)
+            }
+        }
         if (!inImage) return
         val exeDir = runCatching {
             ProcessHandle.current().info().command().orElse(null)?.let { File(it).parentFile }

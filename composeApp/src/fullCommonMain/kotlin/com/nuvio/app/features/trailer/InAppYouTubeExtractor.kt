@@ -280,6 +280,38 @@ class InAppYouTubeExtractor internal constructor(
 
     private val log = Logger.withTag(TRAILER_EXTRACTOR_TAG)
 
+    /** fork:youtube-bot-check - the signed-in page's visitor id, by session (see [accountVisitorData]). */
+    private val accountVisitorMutex = Mutex()
+    private var accountVisitor: Triple<String, String?, Long>? = null
+
+    /**
+     * fork:youtube-bot-check - the visitor id youtube.com issues to the signed-in session, for the retry as the
+     * account. That retry paired the account's cookies with the anonymous session's visitor id, a mismatch the
+     * TV clients answered with "The page needs to be reloaded" (a reporter's log, and ours on 2026-11-28).
+     * Read from the account's own page at most every half hour; null (the anonymous id is used, as before)
+     * when the page could not be read or says the cookies are no longer a session.
+     */
+    private suspend fun accountVisitorData(cookie: String): String? = accountVisitorMutex.withLock {
+        val key = com.nuvio.app.features.youtube.YouTubeWebClient.sessionKey(cookie)
+        val now = nowMs()
+        accountVisitor?.takeIf { it.first == key && now - it.third < com.nuvio.app.features.youtube.YouTubeWebClient.SHELL_TTL_MS }
+            ?.let { return@withLock it.second }
+        val shell = runCatching {
+            val response = performRequest(
+                "$YOUTUBE_ORIGIN/",
+                "GET",
+                com.nuvio.app.features.youtube.YouTubeWebClient.pageHeaders() + ("cookie" to cookie),
+                null,
+                15_000L,
+            )
+            if (response.ok) com.nuvio.app.features.youtube.YouTubeWebClient.parseShell(response.body) else null
+        }.getOrNull()
+        val visitor = shell?.visitorData?.takeIf { shell.loggedIn != false }
+        log.i { "Account visitor data for the signed-in retry: ${if (visitor != null) "read" else "not available, using the anonymous one"}" }
+        accountVisitor = Triple(key, visitor, now)
+        visitor
+    }
+
     /**
      * `INNERTUBE_API_KEY` and `visitorData` identify the *session*, not the video, so one watch
      * page serves every later extraction. Caching it removes a full page fetch (~1.3MB) from
@@ -366,10 +398,13 @@ class InAppYouTubeExtractor internal constructor(
             val signedIn = attemptExtraction(youtubeUrl, forceRefreshConfig = false, singleUrl = singleUrl, useAccount = true)
             // fork:youtube-unplayable - the TV clients answer an age-gated video with "The page needs to be
             // reloaded" (UNKNOWN); the anonymous verdict is the one that says why.
-            return@withContext if (signedIn is TrailerResolution.Unavailable && signedIn.reason == TrailerUnavailableReason.UNKNOWN) {
-                anonymous
-            } else {
-                signedIn
+            // That answer comes back for a working session too (the TV clients reject the cookies for some videos),
+            // so it says nothing about the sign-in: only a real refusal as the account is marked accountTried, and
+            // the message blames the session only then.
+            return@withContext when {
+                signedIn is TrailerResolution.Unavailable && signedIn.reason == TrailerUnavailableReason.UNKNOWN -> anonymous
+                signedIn is TrailerResolution.Unavailable -> signedIn.copy(accountTried = true)
+                else -> signedIn
             }
         }
         anonymous
@@ -512,6 +547,11 @@ class InAppYouTubeExtractor internal constructor(
 
         val watchConfig = ensureWatchConfig(videoId, forceRefreshConfig)
         val apiKey = watchConfig.apiKey
+        val visitorData = if (useAccount) {
+            accountHeaders(YOUTUBE_ORIGIN)["cookie"]?.let { accountVisitorData(it) } ?: watchConfig.visitorData
+        } else {
+            watchConfig.visitorData
+        }
 
         val progressive = mutableListOf<StreamCandidate>()
         val adaptiveVideo = mutableListOf<StreamCandidate>()
@@ -544,7 +584,7 @@ class InAppYouTubeExtractor internal constructor(
                                 apiKey = apiKey,
                                 videoId = videoId,
                                 client = client,
-                                visitorData = watchConfig.visitorData,
+                                visitorData = visitorData,
                                 useAccount = useAccount,
                             )
                         }
@@ -568,7 +608,7 @@ class InAppYouTubeExtractor internal constructor(
                         apiKey = apiKey,
                         videoId = videoId,
                         client = client,
-                        visitorData = watchConfig.visitorData,
+                        visitorData = visitorData,
                         useAccount = useAccount,
                     )
                 }

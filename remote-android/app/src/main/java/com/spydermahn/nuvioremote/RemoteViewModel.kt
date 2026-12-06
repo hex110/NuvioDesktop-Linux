@@ -48,6 +48,10 @@ data class UiState(
     val sources: SourceList? = null,
     /** Nuvio's catalog search for the Watch tab's query; null until asked. */
     val search: SearchState? = null,
+    /** The PC's YouTube account feeds the YouTube tab asked for, by feed name (`home`, `subscriptions`, `history`). */
+    val youtube: Map<String, YouTubeFeedUi> = emptyMap(),
+    /** YouTube search for the YouTube tab's query; null until asked. */
+    val youtubeSearch: YouTubeSearchUi? = null,
     /** The film player's subtitles, while the subtitle sheet is open (asked for with a long press on the tile). */
     val subtitles: ServerLine.Subtitles? = null,
     /** The film player's audio tracks, while the audio sheet is open. */
@@ -106,6 +110,16 @@ data class VideoLibraryState(
 )
 
 data class SearchState(val query: String, val loading: Boolean, val titles: List<LibraryTitle>)
+
+/** A YouTube feed as the phone holds it; [error] is the PC's (signed out, failed) or the phone's (no answer). */
+data class YouTubeFeedUi(
+    val videos: List<YouTubeVideoInfo> = emptyList(),
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+    val error: String? = null,
+)
+
+data class YouTubeSearchUi(val query: String, val loading: Boolean, val error: String?, val videos: List<YouTubeVideoInfo>)
 
 data class MusicLibraryState(
     val artists: List<LibraryArtistInfo> = emptyList(),
@@ -495,7 +509,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         // Another PC has another library: forget the one shown.
         if (_state.value.current?.address != pc.address) {
             _state.update {
-                it.copy(video = VideoLibraryState(), music = MusicLibraryState(), continueWatching = emptyList(), theme = store.theme(pc.address) ?: RemoteTheme.Default)
+                it.copy(video = VideoLibraryState(), music = MusicLibraryState(), continueWatching = emptyList(), youtube = emptyMap(), youtubeSearch = null, theme = store.theme(pc.address) ?: RemoteTheme.Default)
             }
         }
         saveAll(_state.value.saved.filterNot { it.address == pc.address } + pc)
@@ -543,6 +557,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                             state
                         }
                     }
+                    is ServerLine.YouTube -> onYouTube(line)
+                    is ServerLine.YouTubeSearch -> onYouTubeSearch(line)
                     is ServerLine.Opening -> notify("Opening ${line.what} on the TV")
                     is ServerLine.Score -> ScoreNotifications.show(getApplication(), line)
                     is ServerLine.Menu -> _state.update { state ->
@@ -801,6 +817,78 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         sendOrReconnect { it.search(trimmed) }
     }
 
+    // --- YouTube: the PC's signed-in account, browsed here, played on the TV. ---
+
+    /** Per feed, and "search": waits for the PC's first answer, then gives up with [noYouTubeAnswer]. */
+    private val youtubeTimeouts = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    /** Asks the PC for a feed of its YouTube account, unless it is already here (or [force]). */
+    fun loadYouTube(feed: String, force: Boolean = false) {
+        val current = _state.value.youtube[feed]
+        if (current != null && (current.loading || (current.loaded && current.error == null && !force))) return
+        _state.update { it.copy(youtube = it.youtube + (feed to (current ?: YouTubeFeedUi()).copy(loading = true, error = null))) }
+        sendOrReconnect { it.youtubeFeed(feed) }
+        youtubeTimeouts.remove(feed)?.cancel()
+        youtubeTimeouts[feed] = viewModelScope.launch {
+            delay(YOUTUBE_FIRST_ANSWER_MS)
+            _state.update { state ->
+                val now = state.youtube[feed]
+                if (now == null || !now.loading) state
+                else state.copy(youtube = state.youtube + (feed to now.copy(loading = false, loaded = true, error = noYouTubeAnswer())))
+            }
+        }
+    }
+
+    /** Searches YouTube as the PC's account; blank clears it. */
+    fun searchYouTube(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            youtubeTimeouts.remove(YT_SEARCH)?.cancel()
+            _state.update { it.copy(youtubeSearch = null) }
+            return
+        }
+        if (_state.value.youtubeSearch?.query == trimmed) return
+        _state.update { it.copy(youtubeSearch = YouTubeSearchUi(trimmed, loading = true, error = null, videos = emptyList())) }
+        sendOrReconnect { it.youtubeSearch(trimmed) }
+        youtubeTimeouts.remove(YT_SEARCH)?.cancel()
+        youtubeTimeouts[YT_SEARCH] = viewModelScope.launch {
+            delay(YOUTUBE_FIRST_ANSWER_MS)
+            _state.update { state ->
+                val now = state.youtubeSearch
+                if (now == null || now.query != trimmed || !now.loading || now.videos.isNotEmpty()) state
+                else state.copy(youtubeSearch = now.copy(loading = false, error = noYouTubeAnswer()))
+            }
+        }
+    }
+
+    /** Plays the video in the PC's YouTube player. */
+    fun playYouTube(video: YouTubeVideoInfo) = sendOrReconnect { it.openLink(video.watchUrl) }
+
+    private fun onYouTube(line: ServerLine.YouTube) {
+        youtubeTimeouts.remove(line.feed)?.cancel()
+        _state.update { state ->
+            state.copy(
+                youtube = state.youtube + (
+                    line.feed to YouTubeFeedUi(videos = line.videos, loading = !line.ready, loaded = line.ready, error = line.error)
+                ),
+            )
+        }
+    }
+
+    private fun onYouTubeSearch(line: ServerLine.YouTubeSearch) {
+        // Only the answer to the latest query: an older one still arriving is dropped.
+        if (_state.value.youtubeSearch?.query?.equals(line.query, ignoreCase = true) == true) youtubeTimeouts.remove(YT_SEARCH)?.cancel()
+        _state.update { state ->
+            val asked = state.youtubeSearch
+            if (asked == null || !asked.query.equals(line.query, ignoreCase = true)) state
+            else state.copy(youtubeSearch = asked.copy(loading = line.loading, error = line.error, videos = line.videos))
+        }
+    }
+
+    private fun noYouTubeAnswer(): String =
+        if (_state.value.link == Link.Connected) "${_state.value.current?.name ?: "The PC"} didn't answer. Update Nuvio on the PC, then try again."
+        else "Not connected to the PC."
+
     fun pickSource(source: SourceInfo) = sendOrReconnect { it.pickSource(source.number) }
 
     /** Taps on the Live TV mirror (Nov 14). */
@@ -882,6 +970,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         const val LIBRARY_RETRY_MS = 1_500L
         /** About half a minute: a Trakt or MDBList library can take that long to load after Nuvio starts. */
         const val LIBRARY_RETRIES = 20
+        /** The PC answers a YouTube ask at once (while it loads); none by then means a Nuvio from before YouTube on the phone. */
+        const val YOUTUBE_FIRST_ANSWER_MS = 8_000L
+        const val YT_SEARCH = "search"
         const val NOTICE_MS = 3_500L
         /** A PC that has said nothing for this long (it answers every ping) has gone. */
         const val SILENT_MS = 12_000L

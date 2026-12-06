@@ -28,6 +28,14 @@ const val SCREENSAVER_DEFAULT_DIM_PERCENT = 100
 const val SCREENSAVER_DEFAULT_SHUTDOWN_DELAY_MINUTES = 60
 const val SCREENSAVER_DEFAULT_PLAYBACK_SHUTDOWN_DELAY_MINUTES = 180
 
+/** Idle time before Showcase starts while browsing, in minutes. */
+val SHOWCASE_DELAY_OPTIONS_MINUTES: List<Int> = listOf(1, 2, 5, 10, 15, 20, 30, 45, 60)
+
+const val SHOWCASE_DEFAULT_DELAY_MINUTES = 10
+
+/** [ScreensaverSettings.showcaseSource] for trending films and shows; anything else is a Home row's key. */
+const val SHOWCASE_SOURCE_TRENDING = "trending"
+
 /** Seconds the shutdown countdown stays on screen before the PC is actually turned off. */
 const val SCREENSAVER_SHUTDOWN_COUNTDOWN_SECONDS = 30
 
@@ -46,9 +54,16 @@ data class ScreensaverSettings(
     val shutdownEnabled: Boolean = false,
     val shutdownDelayMinutes: Int = SCREENSAVER_DEFAULT_SHUTDOWN_DELAY_MINUTES,
     val playbackShutdownDelayMinutes: Int = SCREENSAVER_DEFAULT_PLAYBACK_SHUTDOWN_DELAY_MINUTES,
+    /** Showcase: play trailers full screen after [showcaseDelayMinutes] idle while browsing, instead of dimming. */
+    val showcaseEnabled: Boolean = false,
+    val showcaseDelayMinutes: Int = SHOWCASE_DEFAULT_DELAY_MINUTES,
+    /** [SHOWCASE_SOURCE_TRENDING], or the key of a Home row to take the titles from. */
+    val showcaseSource: String = SHOWCASE_SOURCE_TRENDING,
+    /** Off plays the trailers muted. */
+    val showcaseSound: Boolean = false,
 ) {
     /** True when the idle timer has anything at all to do. */
-    val anyActionEnabled: Boolean get() = enabled || shutdownEnabled
+    val anyActionEnabled: Boolean get() = enabled || shutdownEnabled || showcaseEnabled
 
     fun dimDelayMinutes(playerActive: Boolean): Int =
         if (playerActive) playbackDimDelayMinutes else dimDelayMinutes
@@ -67,6 +82,10 @@ internal data class ScreensaverStoredSettings(
     val shutdownEnabled: Boolean = false,
     val shutdownDelayMinutes: Int = SCREENSAVER_DEFAULT_SHUTDOWN_DELAY_MINUTES,
     val playbackShutdownDelayMinutes: Int = SCREENSAVER_DEFAULT_PLAYBACK_SHUTDOWN_DELAY_MINUTES,
+    val showcaseEnabled: Boolean = false,
+    val showcaseDelayMinutes: Int = SHOWCASE_DEFAULT_DELAY_MINUTES,
+    val showcaseSource: String = SHOWCASE_SOURCE_TRENDING,
+    val showcaseSound: Boolean = false,
 )
 
 private val screensaverJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -121,6 +140,10 @@ object ScreensaverSettingsRepository {
     fun setShutdownEnabled(value: Boolean) = update { copy(shutdownEnabled = value) }
     fun setShutdownDelayMinutes(value: Int) = update { copy(shutdownDelayMinutes = value.coerceAtLeast(1)) }
     fun setPlaybackShutdownDelayMinutes(value: Int) = update { copy(playbackShutdownDelayMinutes = value.coerceAtLeast(1)) }
+    fun setShowcaseEnabled(value: Boolean) = update { copy(showcaseEnabled = value) }
+    fun setShowcaseDelayMinutes(value: Int) = update { copy(showcaseDelayMinutes = value.coerceAtLeast(1)) }
+    fun setShowcaseSource(value: String) = update { copy(showcaseSource = value.ifBlank { SHOWCASE_SOURCE_TRENDING }) }
+    fun setShowcaseSound(value: Boolean) = update { copy(showcaseSound = value) }
 
     private inline fun update(transform: ScreensaverStoredSettings.() -> ScreensaverStoredSettings) {
         ensureLoaded()
@@ -141,6 +164,10 @@ object ScreensaverSettingsRepository {
             shutdownEnabled = stored.shutdownEnabled,
             shutdownDelayMinutes = stored.shutdownDelayMinutes.coerceAtLeast(1),
             playbackShutdownDelayMinutes = stored.playbackShutdownDelayMinutes.coerceAtLeast(1),
+            showcaseEnabled = stored.showcaseEnabled,
+            showcaseDelayMinutes = stored.showcaseDelayMinutes.coerceAtLeast(1),
+            showcaseSource = stored.showcaseSource.ifBlank { SHOWCASE_SOURCE_TRENDING },
+            showcaseSound = stored.showcaseSound,
         )
     }
 }

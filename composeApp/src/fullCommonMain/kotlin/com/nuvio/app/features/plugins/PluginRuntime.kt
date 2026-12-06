@@ -692,6 +692,9 @@ internal object PluginRuntime {
             connectTimeoutMs = PLUGIN_FETCH_CONNECT_TIMEOUT_MS,
             requestBodyBytes = if (bodyKind == "base64") Base64.getDecoder().decode(body) else null,
             keepResponseBytes = true,
+            // A scraper is third-party JavaScript: not this PC's own services (TorrServer, the
+            // Usenet engine, anything else on loopback) nor link-local or cloud-metadata addresses.
+            publicNetworkOnly = PluginNetworkPolicy.publicNetworkOnly,
         )
 
         val truncated = response.body.length > MAX_FETCH_BODY_CHARS
@@ -1778,4 +1781,14 @@ private fun pluginMojibakeByteOrNull(character: Char): Byte? {
         else -> return null
     }
     return windows1252Byte.toByte()
+}
+
+/**
+ * Whether plugin fetches are kept off loopback and link-local addresses (see `publicNetworkOnly` on
+ * `httpRequestRaw`). Always on in the app; the plugin runtime tests turn it off to talk to a server
+ * of their own on 127.0.0.1.
+ */
+internal object PluginNetworkPolicy {
+    @Volatile
+    var publicNetworkOnly: Boolean = true
 }

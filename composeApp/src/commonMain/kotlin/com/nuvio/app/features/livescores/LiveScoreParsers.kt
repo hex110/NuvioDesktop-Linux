@@ -101,14 +101,16 @@ private fun espnMatch(
         sport = sport,
         competitionKey = competitionKey,
         competitionName = competitionName,
-        home = espnTeam(home, sport) ?: return null,
-        away = espnTeam(away, sport) ?: return null,
+        home = espnTeam(home, sport, competitionKey) ?: return null,
+        away = espnTeam(away, sport, competitionKey) ?: return null,
         homeScore = home["score"].str()?.toIntOrNull(),
         awayScore = away["score"].str()?.toIntOrNull(),
         phase = phase,
         statusName = statusName,
         clock = when (phase) {
-            MatchPhase.Live -> status?.get("displayClock").str()?.takeUnless { it == "-" || it == "0'" }
+            // US sports: "6:10 - 2nd", "Bot 7th", "End of 1st": the clock alone does not say which period.
+            MatchPhase.Live -> if (sport.usStyle) type?.get("shortDetail").str() ?: status?.get("displayClock").str()
+            else status?.get("displayClock").str()?.takeUnless { it == "-" || it == "0'" }
                 ?: type?.get("shortDetail").str()
             MatchPhase.HalfTime -> "HT"
             MatchPhase.Finished -> type?.get("shortDetail").str() ?: "FT"
@@ -116,15 +118,30 @@ private fun espnMatch(
         },
         startEpochMs = startIso?.let(::isoToEpochMs),
         incidents = incidents,
+        broadcasts = espnBroadcasts(competition),
     )
 }
 
-private fun espnTeam(competitor: JsonObject, sport: LiveSport): LiveTeam? {
+/** fork:live-tv-sports-hub - the broadcasters ESPN lists for a match: `broadcasts[].names` and `geoBroadcasts[].media.shortName`. */
+internal fun espnBroadcasts(competition: JsonObject): List<String> {
+    val listed = competition["broadcasts"].arr().orEmpty().flatMap { b -> b.obj()?.get("names").arr().orEmpty().mapNotNull { it.str() } }
+    val geo = competition["geoBroadcasts"].arr().orEmpty().mapNotNull { g -> g.obj()?.get("media").obj()?.get("shortName").str() }
+    return (listed + geo).distinctBy { it.lowercase() }
+}
+
+/**
+ * A team's id as favourites keep it. ESPN numbers each league's teams on its own, and the NBA and WNBA share
+ * [LiveSport.Basketball]: 9 is both the Warriors and the Liberty, so WNBA ids carry the league.
+ */
+internal fun espnTeamId(id: String, competitionKey: String?): String =
+    if (competitionKey == "wnba") "wnba:$id" else id
+
+private fun espnTeam(competitor: JsonObject, sport: LiveSport, competitionKey: String? = null): LiveTeam? {
     val team = competitor["team"].obj() ?: competitor["athlete"].obj() ?: return null
     val name = team["displayName"].str() ?: team["name"].str() ?: return null
     return LiveTeam(
         sport = sport,
-        id = team["id"].str() ?: competitor["id"].str() ?: name,
+        id = espnTeamId(team["id"].str() ?: competitor["id"].str() ?: name, competitionKey),
         name = name,
         shortName = team["shortDisplayName"].str() ?: team["abbreviation"].str() ?: name,
     )
@@ -132,7 +149,10 @@ private fun espnTeam(competitor: JsonObject, sport: LiveSport): LiveTeam? {
 
 internal fun espnPhase(state: String?, statusName: String): MatchPhase = when {
     statusName.contains("POSTPONED") || statusName.contains("CANCELED") || statusName.contains("CANCELLED") ||
-        statusName.contains("ABANDONED") || statusName.contains("SUSPENDED") || statusName.contains("DELAYED") -> MatchPhase.Postponed
+        statusName.contains("ABANDONED") || statusName.contains("SUSPENDED") -> MatchPhase.Postponed
+    // A rain or weather delay is a game still on: one under way stays live (polling, and its final pops up), one not
+    // yet started is still to come.
+    statusName.contains("DELAYED") || statusName.contains("RAIN_DELAY") -> if (state == "in") MatchPhase.Live else MatchPhase.Before
     statusName == "STATUS_HALFTIME" || statusName == "STATUS_HALF_TIME" -> MatchPhase.HalfTime
     state == "in" -> MatchPhase.Live
     state == "post" -> MatchPhase.Finished
@@ -225,14 +245,14 @@ private fun parseEspnFightNight(event: JsonObject): LiveMatch? {
 }
 
 /** ESPN's `/teams` answer for a competition, for the favourites picker. */
-fun parseEspnTeams(text: String, sport: LiveSport): List<LiveTeam> {
+fun parseEspnTeams(text: String, sport: LiveSport, competitionKey: String? = null): List<LiveTeam> {
     val root = parseJsonOrNull(text) ?: return emptyList()
     val teams = root["sports"].arr()?.firstOrNull().obj()?.get("leagues").arr()?.firstOrNull().obj()?.get("teams").arr()
         ?: return emptyList()
     return teams.mapNotNull { row ->
         val team = row.obj()?.get("team").obj() ?: return@mapNotNull null
         val name = team["displayName"].str() ?: return@mapNotNull null
-        LiveTeam(sport, team["id"].str() ?: return@mapNotNull null, name, team["shortDisplayName"].str() ?: name)
+        LiveTeam(sport, espnTeamId(team["id"].str() ?: return@mapNotNull null, competitionKey), name, team["shortDisplayName"].str() ?: name)
     }
 }
 

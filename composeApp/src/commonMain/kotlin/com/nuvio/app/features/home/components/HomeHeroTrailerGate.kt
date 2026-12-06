@@ -13,7 +13,10 @@ import kotlin.time.TimeSource
  *   without an adaptive hero, like continue watching) restarts the dwell timer instead of
  *   accumulating toward an unwanted auto-play.
  * - [homeActive] is false whenever the home tab isn't the foreground screen, so leaving for
- *   settings/search/etc. resets the timer and it never fires the moment you return.
+ *   settings/search/etc. resets the timer and it never fires the moment you return. It is also
+ *   false while the window is minimised or hidden to the tray ([setWindowVisible]): a trailer
+ *   nobody can see would otherwise keep playing, and the hero keep rotating and loading the next
+ *   one, for as long as Nuvio sits in the background (a Dec 2026 report of ~135 MB an hour idle).
  * - [startupGraceRemainingMillis] swallows the dwell time accumulated during the app's first
  *   few seconds, so a trailer never auto-plays while continue-watching and other home assets
  *   are still loading and focus has settled on the hero by default rather than by intent.
@@ -29,6 +32,8 @@ object HomeHeroTrailerGate {
     private val _focusNonce = MutableStateFlow(0)
     val focusNonce: StateFlow<Int> = _focusNonce.asStateFlow()
 
+    private var screenActive = true
+    private var windowVisible = true
     private val _homeActive = MutableStateFlow(true)
     val homeActive: StateFlow<Boolean> = _homeActive.asStateFlow()
 
@@ -36,8 +41,15 @@ object HomeHeroTrailerGate {
         _focusNonce.value += 1
     }
 
-    fun setHomeActive(active: Boolean) {
-        _homeActive.value = active
+    fun setHomeActive(active: Boolean) = synchronized(this) {
+        screenActive = active
+        _homeActive.value = screenActive && windowVisible
+    }
+
+    /** False while the window is minimised or hidden to the tray; called on the AWT thread. */
+    fun setWindowVisible(visible: Boolean) = synchronized(this) {
+        windowVisible = visible
+        _homeActive.value = screenActive && windowVisible
     }
 
     /** Milliseconds the dwell timer must additionally wait out before counting, or 0 once past. */

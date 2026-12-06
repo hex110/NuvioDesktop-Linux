@@ -22,6 +22,9 @@ object OriginalLanguageCache {
     @Volatile
     private var currentMetaId: String? = null
 
+    @Volatile
+    private var currentVideoIdValue: String? = null
+
     fun record(metaId: String?, language: String?) {
         val id = metaId?.takeIf { it.isNotBlank() } ?: return
         val code = normalizeLanguageCode(language)?.takeIf { it.isNotBlank() } ?: return
@@ -38,11 +41,23 @@ object OriginalLanguageCache {
         currentMetaId = metaId?.takeIf { it.isNotBlank() }
     }
 
+    /** Marks which episode/movie video id playback is about (for duration/resume lookups). */
+    fun setCurrentVideoId(videoId: String?) {
+        currentVideoIdValue = videoId?.takeIf { it.isNotBlank() }
+    }
+
+    val currentParentMetaId: String?
+        get() = currentMetaId
+
+    val currentVideoId: String?
+        get() = currentVideoIdValue
+
     val current: String?
         get() = languageFor(currentMetaId)
 
     fun clear() {
         synchronized(languageByMetaId) { languageByMetaId.clear() }
         currentMetaId = null
+        currentVideoIdValue = null
     }
 }

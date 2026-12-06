@@ -25,9 +25,47 @@ class YouTubeUnplayableTest {
         val botCheck = refusal(TrailerUnavailableReason.AGE_RESTRICTED, "Sign in to confirm you're not a bot")
         assertFalse(botCheck.ageGated)
         assertFalse(botCheck.definitive)
+        // Signed in, but the account gave no verdict (retry skipped, or the TV clients' "page needs to be reloaded").
+        val message = YouTubeUnplayable.openErrorMessage("Cat", botCheck, paused = false, signedIn = true)
+        assertTrue("not a bot" in message && "connection, not an account" in message, message)
+        assertFalse("expired" in message, message)
+    }
+
+    @Test
+    fun aBotCheckSignedOutSuggestsSigningIn() {
+        val botCheck = refusal(TrailerUnavailableReason.AGE_RESTRICTED, "Sign in to confirm you’re not a bot")
         assertEquals(
-            "\"Cat\" couldn't be opened. YouTube says: Sign in to confirm you're not a bot",
-            YouTubeUnplayable.openErrorMessage("Cat", botCheck, paused = false),
+            "\"Cat\" couldn't be opened: YouTube asked to confirm you're not a bot. " +
+                "Signing in under Settings > YouTube account usually gets past this.",
+            YouTubeUnplayable.openErrorMessage("Cat", botCheck, paused = false, signedIn = false),
+        )
+    }
+
+    @Test
+    fun aBotCheckThatSurvivedTheAccountBlamesTheSession() {
+        val botCheck = YouTubeUnplayable.Refusal(
+            TrailerUnavailableReason.AGE_RESTRICTED,
+            "Sign in to confirm you're not a bot",
+            atMs = 0L,
+            accountTried = true,
+        )
+        val message = YouTubeUnplayable.openErrorMessage("Cat", botCheck, paused = false, signedIn = true)
+        assertTrue("even with your account" in message, message)
+        assertTrue("sign out and back in under Settings > YouTube account" in message, message)
+        assertTrue("clock" in message && "VPN" in message, message)
+    }
+
+    @Test
+    fun anotherSignInWallKeepsYouTubesWording() {
+        val private = YouTubeUnplayable.Refusal(
+            TrailerUnavailableReason.AGE_RESTRICTED,
+            "Sign in if you've been granted access to this video",
+            atMs = 0L,
+            accountTried = true,
+        )
+        assertEquals(
+            "\"Cat\" couldn't be opened. YouTube says: Sign in if you've been granted access to this video",
+            YouTubeUnplayable.openErrorMessage("Cat", private, paused = false, signedIn = true),
         )
     }
 

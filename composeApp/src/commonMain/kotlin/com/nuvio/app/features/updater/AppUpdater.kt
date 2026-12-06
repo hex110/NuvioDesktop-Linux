@@ -80,7 +80,7 @@ import org.jetbrains.compose.resources.stringResource
 
 private const val gitHubApiBase = "https://api.github.com"
 private const val windowsGitHubOwner = "UmbraProjects"
-private const val windowsGitHubRepo = "NuvioDesktop"
+private const val windowsGitHubRepo = "Nuvio-HTPC"
 private const val releaseChannelBranch = "windows-tv-adaptive"
 private const val linuxGitHubOwner = "hex110"
 private const val linuxGitHubRepo = "NuvioDesktop-Linux"
@@ -1348,7 +1348,7 @@ private fun UpdaterHairline() {
     )
 }
 
-private const val NuvioHtpcRepoUrl = "https://github.com/UmbraProjects/NuvioDesktop"
+private const val NuvioHtpcRepoUrl = "https://github.com/UmbraProjects/Nuvio-HTPC"
 private const val LinuxRepoUrl = "https://github.com/hex110/NuvioDesktop-Linux"
 
 /** Display name for a channel, shared by the update dialog and the settings selector. */

@@ -60,7 +60,7 @@ import com.nuvio.app.core.ui.NuvioGlass
 import com.nuvio.app.core.ui.navigationKey
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.smoothBorder
-import com.nuvio.app.features.settings.settingsSkyBackground
+import com.nuvio.app.features.settings.panelBackground
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -320,7 +320,7 @@ internal fun IptvTriageScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .settingsSkyBackground(tokens.colors.background, tokens.colors.accent)
+            .panelBackground()
             .focusRequester(focus)
             .focusable()
             .onPreviewKeyEvent { event ->

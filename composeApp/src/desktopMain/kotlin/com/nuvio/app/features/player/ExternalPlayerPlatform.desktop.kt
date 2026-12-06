@@ -2,6 +2,8 @@ package com.nuvio.app.features.player
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.storage.DesktopStorage
+import com.nuvio.app.core.ui.NuvioToastController
+import com.nuvio.app.features.downloads.hasExecutableDownloadExtension
 import com.nuvio.app.features.lights.LightsController
 import com.nuvio.app.features.lights.LightsPlaybackSource
 import java.awt.Desktop
@@ -229,6 +231,15 @@ internal actual object ExternalPlayerPlatform {
         if (isWindows) detectWindowsDefaultMediaAssociation() else null
     }
 
+    /**
+     * All Windows `App Paths` entries across HKCU and HKLM, read in 2 `reg.exe` queries instead
+     * of ~30 per-executable queries (cutting background player detection from ~6 s to ~300 ms).
+     * HKCU wins over HKLM, matching the previous lookup precedence.
+     */
+    private val windowsAppPaths: Map<String, String> by lazy {
+        if (isWindows) loadWindowsAppPaths() else emptyMap()
+    }
+
     private fun resolvedPath(def: DesktopPlayerDefinition): String? = synchronized(resolvedPaths) {
         if (resolvedPaths.containsKey(def.id)) return@synchronized resolvedPaths[def.id]
         val customPath = customPlayerStore
@@ -315,6 +326,26 @@ internal actual object ExternalPlayerPlatform {
         request: ExternalPlayerPlaybackRequest,
         playerId: String?,
     ): ExternalPlayerOpenResult {
+        // Titles, headers and subtitle paths become player arguments: see ExternalProcessArgs.
+        val argSafe = request.withSafeProcessArgs()
+        // Subtitles get the same source check as the stream: a `\\host\x.srt` handed to the player
+        // signs in to that host. Checked here, where every launch passes, not only in the cache.
+        val safeRequest = argSafe.copy(subtitles = argSafe.subtitles?.filter(::isAllowedExternalSubtitle))
+        val droppedHeaders = request.sourceHeaders.size - safeRequest.sourceHeaders.size
+        val droppedSubtitles = request.subtitles.orEmpty().size - safeRequest.subtitles.orEmpty().size
+        if (droppedHeaders > 0 || droppedSubtitles > 0) {
+            externalPlayerLog.w {
+                "External playback: left out $droppedHeaders header(s) and $droppedSubtitles subtitle(s) " +
+                    "with a quote or control character, or a source the policy refuses"
+            }
+        }
+        return openSafe(safeRequest, playerId)
+    }
+
+    private fun openSafe(
+        request: ExternalPlayerPlaybackRequest,
+        playerId: String?,
+    ): ExternalPlayerOpenResult {
         val sourceSummary = externalPlayerSourceSummary(request.sourceUrl)
         val effectiveId = playerId?.takeIf { id ->
             id == systemPlayerId || definitions.any { it.id == id }
@@ -355,8 +386,25 @@ internal actual object ExternalPlayerPlatform {
                         diagnosticContext = "player=system association=${knownDefinition?.id ?: "unknown"} source=$sourceSummary",
                         tracking = request.tracking,
                         reader = channel?.reader,
+                        sourceUrl = request.sourceUrl,
+                        playerName = knownDefinition?.displayName ?: association.displayName,
                     )
                 ) return ExternalPlayerOpenResult.Opened
+            }
+            // No video association with a program to pass a link to (Windows' own Media Player app
+            // has none). The shell hands a web link to the browser, which downloads it instead of
+            // playing it (a debrid file landed in a download manager, a plugin's HLS stream as a
+            // tiny .m3u8, Nov 24), so a web stream goes to the first player found installed.
+            // Only a local file is left to the shell's file association.
+            if (!PlaybackSourcePolicy.isLocalDrivePath(request.sourceUrl) &&
+                !request.sourceUrl.startsWith("file:", ignoreCase = true)
+            ) {
+                val fallback = definitions.firstOrNull { resolvedPath(it) != null } ?: run {
+                    externalPlayerLog.w { "System default: no video player installed to hand a web stream to source=$sourceSummary" }
+                    return ExternalPlayerOpenResult.NoPlayerAvailable
+                }
+                externalPlayerLog.i { "System default: no usable video association; using ${fallback.id} source=$sourceSummary" }
+                return openSafe(request, fallback.id)
             }
             return if (openUri(request.sourceUrl, sourceSummary)) ExternalPlayerOpenResult.Opened
             else ExternalPlayerOpenResult.Failed
@@ -385,9 +433,55 @@ internal actual object ExternalPlayerPlatform {
                 diagnosticContext = "player=$effectiveId source=$sourceSummary",
                 tracking = request.tracking,
                 reader = channel?.reader,
+                sourceUrl = request.sourceUrl,
+                playerName = def.displayName,
             )
         ) ExternalPlayerOpenResult.Opened else ExternalPlayerOpenResult.Failed
     }
+
+    /**
+     * What a player that has exited leaves behind: a toast when it quit within [QuickExitMs] on its
+     * own (PotPlayer closes itself, exit code 0, when a stream does not open: nothing else showed),
+     * and the built-in Usenet session it was reading, released as the in-app player releases it.
+     *
+     * Neither applies when another copy of the same program is still running: a single-instance
+     * player hands the link to its open window and exits at once, and that window is now the one
+     * playing (and reading the session).
+     */
+    private fun onPlayerExited(
+        executable: String,
+        pid: Long,
+        runMs: Long,
+        sourceUrl: String?,
+        playerName: String?,
+        diagnosticContext: String,
+    ) {
+        val handedOff = runCatching {
+            ProcessHandle.allProcesses().anyMatch { handle ->
+                handle.pid() != pid &&
+                    handle.info().command().map { it.equals(executable, ignoreCase = true) }.orElse(false)
+            }
+        }.getOrDefault(false)
+        if (handedOff) {
+            externalPlayerLog.i { "External player handed off to its open window $diagnosticContext" }
+            return
+        }
+        if (com.nuvio.app.features.usenet.UsenetEngine.isSessionUrl(sourceUrl)) {
+            com.nuvio.app.features.usenet.UsenetEngine.release(sourceUrl)
+        }
+        if (playerName != null && runMs < QuickExitMs) {
+            externalPlayerLog.w { "External player closed after ${runMs}ms $diagnosticContext" }
+            runCatching {
+                NuvioToastController.show(
+                    localizedString(Res.string.external_player_closed_quickly, playerName),
+                    durationMillis = 5_000L,
+                )
+            }
+        }
+    }
+
+    /** A stream the player cannot open has it gone within this; nobody watches that little. */
+    private const val QuickExitMs = 15_000L
 
     /**
      * Starts a child process without keeping its stdio pipes attached. This is essential: with the
@@ -402,8 +496,12 @@ internal actual object ExternalPlayerPlatform {
         diagnosticContext: String,
         tracking: ExternalPlaybackTracking? = null,
         reader: ExternalPlayerReader? = null,
+        // Set for a player launch (not the system handler): see onPlayerExited.
+        sourceUrl: String? = null,
+        playerName: String? = null,
     ): Boolean {
         val executable = command.firstOrNull() ?: "none"
+        val startedAtNs = System.nanoTime()
         externalPlayerLog.i {
             "Starting external process $diagnosticContext executable=$executable argumentCount=${(command.size - 1).coerceAtLeast(0)}"
         }
@@ -430,6 +528,16 @@ internal actual object ExternalPlayerPlatform {
                     "External process exited $diagnosticContext pid=${completed.pid()} exitCode=${completed.exitValue()}"
                 }
                 LightsController.ended(LightsPlaybackSource.External)
+                if (playerName != null || sourceUrl != null) {
+                    onPlayerExited(
+                        executable = executable,
+                        pid = completed.pid(),
+                        runMs = (System.nanoTime() - startedAtNs) / 1_000_000L,
+                        sourceUrl = sourceUrl,
+                        playerName = playerName,
+                        diagnosticContext = diagnosticContext,
+                    )
+                }
             }
             tracking?.let { ExternalPlaybackMonitor.watch(process, it, reader, diagnosticContext) }
         }.onFailure { error ->
@@ -459,13 +567,9 @@ internal actual object ExternalPlayerPlatform {
         // side by side (64-bit and 32-bit VLC). Then known install locations, then PATH.
         val candidates = sequence {
             if (isWindows) {
+                val appPaths = windowsAppPaths
                 def.executableNames.forEach { exe ->
-                    listOf("HKCU", "HKLM").forEach { hive ->
-                        queryRegistryValue(
-                            key = "$hive\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\$exe",
-                            valueName = null,
-                        )?.trim('"')?.let(::expandEnvPlaceholders)?.let { yield(it) }
-                    }
+                    appPaths[exe.lowercase(Locale.ROOT)]?.let { yield(it) }
                 }
             }
             def.candidatePaths.forEach { candidate -> expandEnvPlaceholders(candidate)?.let { yield(it) } }
@@ -568,6 +672,49 @@ internal actual object ExternalPlayerPlatform {
         )
     }
 
+    private fun loadWindowsAppPaths(): Map<String, String> {
+        val systemRoot = System.getenv("SystemRoot") ?: return emptyMap()
+        val regExe = File(systemRoot, "System32\\reg.exe").takeIf(File::isFile) ?: return emptyMap()
+        val result = HashMap<String, String>()
+        listOf("HKCU", "HKLM").forEach { hive ->
+            runCatching {
+                val process = ProcessBuilder(
+                    regExe.absolutePath,
+                    "query",
+                    "$hive\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths",
+                    "/s",
+                    "/ve",
+                )
+                    .redirectErrorStream(true)
+                    .start()
+                // Drain output before waitFor so a large App Paths tree cannot fill the pipe buffer.
+                val output = process.inputStream.bufferedReader().use { it.readText() }
+                if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                    process.destroyForcibly()
+                    return@runCatching
+                }
+                if (process.exitValue() != 0) return@runCatching
+                var currentExe: String? = null
+                output.lineSequence().forEach { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.isEmpty()) {
+                        currentExe = null
+                    } else if (trimmed.startsWith("HKEY_", ignoreCase = true)) {
+                        val afterAppPaths = trimmed.substringAfter("\\App Paths\\", missingDelimiterValue = "")
+                        currentExe = afterAppPaths.takeIf { it.isNotEmpty() && '\\' !in it }?.lowercase(Locale.ROOT)
+                    } else if (currentExe != null) {
+                        REGISTRY_STRING_VALUE.find(line)?.groupValues?.getOrNull(1)?.trim()
+                            ?.trim('"')
+                            ?.let(::expandEnvPlaceholders)
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { path -> result.putIfAbsent(currentExe!!, path) }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
     private fun queryRegistryValue(key: String, valueName: String?): String? {
         val systemRoot = System.getenv("SystemRoot") ?: return null
         val regExe = File(systemRoot, "System32\\reg.exe").takeIf(File::isFile) ?: return null
@@ -651,6 +798,9 @@ internal actual object ExternalPlayerPlatform {
             }.isSuccess
             if (opened) return true
         }
+        // rundll32's FileProtocolHandler runs whatever a file: URL names once it has dropped the
+        // fragment; a file the Desktop API could not open is not handed to it.
+        if (uri.scheme.equals("file", ignoreCase = true)) return false
 
         return openWithPlatformCommand(rawUri, sourceSummary)
     }
@@ -741,3 +891,25 @@ internal fun String.hasVlcSubtitleExtension(): Boolean =
         .substringAfterLast('\\')
         .substringAfterLast('.', missingDelimiterValue = "")
         .lowercase(Locale.ROOT) in VLC_SUBTITLE_EXTENSIONS
+
+/**
+ * A subtitle an external player may be given: its path or URL passes [PlaybackSourcePolicy.check],
+ * so does the address a cached copy came from, and a web subtitle does not name an executable.
+ */
+internal fun isAllowedExternalSubtitle(
+    subtitle: SubtitleInput,
+    trustedShareRoots: List<String>? = null,
+): Boolean {
+    fun allowed(value: String): Boolean {
+        val verdict = if (trustedShareRoots == null) {
+            PlaybackSourcePolicy.check(value)
+        } else {
+            PlaybackSourcePolicy.check(value, trustedShareRoots)
+        }
+        return verdict == PlaybackSourcePolicy.Verdict.Allowed
+    }
+    if (!allowed(subtitle.url)) return false
+    if (subtitle.sourceUrl != null && !allowed(subtitle.sourceUrl)) return false
+    return listOfNotNull(subtitle.url, subtitle.sourceUrl)
+        .none { it.isRemoteHttpUrl() && it.hasExecutableDownloadExtension() }
+}

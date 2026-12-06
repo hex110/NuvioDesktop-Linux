@@ -181,14 +181,15 @@ internal object InnerTubeXFallback : MusicStreamFallback {
         innerTube.locale = YouTubeLocale(gl = "US", hl = "en")
     }
 
-    override suspend fun resolveVideo(videoId: String, maxShortSide: Int?): TrailerPlaybackSource? {
+    override suspend fun resolveVideo(videoId: String, maxShortSide: Int?, ageGated: Boolean): TrailerPlaybackSource? {
         prepareSession()
         val stream = try {
             extractor.extract(
                 videoId = videoId,
-                // Age-gated (the only kind sent here), video wanted. No SABR, which the player cannot open, and
-                // no client whose URLs only answer bounded ranges: mpv asks for open-ended ones. HLS is fine.
-                hints = ContentHints(isAgeRestricted = true, wantVideo = true, maxVideoHeight = maxShortSide)
+                // Age-gated, or bot-checked (then the PO-token web clients are the way past), video wanted. No SABR,
+                // which the player cannot open, and no client whose URLs only answer bounded ranges: mpv asks for
+                // open-ended ones. HLS is fine.
+                hints = ContentHints(isAgeRestricted = ageGated, wantVideo = true, maxVideoHeight = maxShortSide)
                     .withStreamCapabilities(allowHls = true, allowSabr = false, allowBoundedRange = false),
                 excludedClients = emptySet(),
                 audioQuality = AudioQuality.AUTO,

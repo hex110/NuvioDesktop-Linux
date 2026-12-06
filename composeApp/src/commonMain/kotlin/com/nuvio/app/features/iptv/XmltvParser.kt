@@ -43,7 +43,7 @@ class XmltvParser(
             val c = r.read()
             if (c == -1) break
             if (c != '<'.code) {
-                capture?.append(c.toChar())
+                capture?.let { if (it.length < MAX_TEXT_CHARS) it.append(c.toChar()) }
                 continue
             }
             val tag = readTag(r) ?: continue
@@ -111,6 +111,8 @@ class XmltvParser(
     private fun readTag(r: Reader): Tag? {
         val sb = StringBuilder()
         var quote = 0
+        // A tag longer than this is no real guide's: read past it without keeping it.
+        var oversized = false
         while (true) {
             val c = r.read()
             if (c == -1) return null
@@ -122,7 +124,7 @@ class XmltvParser(
             } else if (c == '>'.code) {
                 break
             }
-            sb.append(c.toChar())
+            if (sb.length < MAX_TAG_CHARS) sb.append(c.toChar()) else oversized = true
             if (sb.length == 3 && sb.startsWith("!--")) {
                 skipUntil(r, "-->", null)
                 return null
@@ -131,10 +133,11 @@ class XmltvParser(
                 // CDATA text is the element's text, without entities.
                 val text = StringBuilder()
                 skipUntil(r, "]]>", text)
-                capture?.append(text.toString().replace("&", "&amp;"))
+                capture?.let { if (it.length < MAX_TEXT_CHARS) it.append(text.toString().replace("&", "&amp;")) }
                 return null
             }
         }
+        if (oversized) return null
         if (sb.isEmpty() || sb[0] == '?' || sb[0] == '!') return null
         val closing = sb[0] == '/'
         val selfClosing = sb[sb.length - 1] == '/'
@@ -155,17 +158,21 @@ class XmltvParser(
             if (c == -1) return
             pending.append(c.toChar())
             if (pending.endsWith(end)) {
-                into?.append(pending, 0, pending.length - end.length)
+                if (into != null && into.length < MAX_TEXT_CHARS) into.append(pending, 0, pending.length - end.length)
                 return
             }
             if (pending.length > end.length) {
-                into?.append(pending[0])
+                if (into != null && into.length < MAX_TEXT_CHARS) into.append(pending[0])
                 pending.deleteCharAt(0)
             }
         }
     }
 
     companion object {
+        // A hostile or broken guide could otherwise grow one string until the heap runs out.
+        private const val MAX_TAG_CHARS = 64 * 1024
+        private const val MAX_TEXT_CHARS = 64 * 1024
+
         private val DETAIL_TEXT = setOf("desc", "sub-title", "episode-num", "date")
         private val DETAIL_EMPTY = setOf("icon", "new", "live", "premiere")
 

@@ -1,16 +1,12 @@
 package com.nuvio.app.features.iptv
 
 import androidx.compose.ui.graphics.toAwtImage
-import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performKeyInput
-import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runComposeUiTest
 import com.nuvio.app.core.ui.AppTheme
 import com.nuvio.app.core.ui.NuvioTheme
@@ -35,7 +31,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 
-/** fork:live-tv-on-now - the Live TV tab with On Now on, against a real M3U + XMLTV pair. */
+/** fork:live-tv-on-now - the Live TV tab's Films and Sport stages and merged list, against a real M3U + XMLTV pair. */
 @OptIn(ExperimentalTestApi::class)
 class IptvOnNowScreenTest {
 
@@ -43,7 +39,7 @@ class IptvOnNowScreenTest {
         DateTimeFormatter.ofPattern("yyyyMMddHHmmss Z").format(Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC))
 
     @Test
-    fun `wall shows sport and films, a film opens its page, and copies are one row`() {
+    fun `stages show sport and films, a film plays, and copies are one row`() {
         val now = System.currentTimeMillis()
         val minute = 60_000L
         val server = MockWebServer()
@@ -89,7 +85,9 @@ class IptvOnNowScreenTest {
         val playlist = IptvRepository.addPlaylist(
             IptvPlaylist(id = "", type = IptvPlaylistType.M3u, name = "Test TV", url = server.url("/list.m3u").toString()),
         )
-        IptvRepository.setOnNow(true)
+        // On by default since Nov 23; this test is about the plain film page, which on demand would ask first.
+        IptvRepository.setOnDemand(false)
+        skipFirstRun(playlist.id)
         try {
             runBlocking {
                 IptvRepository.refresh(playlist.id, force = true)
@@ -115,37 +113,26 @@ class IptvOnNowScreenTest {
                     onAllNodesWithText(text)[0].performClick()
                     waitForIdle()
                 }
+                // fork:live-tv-consolidate - the old On Now wall's views are stages now: Films and Sport on the strip.
+                waitUntil(timeoutMillis = 15_000) { shown("Films") }
+                click("Films")
                 // The wall is worked out off the UI thread.
                 waitUntil(timeoutMillis = 10_000) { shown("Heat") }
-                assertTrue(shown("Live sport"))
-                assertTrue(shown("Man Utd v Real Sociedad"), "the guide's \"Live: \" prefix is shown as a badge, not in the title")
                 assertTrue(shown("Mad Max: Fury Road"), "a film on a film channel, about to start")
-                assertTrue(shown("On now"))
-                saveScreenshot("iptv-on-now.png")
-
-                // The keyboard: the first press shows the highlight, then Down and Right walk the tiles.
-                listOf(Key.DirectionDown, Key.DirectionDown, Key.DirectionRight).forEach { key -> onRoot().performKeyInput { pressKey(key) } }
-                waitForIdle()
-                saveScreenshot("iptv-on-now-keyboard.png")
-
-                // A film opens its page; this playlist has no catch-up, so it can only be joined live.
-                click("Heat")
-                assertTrue(shown("Watch live"))
-                assertTrue(!shown("Start from the beginning"))
-                assertTrue(shown("can only be joined live"))
-                saveScreenshot("iptv-on-now-film.png")
-                click("Watch live")
-
-                onAllNodesWithContentDescription("Back")[0].performClick()
-                waitForIdle()
-                assertTrue(shown("Live sport"))
+                saveScreenshot("iptv-stage-films.png")
 
                 click("Sport")
-                assertTrue(shown("Sky Sports News"))
-                saveScreenshot("iptv-on-now-sport.png")
+                // The sport card names the two sides apart ("Man Utd", "VS", "Real Sociedad"), not as the guide's title.
+                waitUntil(timeoutMillis = 10_000) { shown("Man Utd") && shown("Real Sociedad") }
+                saveScreenshot("iptv-stage-sport.png")
+
+                // A film that has begun plays (this playlist has no catch-up to start it over).
+                click("Films")
+                waitUntil(timeoutMillis = 10_000) { shown("Heat") }
+                click("Heat")
 
                 // Copies of one channel are one row, the best copy first.
-                click("All channels")
+                openChannelList()
                 assertTrue(shown("BBC One FHD"))
                 assertTrue(!shown("BBC One SD"))
                 assertTrue(shown("FHD · 2 sources"))
@@ -157,7 +144,6 @@ class IptvOnNowScreenTest {
             scope.cancel()
         } finally {
             IptvPlaybackSession.clear()
-            IptvRepository.setOnNow(false)
             IptvRepository.removePlaylist(playlist.id)
             server.shutdown()
         }

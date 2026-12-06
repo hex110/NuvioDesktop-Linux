@@ -28,6 +28,11 @@ import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.NuvioGlass
 import com.nuvio.app.core.ui.smoothBorder
 import com.nuvio.app.core.ui.nuvio
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.iptv_category_other
+import nuvio.composeapp.generated.resources.iptv_hide_channel
+import nuvio.composeapp.generated.resources.iptv_hide_group
+import org.jetbrains.compose.resources.stringResource
 
 /*
  * fork:live-tv-lineup - the menu of one channel: one centred glass card, the same size whatever it holds, a button per
@@ -37,12 +42,17 @@ import com.nuvio.app.core.ui.nuvio
 internal fun IptvLineupMenu(
     channelName: String,
     note: String,
+    /** fork:live-tv-hide - the channel's group, for "Hide the group" (its category id when it is the provider's Other). */
+    groupName: String,
     actions: List<IptvLineupAction>,
     focused: Int,
     onAction: (IptvLineupAction) -> Unit,
     onBack: () -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
+    val group = if (groupName == IptvPlaylistContent.OTHER_CATEGORY) stringResource(Res.string.iptv_category_other) else groupName
+    val hideChannel = stringResource(Res.string.iptv_hide_channel)
+    val hideGroup = stringResource(Res.string.iptv_hide_group, group)
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier
@@ -63,9 +73,14 @@ internal fun IptvLineupMenu(
             Text(text = note, style = MaterialTheme.typography.bodySmall, color = tokens.colors.textMuted, textAlign = TextAlign.Center)
             actions.forEachIndexed { index, action ->
                 LineupMenuButton(
-                    label = if (action == IptvLineupAction.Never) "Never again: hide it for good" else action.label,
+                    label = when (action) {
+                        IptvLineupAction.Never -> "Never again: hide it for good"
+                        IptvLineupAction.HideChannel -> hideChannel
+                        IptvLineupAction.HideGroup -> hideGroup
+                        else -> action.label
+                    },
                     focused = index == focused,
-                    danger = action == IptvLineupAction.Never,
+                    danger = action == IptvLineupAction.Never || action == IptvLineupAction.HideGroup,
                     onClick = { onAction(action) },
                 )
             }

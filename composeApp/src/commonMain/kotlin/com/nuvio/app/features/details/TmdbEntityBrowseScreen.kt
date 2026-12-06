@@ -40,6 +40,9 @@ import com.nuvio.app.core.ui.landscapePosterWidth
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.features.home.HeroDiscoveryBadgeTarget
 import com.nuvio.app.features.home.MetaPreview
+import com.nuvio.app.core.ui.browsePageBackground
+import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.features.settings.rememberEffectiveBrowsePageBackgroundMode
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.HomeContentMode
 import com.nuvio.app.features.home.HomeScreen
@@ -318,10 +321,12 @@ private fun EntityBrowseSkeleton() {
         posterCardStyle.heightDp.dp
     }
 
+    val browseBackgroundMode = rememberEffectiveBrowsePageBackgroundMode()
+    val browseColors = MaterialTheme.nuvio.colors
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .browsePageBackground(browseBackgroundMode, browseColors)
             .windowInsetsPadding(WindowInsets.statusBars)
             .padding(top = 56.dp),
     ) {
@@ -390,10 +395,12 @@ private fun EntityBrowseError(
     message: String,
     onRetry: () -> Unit,
 ) {
+    val browseBackgroundMode = rememberEffectiveBrowsePageBackgroundMode()
+    val browseColors = MaterialTheme.nuvio.colors
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .browsePageBackground(browseBackgroundMode, browseColors),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {

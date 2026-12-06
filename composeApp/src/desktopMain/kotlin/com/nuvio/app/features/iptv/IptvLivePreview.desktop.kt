@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,7 +44,9 @@ internal actual fun IptvLivePreview(
 ) {
     val supported = DesktopHostOs.current == DesktopHostOs.WINDOWS || DesktopHostOs.current == DesktopHostOs.MACOS
     val latestOnShowing = rememberUpdatedState(onShowing)
-    if (!supported || url == null) {
+    // Showcase plays its own trailer over every screen; a live preview under it would fight it for the window.
+    val showcase by com.nuvio.app.features.showcase.ShowcaseController.active.collectAsState()
+    if (!supported || url == null || showcase) {
         LaunchedEffect(Unit) { latestOnShowing.value(false) }
         return
     }
@@ -98,8 +101,8 @@ internal actual fun IptvLivePreview(
                 add("mute=yes")
                 add("volume=0")
                 add("ytdl=no")
-                add("network-timeout=${if (url.isHlsPlaylistUrl()) IPTV_HLS_NETWORK_TIMEOUT_SECONDS else IPTV_NETWORK_TIMEOUT_SECONDS}")
-                add(iptvDemuxerOption(url))
+                add("network-timeout=${if (url.isHlsPlaylistUrl() || url.isDashManifestUrl()) IPTV_HLS_NETWORK_TIMEOUT_SECONDS else IPTV_NETWORK_TIMEOUT_SECONDS}")
+                iptvDemuxerOption(url)?.let(::add)
                 // A preview needs no rewind: keep the cache small and in memory.
                 add("cache-secs=10")
                 if (settings.proxy.enabled) add("http-proxy=${IptvProxyRelay.mpvProxyUrl()}")

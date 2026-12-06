@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.features.input.GamepadInput
 import com.nuvio.app.features.player.desktop.DesktopHostOs
 import com.nuvio.app.features.player.desktop.NativePlayerBridge
+import com.nuvio.app.features.showcase.ShowcaseController
 import java.awt.AWTEvent
 import java.awt.Color
 import java.awt.Font
@@ -69,6 +70,13 @@ import com.nuvio.app.core.i18n.localizedString
  * layered window at alpha 0 is not — so the fade starts from a barely visible alpha rather than
  * from nothing.
  *
+ * **Showcase** (trailers full screen, `ShowcaseHost`) is the other thing idling can start: after its
+ * own delay, while browsing, in place of the shade. It is not a window of its own, so the shade's
+ * pointer rules apply to it by hand: motion counts once the pointer has left where it was when
+ * Showcase began, and any input Windows saw after that (the mouse over the trailer's native surface
+ * never reaches AWT) ends it on the next tick. Keys are left to Showcase, which opens the title's
+ * details on OK. The shutdown countdown still runs over it.
+ *
  * Everything runs on the AWT event thread: the timer is a Swing one and the repository is only
  * ever touched from there (Compose Desktop's UI thread is the same thread).
  */
@@ -124,11 +132,21 @@ internal object DesktopScreensaver {
     @Volatile
     private var restingPointer: Point? = null
 
+    /**
+     * The Showcase run ([ShowcaseController.startedAtMs]) [restingPointer] was taken for, or 0. A point
+     * from another run (one ended by a key, by "no trailers", or the shade's) says nothing about this one.
+     */
+    @Volatile
+    private var restingShowcaseStartMs = 0L
+
     /** Wall time the shutdown countdown began, or null while it is not running. */
     private var countdownStartedAtMs: Long? = null
 
     /** Set once the shutdown command has gone out, so a slow exit cannot issue it twice. */
     private var shutdownIssued = false
+
+    /** Input in the first moments of a Showcase run is the click or key that started it. */
+    private const val ShowcaseStartGraceMs = 1_500L
 
     /** Latched on the first failed bridge call: no point retrying a missing DLL every second. */
     private var nativeIdleUnavailable = false
@@ -147,7 +165,7 @@ internal object DesktopScreensaver {
         val listener = AWTEventListener { event ->
             // Synthetic gamepad keys land here too; the pad keeps its own clock, so counting them
             // twice is harmless.
-            if (event is InputEvent && isRealInput(event)) onInput()
+            if (event is InputEvent && isRealInput(event)) onInput(event)
         }
         Toolkit.getDefaultToolkit().addAWTEventListener(listener, WakeEventMask)
         wakeListener = listener
@@ -183,14 +201,21 @@ internal object DesktopScreensaver {
     }
 
     private fun pointerHasMoved(): Boolean {
-        val resting = restingPointer ?: return true
+        if (ShowcaseController.active.value && restingShowcaseStartMs != ShowcaseController.startedAtMs) {
+            return pointerMovedSinceShowcase()
+        }
+        val resting = restingPointer ?: return !ShowcaseController.active.value || pointerMovedSinceShowcase()
         val now = MouseInfo.getPointerInfo()?.location ?: return true
         return abs(now.x - resting.x) >= WakeMotionThresholdPx ||
             abs(now.y - resting.y) >= WakeMotionThresholdPx
     }
 
-    private fun onInput() {
+    private fun onInput(event: InputEvent? = null) {
         lastAwtInputAtMs = System.currentTimeMillis()
+        // Keys are Showcase's own (OK opens the title's details, the rest end it there).
+        if (event !is KeyEvent && ShowcaseController.active.value && showcaseGraceOver()) {
+            if (SwingUtilities.isEventDispatchThread()) stopShowcase("input") else SwingUtilities.invokeLater { stopShowcase("input") }
+        }
         // Lift the shade straight away rather than on the next tick: the shade is also where the
         // first mouse movement lands, and a second of black after touching the mouse feels stuck.
         if (shade?.isVisible == true) {
@@ -200,7 +225,19 @@ internal object DesktopScreensaver {
 
     private fun wake() {
         countdownStartedAtMs = null
+        // Showcase measures motion against the same point: a tick with every idle action off (a
+        // Showcase started by hand) must not throw it away each second.
+        if (!ShowcaseController.active.value) restingPointer = null
+        shade?.fadeOut()
+    }
+
+    private fun showcaseGraceOver(): Boolean =
+        System.currentTimeMillis() - ShowcaseController.startedAtMs >= ShowcaseStartGraceMs
+
+    private fun stopShowcase(reason: String) {
+        ShowcaseController.stop(reason)
         restingPointer = null
+        countdownStartedAtMs = null
         shade?.fadeOut()
     }
 
@@ -211,6 +248,17 @@ internal object DesktopScreensaver {
         val windowShowing = window.isShowing &&
             ((window as? Frame)?.extendedState ?: 0) and Frame.ICONIFIED == 0
         val suppressedByPlayback = playerActive && !settings.activeDuringPlayback
+        if (ShowcaseController.active.value) {
+            if (!windowShowing || playerActive) {
+                stopShowcase(if (windowShowing) "player" else "window hidden")
+            } else if (showcaseGraceOver() &&
+                idleMs() < System.currentTimeMillis() - ShowcaseController.startedAtMs - ShowcaseStartGraceMs
+            ) {
+                // Input Windows saw since Showcase began: the idle clock restarted after its start.
+                stopShowcase("input")
+            }
+        }
+        logShowcaseWait(settings.showcaseEnabled, settings.showcaseDelayMinutes, windowShowing)
         if (!settings.anyActionEnabled || !windowShowing || suppressedByPlayback) {
             wake()
             return
@@ -221,6 +269,19 @@ internal object DesktopScreensaver {
         // Sampled once per tick so both decisions see the same answer. Watching is idle to the
         // timer, so the player gets its own, longer delays.
         val inPlayer = playerActive
+
+        if (!ShowcaseController.active.value && settings.showcaseEnabled && !inPlayer && countdownStartedAtMs == null &&
+            idleMs >= settings.showcaseDelayMinutes * 60_000L
+        ) {
+            if (ShowcaseController.start(ShowcaseController.Trigger.Idle)) {
+                log.i { "idle ${idleMs / 1000}s; Showcase started" }
+                restingPointer = MouseInfo.getPointerInfo()?.location
+                restingShowcaseStartMs = ShowcaseController.startedAtMs
+                shade?.fadeOut()
+            }
+        }
+        // While Showcase plays it stands in for the shade, and the shutdown countdown is drawn over it.
+        val showcasing = ShowcaseController.active.value
 
         val wantShutdown = settings.shutdownEnabled &&
             idleMs >= settings.shutdownDelayMinutes(inPlayer) * 60_000L &&
@@ -241,7 +302,7 @@ internal object DesktopScreensaver {
             return
         }
 
-        val wantDim = settings.enabled && idleMs >= settings.dimDelayMinutes(inPlayer) * 60_000L
+        val wantDim = settings.enabled && !showcasing && idleMs >= settings.dimDelayMinutes(inPlayer) * 60_000L
         if (!wantDim && countdownRemainingSeconds == null) {
             shade?.fadeOut()
             return
@@ -263,6 +324,29 @@ internal object DesktopScreensaver {
      * Foreground per Windows when the bridge is there (see [NativePlayerBridge.isForegroundProcess]);
      * AWT's own notion otherwise.
      */
+    /** A Showcase started by hand has no resting point yet: take it at the first motion event and count from there. */
+    private fun pointerMovedSinceShowcase(): Boolean {
+        restingPointer = MouseInfo.getPointerInfo()?.location
+        restingShowcaseStartMs = ShowcaseController.startedAtMs
+        return false
+    }
+
+    private var lastShowcaseWaitLogMs = 0L
+
+    /** Once a minute while Showcase waits for idle: each clock, so a start that never comes can be read from the log. */
+    private fun logShowcaseWait(enabled: Boolean, delayMinutes: Int, windowShowing: Boolean) {
+        if (!enabled || ShowcaseController.active.value) return
+        val now = System.currentTimeMillis()
+        if (now - lastShowcaseWaitLogMs < 60_000L) return
+        lastShowcaseWaitLogMs = now
+        val system = systemIdleMs()?.let { "${it / 1000}s" } ?: "n/a (app ${(now - lastAwtInputAtMs) / 1000}s)"
+        val pad = GamepadInput.idleMs()?.let { "${it / 1000}s" } ?: "unused"
+        log.i {
+            "Showcase waiting: idle system $system pad $pad, needs ${delayMinutes}m; " +
+                "window showing=$windowShowing player=$playerActive countdown=${countdownStartedAtMs != null}"
+        }
+    }
+
     private fun isForeground(window: Window): Boolean {
         if (nativeIdleUnavailable) return window.isActive
         return runCatching { NativePlayerBridge.isForegroundProcess() }.getOrElse { window.isActive }

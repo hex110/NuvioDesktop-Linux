@@ -146,6 +146,12 @@ data class PlayerControlIptvState(
     val channels: List<PlayerControlIptvChannel> = emptyList(),
     /** "Showing 600 of 57,053. Pick a category to see the rest.", when the list was cut. */
     val channelsNote: String = "",
+    /**
+     * Catch-up: the programme's length while one plays from the provider's recordings (0 = live). The seek bar then
+     * covers the programme, and its positions are [recordingOffsetMs] (where the recording's link starts) plus mpv's.
+     */
+    val recordingDurationMs: Long = 0L,
+    val recordingOffsetMs: Long = 0L,
 )
 
 data class PlayerControlIptvGroup(val index: Int, val name: String, val count: Int, val selected: Boolean)
@@ -630,6 +636,14 @@ data class PlayerHeroTrailerState(
      * which is at the JVM's method-signature limit.
      */
     val postShowInput: Boolean = false,
+    /**
+     * Full-screen home hero trailers: the hero's backdrop, drawn by the controls page over the video until [revealed],
+     * then dissolved away, so the artwork melts into the trailer instead of cutting to black first (2026-11-24).
+     * Empty for none. [revealCoverPosition] is its CSS object-position, matching the hero's crop.
+     */
+    val revealCoverUrl: String = "",
+    val revealCoverPosition: String = "50% 50%",
+    val revealed: Boolean = false,
 )
 
 /**
@@ -801,6 +815,7 @@ data class PlayerControlAddonSubtitleItem(
     val display: String = "",
     val languageLabel: String = "",
     val addonName: String = "",
+    val formatBadge: String = "",
     val isSelected: Boolean = false,
     val isDownloading: Boolean = false,
     /** Playing as the retimed copy made by automatic subtitle sync. */
@@ -818,6 +833,7 @@ data class PlayerControlBuiltInSubtitleItem(
     val label: String = "",
     val id: String = "",
     val languageLabel: String = "",
+    val formatBadge: String = "",
     val isSelected: Boolean = false,
 )
 

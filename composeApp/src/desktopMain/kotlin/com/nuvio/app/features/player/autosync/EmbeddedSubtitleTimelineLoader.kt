@@ -1092,8 +1092,13 @@ internal object EmbeddedSubtitleTimelineLoader {
 
         localSourceFile(sourceUrl)?.let { file -> return readLocalRange(file, start, length, requireExactLength, stats) }
 
+        // The link mpv opened, when the player pinned one: the resolver URL would redirect (and,
+        // on Comet, resolve through TorBox again) on every range read. The cache stays keyed by
+        // the source URL.
+        val fetchUrl = com.nuvio.app.features.player.desktop.PlaybackRedirectResolver
+            .openedPlaybackUrl(sourceUrl) ?: sourceUrl
         val requestBuilder = Request.Builder()
-            .url(sourceUrl)
+            .url(fetchUrl)
             .header("Range", "bytes=$start-$end")
             .header("Accept-Encoding", "identity")
 

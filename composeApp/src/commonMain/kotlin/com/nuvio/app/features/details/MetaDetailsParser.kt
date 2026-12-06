@@ -1,5 +1,6 @@
 package com.nuvio.app.features.details
 
+import com.nuvio.app.features.streams.RemoteSourceUrls
 import com.nuvio.app.features.streams.StreamBehaviorHints
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamProxyHeaders
@@ -315,9 +316,10 @@ internal object MetaDetailsParser {
         val arr = this["streams"] as? JsonArray ?: return emptyList()
         return arr.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
-            val url = obj.string("url")
+            // The same rule as StreamParser: network streams, magnets and torrent links only.
+            val url = obj.string("url")?.takeIf(RemoteSourceUrls::isPlayableLink)
             val infoHash = obj.string("infoHash")
-            val externalUrl = obj.string("externalUrl")
+            val externalUrl = obj.string("externalUrl")?.takeIf(RemoteSourceUrls::isPlayableLink)
             if (url == null && infoHash == null && externalUrl == null) return@mapNotNull null
 
             val hintsObj = obj["behaviorHints"] as? JsonObject

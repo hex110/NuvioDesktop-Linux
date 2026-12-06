@@ -6,6 +6,7 @@ import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.features.player.PlaybackSourceWarmup
 import com.nuvio.app.features.player.isPlaybackPlaceholderUrl
 import com.nuvio.app.features.player.sanitizePlaybackHeaders
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -163,6 +164,9 @@ internal object PlaybackRedirectResolver {
         PlaybackSourceWarmup.warmer = ::warm
     }
 
+    /** Loads this object, which installs the warmer (init above). Called once from main(). */
+    fun install() = Unit
+
     /**
      * How long a warmed resolution is used. A pinned link carries the resolver's token; one that
      * has expired by the time it is opened is caught by the attach's refresh-on-401/403 path.
@@ -192,6 +196,42 @@ internal object PlaybackRedirectResolver {
             warmed.remove(oldest.key)
         }
     }
+
+    /**
+     * Hands the attach a resolution another request already walked: the provider-endpoint
+     * placeholder probe stops at the resolver's redirect onto a debrid CDN, and without this the
+     * attach would ask the resolver (Comet → TorBox) a second time for the same answer.
+     */
+    fun seed(sourceUrl: String, sourceHeaders: Map<String, String>, resolution: PlaybackRedirectResolution) {
+        val now = System.currentTimeMillis()
+        warmed.entries.removeIf { now - it.value.atMs > WARMED_TTL_MS }
+        warmed[sourceUrl] = Warmed(sanitizePlaybackHeaders(sourceHeaders), now, CompletableDeferred(resolution))
+        while (warmed.size > MAX_WARMED) {
+            val oldest = warmed.entries.minByOrNull { it.value.atMs } ?: break
+            warmed.remove(oldest.key)
+        }
+    }
+
+    /**
+     * The URL mpv was last pointed at for a source (the pinned CDN link, or a TorBox node hop's).
+     * Side readers of the same file, such as the subtitle-timeline index, read through it instead
+     * of re-running the resolver's redirect on every range request.
+     */
+    private val openedPlaybackUrls = ConcurrentHashMap<String, String>()
+    private const val MAX_OPENED = 8
+
+    fun noteOpened(sourceUrl: String, playbackUrl: String) {
+        if (playbackUrl == sourceUrl) {
+            openedPlaybackUrls.remove(sourceUrl)
+            return
+        }
+        openedPlaybackUrls[sourceUrl] = playbackUrl
+        if (openedPlaybackUrls.size > MAX_OPENED) {
+            openedPlaybackUrls.keys.firstOrNull { it != sourceUrl }?.let(openedPlaybackUrls::remove)
+        }
+    }
+
+    fun openedPlaybackUrl(sourceUrl: String): String? = openedPlaybackUrls[sourceUrl]
 
     /**
      * The warmed resolution of exactly this source and headers, taken once (one still in flight is

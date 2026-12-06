@@ -33,6 +33,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -126,15 +127,48 @@ object UsenetEngine {
         Thread(runnable, "nuvio-usenet-io").apply { isDaemon = true }
     }
 
-    private var process: Process? = null
+    @Volatile private var process: Process? = null
     @Volatile private var processProfile: String? = null
     @Volatile private var endpoint: String? = null
     @Volatile private var token: String? = null
     @Volatile private var sessionId: String? = null
     @Volatile private var playbackUrl: String? = null
+    @Volatile private var liveSessionProviders: Pair<String, List<String>>? = null
+    /**
+     * Download sessions (engine link to session id) that library downloads are reading to disk.
+     * They live beside the playback session: a playback open keeps them, and the engine keeps
+     * running while any is held. Each is released when its download ends ([releaseDownload]).
+     */
+    private val downloadSessions = java.util.concurrent.ConcurrentHashMap<String, String>()
     private var idleStop: Job? = null
 
     val isInstalled: Boolean get() = usenetEngineExecutable() != null
+
+    /**
+     * Pre-starts the idle engine process while the stream picker is searching or showing Usenet
+     * rows, hiding the ~400 ms cold process spawn behind user selection. Opens no NNTP provider
+     * connections and stops after [IDLE_STOP_MS] if nothing is played.
+     */
+    fun warmUp() {
+        if (!isInstalled) return
+        val sources = UsenetSettingsRepository.sources
+        if (sources.providers.none { it.enabled }) return
+        val configuration = UsenetSettingsRepository.engine
+        scope.launch {
+            mutex.withLock {
+                if (process?.isAlive == true && endpoint != null) {
+                    if (sessionId == null) scheduleIdleStop()
+                    return@withLock
+                }
+                runCatching {
+                    start(configuration)
+                    if (sessionId == null) scheduleIdleStop()
+                }.onFailure { e ->
+                    if (e !is CancellationException) log.d { "Usenet engine warm-up skipped: ${e.message}" }
+                }
+            }
+        }
+    }
 
     fun isSessionUrl(url: String?): Boolean = url != null && UsenetEngineUrls.isSession(url)
 
@@ -146,27 +180,60 @@ object UsenetEngine {
      * Opens [stream]'s release in the engine and returns it ready to play: its url is the
      * engine's local link, and the files the release carries as subtitles come with it.
      */
-    suspend fun resolve(stream: StreamItem, season: Int?, episode: Int?): StreamItem = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            try {
-                open(stream, season, episode)
-            } catch (first: UsenetPreparationException) {
-                // Another upload of the same release ("Show each release once" hid it) can have the
-                // articles this one lacks. A release that is unplayable as such (a password, a
-                // compressed 7z over the limit) is the same in every upload: not retried.
-                if (!usenetIncompleteUpload(first)) throw first
-                for (alternate in stream.usenetAlternates) {
-                    val other = stream.copy(nzbUrl = alternate, usenetAlternates = emptyList())
-                    if (UsenetFailedReleases.hasFailed(other)) continue
-                    log.i { "Usenet: trying another upload of \"${stream.name}\"" }
-                    try {
-                        return@withLock open(other, season, episode)
-                    } catch (e: UsenetPreparationException) {
-                        if (!usenetIncompleteUpload(e)) throw e
-                    }
-                }
-                throw first
+    suspend fun resolve(stream: StreamItem, season: Int?, episode: Int?): StreamItem =
+        openRelease(stream, season, episode, forDownload = false)
+
+    /**
+     * Opens [stream]'s release in a download session of its own, which playback leaves alone,
+     * and returns it with the engine's link to read the file from. The caller releases it with
+     * [releaseDownload] once the download has ended, however it ended.
+     */
+    suspend fun openForDownload(stream: StreamItem, season: Int?, episode: Int?): StreamItem =
+        openRelease(stream, season, episode, forDownload = true)
+
+    /** True while [url] is a download session the running engine still serves. */
+    fun isLiveDownload(url: String?): Boolean =
+        url != null && downloadSessions.containsKey(url) && process?.isAlive == true
+
+    /** Closes the download session behind [url]; the engine stops once nothing else is open. */
+    fun releaseDownload(url: String?) {
+        if (url == null || !downloadSessions.containsKey(url)) return
+        scope.launch {
+            mutex.withLock {
+                val id = downloadSessions.remove(url) ?: return@withLock
+                recordFinalCounters(id)
+                runCatching { withTimeoutOrNull(2_000L) { control("/sessions/$id", null, delete = true) } }
+                if (sessionId == null && downloadSessions.isEmpty()) scheduleIdleStop()
             }
+        }
+    }
+
+    private suspend fun openRelease(
+        stream: StreamItem,
+        season: Int?,
+        episode: Int?,
+        forDownload: Boolean,
+    ): StreamItem = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            // Another upload of the same release ("Show each release once" hid it) can have the
+            // articles this one lacks. Uploads already known to fail are left out (this run, or kept
+            // from an earlier one), unless that leaves none: a row picked by hand is still tried.
+            // A release that is unplayable as such (a password, a compressed 7z over the limit) is
+            // the same in every upload: not retried.
+            val uploads = UsenetFailedReleases.uploads(stream)
+            val fresh = uploads.filter { UsenetFailedReleases.failure(it) == null }.ifEmpty { listOf(stream) }
+            if (fresh.first() !== stream) log.i { "Usenet: \"${stream.name}\" failed before; trying another upload of it" }
+            var first: UsenetPreparationException? = null
+            for ((index, upload) in fresh.withIndex()) {
+                if (index > 0) log.i { "Usenet: trying another upload of \"${stream.name}\"" }
+                try {
+                    return@withLock open(upload, season, episode, forDownload)
+                } catch (e: UsenetPreparationException) {
+                    if (first == null) first = e
+                    if (!usenetIncompleteUpload(e)) throw e
+                }
+            }
+            throw first!!
         }
     }
 
@@ -197,6 +264,13 @@ object UsenetEngine {
         }.getOrNull()?.also { UsenetStats.sessionCounters(id, it) }
     }
 
+    /** Live session snapshot (providers, completion, TTFB, NNTP errors) for mpv's diagnostics overlay. */
+    suspend fun liveStats(url: String): UsenetLiveStats? {
+        val raw = diagnostics(url) ?: return null
+        val names = liveSessionProviders?.takeIf { it.first == url }?.second.orEmpty()
+        return UsenetLiveStats.fromDiagnostics(raw, names)
+    }
+
     /** A closing session's last counters for Usenet info; the engine forgets them on DELETE. */
     private suspend fun recordFinalCounters(id: String) {
         val base = endpoint ?: return
@@ -219,67 +293,53 @@ object UsenetEngine {
 
     /** New tuning applies to the next session; an idle engine restarts with the new memory target. */
     fun settingsChanged() {
-        scope.launch { mutex.withLock { if (sessionId == null) stopLocked() } }
+        scope.launch { mutex.withLock { if (sessionId == null && downloadSessions.isEmpty()) stopLocked() } }
     }
 
-    private suspend fun open(stream: StreamItem, season: Int?, episode: Int?): StreamItem {
+    /** Stops the child process immediately on application exit or OS shutdown. */
+    fun shutdown() {
+        val child = process
+        if (child != null) {
+            runCatching { child.outputStream.close() }
+            runCatching { child.destroyForcibly() }
+        }
+    }
+
+    private suspend fun open(stream: StreamItem, season: Int?, episode: Int?, forDownload: Boolean): StreamItem {
         val sources = UsenetSettingsRepository.sources
         val configuration = UsenetSettingsRepository.engine
         val nzbUrl = requireNotNull(stream.nzbUrl) { "Not a Usenet stream" }
         val addonServers = stream.usenetServers?.takeIf { it.isNotEmpty() }
+        val enabledProviders = sources.providers.filter { it.enabled }
         val servers = addonServers ?: sources.servers()
         // Usenet info names the engine's server indexes by provider; an addon's own servers are not ours.
-        val providerIds = if (addonServers != null) emptyList() else sources.providers.filter { it.enabled }.map { it.id }
+        val providerIds = if (addonServers != null) emptyList() else enabledProviders.map { it.id }
+        val providerNames = if (addonServers != null) {
+            addonServers.map(::usenetServerDisplayName)
+        } else {
+            enabledProviders.map { it.name.takeIf { n -> n.isNotBlank() } ?: it.host }
+        }
         val cachedNzb = configuration.cacheNzb && UsenetKeptNzbs.isKept(nzbUrl)
         if (servers.isEmpty()) {
             throw UsenetPreparationException("Add a Usenet provider in Settings > Usenet", UsenetPreparationException.Scope.PROVIDER)
         }
         start(configuration)
         val previousId = sessionId
-        val pipelineOne = usenetPipelineOne(
-            usenetPreferredConnections(servers).let { if (configuration.maxConnections > 0) minOf(it, configuration.maxConnections) else it },
-        )
+        val tuning = OpenTuning.of(servers, configuration)
+        val pipelineOne = tuning.pipelineOne
         UsenetSeekProbe.pipelineOne = pipelineOne
-        val ramp = usenetMarker(USENET_RAMP_MARKER)
+        val ramp = tuning.ramp
         UsenetSeekProbe.ramp = ramp
-        val noGrid = usenetMarker(USENET_NO_GRID_MARKER)
+        val noGrid = tuning.noGrid
         UsenetSeekProbe.noGrid = noGrid
-        val wide = usenetMarker(USENET_WIDE_MARKER)
+        val wide = tuning.wide
         UsenetSeekProbe.wide = wide
         try {
-            val request = buildJsonObject {
+            val request = releaseRequest(stream, season, episode, servers, configuration, tuning) {
+                // A download open keeps the playback session too: previousId is still the one playing.
                 put("keepSessionId", previousId ?: "")
-                put("cacheScope", "unscoped")
-                put("legacyCacheScope", "unscoped")
-                put("nzbUrl", nzbUrl)
-                // An addon's row can carry "{{password}}" in its name too.
-                (stream.usenetPassword ?: usenetNamePassword(stream.behaviorHints.filename ?: stream.title.orEmpty()).second)
-                    ?.let { put("password", it) }
-                putJsonArray("servers") { servers.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } }
-                stream.fileIdx?.let { put("fileIdx", it) }
-                stream.fileMustInclude?.let { put("fileMustInclude", it) }
-                season?.let { put("season", it) }
-                episode?.let { put("episode", it) }
-                putJsonObject("headers") {
-                    nzbHeaders(stream, configuration).forEach { (name, value) -> put(name, value) }
-                }
-                putJsonObject("config") {
-                    put("profile", configuration.profile)
-                    put("readAhead", if (wide) maxOf(configuration.readAhead, WIDE_READ_AHEAD_ARTICLES) else configuration.readAhead)
-                    put("readAheadMiB", if (wide) WIDE_READ_AHEAD_MIB else 0)
-                    put("maxConnections", configuration.maxConnections)
-                    put("fastMkvStartup", configuration.fastMkvStartup)
-                    put("fastNzbFetch", configuration.fastNzbFetch)
-                    put("cacheNzb", configuration.cacheNzb)
-                    put("allowPrivateNetwork", configuration.allowPrivateNetwork)
-                    put("holeFilling", configuration.holeFilling)
-                    put("maxMissingArticles", configuration.maxMissingArticles)
-                    put("maxConsecutiveMissing", configuration.maxConsecutiveMissing)
-                    put("maxCompressedBytes", configuration.maxCompressedBytes)
-                    put("abortDrainBytes", if (usenetSeekDrain()) USENET_DRAIN_BYTES else 0L)
-                    put("pipeline", if (pipelineOne) 1 else 0)
-                    put("readAheadRamp", if (ramp) USENET_RAMP_FIRST_ARTICLES else 0)
-                    put("noPartGrid", noGrid)
+                putJsonArray("keepSessionIds") {
+                    downloadSessions.values.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
                 }
             }
             val result = json.parseToJsonElement(control("/sessions", request.toString())).jsonObject
@@ -298,15 +358,22 @@ object UsenetEngine {
                     name = filename.takeIf { it.isNotBlank() },
                 )
             }
-            sessionId = newId
-            playbackUrl = url
-            previousId?.let(::retireSession)
+            if (forDownload) {
+                downloadSessions[url] = newId
+            } else {
+                sessionId = newId
+                playbackUrl = url
+                liveSessionProviders = url to providerNames
+                previousId?.let(::retireSession)
+            }
             UsenetStats.sessionOpened(newId, providerIds)
             UsenetFailedReleases.forget(stream)
             if (result["compressed7z"]?.jsonPrimitive?.booleanOrNull == true) {
                 UsenetCompressedReleases.record(nzbUrl)
             }
-            val nzbCache = (result["startup"] as? JsonObject)?.get("nzbCache") as? JsonObject
+            val startupObj = result["startup"] as? JsonObject
+            val nzbCache = startupObj?.get("nzbCache") as? JsonObject
+            val startupBreakdown = formatStartupMarks(startupObj)
             log.i {
                 "NZB " + when (nzbCache?.get("lookup")?.jsonPrimitive?.contentOrNull) {
                     "hit" -> "from the cache (no indexer download)"
@@ -318,7 +385,8 @@ object UsenetEngine {
                     (if (pipelineOne) "; pipeline 1 (usenet-pipeline-1)" else "") +
                     (if (ramp) "; read-ahead ramp (usenet-readahead-ramp)" else "") +
                     (if (noGrid) "; grid lock off (usenet-no-grid-lock)" else "") +
-                    if (wide) "; wide window (usenet-wide-window)" else ""
+                    (if (wide) "; wide window (usenet-wide-window)" else "") +
+                    (startupBreakdown?.let { "; open: $it" } ?: "")
             }
             if (configuration.cacheNzb) {
                 UsenetKeptNzbs.remember(nzbUrl, result["nzbCacheKey"]?.jsonPrimitive?.contentOrNull)
@@ -326,7 +394,7 @@ object UsenetEngine {
                 if (UsenetKeptNzbs.isKept(nzbUrl)) UsenetKeptRows.mark(nzbUrl)
             }
             UsenetStats.opened(nzbUrl, grabbed = nzbCache?.get("lookup")?.jsonPrimitive?.contentOrNull != "hit", UsenetOpenOutcome.PLAYED)
-            log.i { "Opened Usenet session for \"${stream.name}\"" }
+            log.i { "Opened Usenet ${if (forDownload) "download " else ""}session for \"${stream.name}\"" }
             return stream.copy(
                 url = url,
                 externalUrl = null,
@@ -352,12 +420,20 @@ object UsenetEngine {
                 UsenetFailedReleases.record(stream, preparation.failure ?: "unplayable")
             }
             // The release's fault, so its indexer's; a provider or engine failure is neither.
+            // Still record missing articles / provider errors on the providers that answered, since
+            // failed opens never reach sessionOpened() and would otherwise leave providers at 0%.
             if (preparation != null && preparation.scope == UsenetPreparationException.Scope.SOURCE) {
+                val incomplete = usenetIncompleteUpload(preparation)
                 UsenetStats.opened(
                     nzbUrl,
                     grabbed = !cachedNzb,
-                    outcome = if (usenetIncompleteUpload(preparation)) UsenetOpenOutcome.INCOMPLETE else UsenetOpenOutcome.FAILED,
+                    outcome = if (incomplete) UsenetOpenOutcome.INCOMPLETE else UsenetOpenOutcome.FAILED,
                 )
+                if (incomplete) {
+                    UsenetStats.providerOpenFailed(providerIds, incomplete = true)
+                }
+            } else if (preparation != null && preparation.scope == UsenetPreparationException.Scope.PROVIDER) {
+                UsenetStats.providerOpenFailed(providerIds, incomplete = false)
             }
             if (preparation != null && usenetCompressedSkip(preparation)) {
                 // Kept across restarts: it is skipped again next time, without asking the engine.
@@ -370,10 +446,114 @@ object UsenetEngine {
                     process?.isAlive == true && sessionId == previousId -> {
                     if (previousId == null) scheduleIdleStop()
                 }
+                // Downloads are still reading from it.
+                downloadSessions.isNotEmpty() && process?.isAlive == true -> Unit
                 previousId == null || sessionId != previousId || process?.isAlive != true -> stopLocked()
             }
             throw e
         }
+    }
+
+    /** The marker-file switches an open is made with. */
+    private class OpenTuning(val pipelineOne: Boolean, val ramp: Boolean, val noGrid: Boolean, val wide: Boolean) {
+        companion object {
+            fun of(servers: List<String>, configuration: UsenetConfiguration) = OpenTuning(
+                pipelineOne = usenetPipelineOne(
+                    usenetPreferredConnections(servers).let { if (configuration.maxConnections > 0) minOf(it, configuration.maxConnections) else it },
+                ),
+                ramp = usenetMarker(USENET_RAMP_MARKER),
+                noGrid = usenetMarker(USENET_NO_GRID_MARKER),
+                wide = usenetMarker(USENET_WIDE_MARKER),
+            )
+        }
+    }
+
+    /** The engine request that opens (or checks) [stream]'s release; [extra] adds an open's own fields. */
+    private fun releaseRequest(
+        stream: StreamItem,
+        season: Int?,
+        episode: Int?,
+        servers: List<String>,
+        configuration: UsenetConfiguration,
+        tuning: OpenTuning,
+        extra: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {},
+    ): JsonObject = buildJsonObject {
+        extra()
+        put("cacheScope", "unscoped")
+        put("legacyCacheScope", "unscoped")
+        put("nzbUrl", requireNotNull(stream.nzbUrl) { "Not a Usenet stream" })
+        // An addon's row can carry "{{password}}" in its name too.
+        (stream.usenetPassword ?: usenetNamePassword(stream.behaviorHints.filename ?: stream.title.orEmpty()).second)
+            ?.let { put("password", it) }
+        putJsonArray("servers") { servers.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } }
+        stream.fileIdx?.let { put("fileIdx", it) }
+        stream.fileMustInclude?.let { put("fileMustInclude", it) }
+        val (engineSeason, engineEpisode) = engineEpisode(stream, season, episode)
+        engineSeason?.let { put("season", it) }
+        engineEpisode?.let { put("episode", it) }
+        putJsonObject("headers") {
+            nzbHeaders(stream, configuration).forEach { (name, value) -> put(name, value) }
+        }
+        putJsonObject("config") {
+            put("profile", configuration.profile)
+            put("readAhead", if (tuning.wide) maxOf(configuration.readAhead, WIDE_READ_AHEAD_ARTICLES) else configuration.readAhead)
+            put("readAheadMiB", if (tuning.wide) WIDE_READ_AHEAD_MIB else 0)
+            put("maxConnections", configuration.maxConnections)
+            put("fastMkvStartup", configuration.fastMkvStartup)
+            put("fastNzbFetch", configuration.fastNzbFetch)
+            put("cacheNzb", configuration.cacheNzb)
+            put("allowPrivateNetwork", configuration.allowPrivateNetwork)
+            put("holeFilling", configuration.holeFilling)
+            put("maxMissingArticles", configuration.maxMissingArticles)
+            put("maxConsecutiveMissing", configuration.maxConsecutiveMissing)
+            put("maxCompressedBytes", configuration.maxCompressedBytes)
+            put("abortDrainBytes", if (usenetSeekDrain()) USENET_DRAIN_BYTES else 0L)
+            put("pipeline", if (tuning.pipelineOne) 1 else 0)
+            put("readAheadRamp", if (tuning.ramp) USENET_RAMP_FIRST_ARTICLES else 0)
+            put("noPartGrid", tuning.noGrid)
+        }
+    }
+
+    /**
+     * Asks the running engine whether [stream]'s release would open, without opening it: the engine
+     * reads its NZB (kept for the open when NZBs are cached), finds its file and reads the first
+     * articles, as an open does. Several run at once beside an open; it never takes the session
+     * lock and never starts the engine. A release that fails is recorded as an open's failure is,
+     * so failover skips it; another upload of it ("Show each release once") is checked too.
+     */
+    suspend fun check(stream: StreamItem, season: Int?, episode: Int?): UsenetCheck = withContext(Dispatchers.IO) {
+        if (stream.nzbUrl.isNullOrBlank() || process?.isAlive != true || endpoint == null) return@withContext UsenetCheck.UNKNOWN
+        if (hasFailed(stream)) return@withContext UsenetCheck.FAILS
+        // The uploads not yet known to fail, the row's own first (see openRelease).
+        val fresh = UsenetFailedReleases.uploads(stream).filter { UsenetFailedReleases.failure(it) == null }
+        val configuration = UsenetSettingsRepository.engine
+        val servers = stream.usenetServers?.takeIf { it.isNotEmpty() } ?: UsenetSettingsRepository.sources.servers()
+        if (servers.isEmpty()) return@withContext UsenetCheck.UNKNOWN
+        val tuning = OpenTuning.of(servers, configuration)
+        suspend fun once(upload: StreamItem): Throwable? {
+            return try {
+                val answer = withTimeoutOrNull(CHECK_TIMEOUT_MS) {
+                    control("/check", releaseRequest(upload, season, episode, servers, configuration, tuning).toString())
+                }
+                if (answer == null) IllegalStateException("check timed out") else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e
+            }
+        }
+        for (upload in fresh) {
+            val error = once(upload) ?: return@withContext UsenetCheck.OPENS
+            // A timeout, a busy engine or a provider failure says nothing of the release.
+            val failed = error as? UsenetPreparationException ?: return@withContext UsenetCheck.UNKNOWN
+            if (!failed.releaseUnplayable) return@withContext UsenetCheck.UNKNOWN
+            log.i { "Usenet check: \"${stream.name}\" would not open (${failed.failure})" }
+            UsenetFailedReleases.record(upload, failed.failure ?: "unplayable")
+            if (usenetCompressedSkip(failed)) upload.nzbUrl?.let(UsenetCompressedReleases::record)
+            // Unplayable as a release (a password, a compressed 7z): every upload is.
+            if (!usenetIncompleteUpload(failed)) break
+        }
+        UsenetCheck.FAILS
     }
 
     /**
@@ -398,10 +578,12 @@ object UsenetEngine {
         val id = sessionId
         sessionId = null
         playbackUrl = null
+        liveSessionProviders = null
         if (id != null) {
             recordFinalCounters(id)
             val answer = runCatching { withTimeoutOrNull(2_000L) { control("/sessions/$id", null, delete = true) } }.getOrNull()
-            if (answer == null) { stopLocked(); return }
+            // A download still reading is worth more than a clean restart.
+            if (answer == null && downloadSessions.isEmpty()) { stopLocked(); return }
         }
         // Keeps the started engine across episode changes, without provider sockets or buffers.
         scheduleIdleStop()
@@ -411,14 +593,14 @@ object UsenetEngine {
         idleStop?.cancel()
         idleStop = scope.launch {
             delay(IDLE_STOP_MS)
-            mutex.withLock { if (sessionId == null) stopLocked() }
+            mutex.withLock { if (sessionId == null && downloadSessions.isEmpty()) stopLocked() }
         }
     }
 
     private fun start(configuration: UsenetConfiguration) {
         idleStop?.cancel(); idleStop = null
         if (process?.isAlive == true && endpoint != null &&
-            (processProfile == configuration.profile || sessionId != null)
+            (processProfile == configuration.profile || sessionId != null || downloadSessions.isNotEmpty())
         ) {
             return
         }
@@ -429,22 +611,23 @@ object UsenetEngine {
         val child = ProcessBuilder(binary.absolutePath).start()
         process = child
         processProfile = configuration.profile
-        reader.execute { drainQuietly(child.errorStream) }
-        val cacheDir = usenetNzbCacheDir().apply { mkdirs() }
-        val bootstrap = buildJsonObject {
-            put("token", secret)
-            put("nzbCacheDir", cacheDir.absolutePath)
-            put("memoryMiB", when (configuration.profile) { "low-memory" -> 96; "throughput" -> 384; else -> 192 })
-            // Go reads the Windows certificate store itself; no roots need to be passed.
-            putJsonArray("certificates") {}
-        }
-        // Stdin stays open while the engine runs: its end (or Nuvio's) stops the engine.
-        child.outputStream.write((bootstrap.toString() + "\n").toByteArray())
-        child.outputStream.flush()
-        val ready = reader.submit<String> {
-            child.inputStream.bufferedReader().readLine() ?: throw IOException("Usenet engine exited before startup")
-        }
+        var ready: java.util.concurrent.Future<String>? = null
         try {
+            reader.execute { drainQuietly(child.errorStream) }
+            val cacheDir = usenetNzbCacheDir().apply { mkdirs() }
+            val bootstrap = buildJsonObject {
+                put("token", secret)
+                put("nzbCacheDir", cacheDir.absolutePath)
+                put("memoryMiB", when (configuration.profile) { "low-memory" -> 96; "throughput" -> 384; else -> 192 })
+                // Go reads the Windows certificate store itself; no roots need to be passed.
+                putJsonArray("certificates") {}
+            }
+            // Stdin stays open while the engine runs: its end (or Nuvio's) stops the engine.
+            child.outputStream.write((bootstrap.toString() + "\n").toByteArray())
+            child.outputStream.flush()
+            ready = reader.submit<String> {
+                child.inputStream.bufferedReader().readLine() ?: throw IOException("Usenet engine exited before startup")
+            }
             val record = json.parseToJsonElement(ready.get(15, TimeUnit.SECONDS)).jsonObject
             require(record["protocol"]?.jsonPrimitive?.int == 1)
             val port = record["port"]!!.jsonPrimitive.int
@@ -454,7 +637,7 @@ object UsenetEngine {
             UsenetEngineUrls.remember(port)
             log.i { "Usenet engine started on 127.0.0.1:$port" }
         } catch (e: Exception) {
-            ready.cancel(true)
+            ready?.cancel(true)
             stopLocked()
             throw UsenetPreparationException("The Usenet engine did not start", UsenetPreparationException.Scope.ENGINE)
         }
@@ -495,7 +678,9 @@ object UsenetEngine {
         idleStop?.cancel(); idleStop = null
         val child = process
         sessionId?.let(UsenetStats::sessionClosed)
-        process = null; processProfile = null; endpoint = null; token = null; sessionId = null; playbackUrl = null
+        downloadSessions.values.forEach(UsenetStats::sessionClosed)
+        downloadSessions.clear()
+        process = null; processProfile = null; endpoint = null; token = null; sessionId = null; playbackUrl = null; liveSessionProviders = null
         if (child != null) {
             runCatching { child.outputStream.close() }
             runCatching {
@@ -510,6 +695,23 @@ object UsenetEngine {
         runCatching { input.use { stream -> val buffer = ByteArray(4096); while (stream.read(buffer) >= 0) Unit } }
     }
 
+    /** Summarises the engine's open-phase timestamps (ms from POST /sessions) for startup logs. */
+    internal fun formatStartupMarks(startup: JsonObject?): String? {
+        val marks = startup?.get("marksMs") as? JsonObject ?: return null
+        val orderedKeys = listOf(
+            "pool_created" to "pool",
+            "nzb_loaded" to "nzb",
+            "selection_started" to "selStart",
+            "content_selected" to "selected",
+            "session_ready" to "ready",
+        )
+        val parts = orderedKeys.mapNotNull { (key, label) ->
+            val ms = marks[key]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+            "$label=${ms.toInt()}ms"
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
+    }
+
     /** 422 is the engine's "this release cannot play"; a provider failure is not the release's. */
     internal fun isUnplayableRelease(status: Int, failure: String?): Boolean =
         status == 422 && failure != "provider" && failure != "configuration" &&
@@ -517,4 +719,15 @@ object UsenetEngine {
 
     private val SESSION_ID = Regex("[0-9a-f]{48}")
     private const val IDLE_STOP_MS = 30_000L
+    private const val CHECK_TIMEOUT_MS = 20_000L
+}
+
+/** What [UsenetEngine.check] found about a release. */
+enum class UsenetCheck {
+    /** It would open. */
+    OPENS,
+    /** It would not, with these providers; it is recorded as failed. */
+    FAILS,
+    /** The engine could not tell (not running, busy, a provider or network failure). */
+    UNKNOWN,
 }

@@ -59,6 +59,10 @@ data class UsenetIndexer(
     val apiPath: String = "",
     /** How this indexer is asked: by ID, by title, or both; see [UsenetSearchMode]. */
     val searchMode: UsenetSearchMode = UsenetSearchMode.AUTO,
+    /** Null uses the global fetch setting; zero reads every page. Independent of the display limit. */
+    val fetchResultsLimit: Int? = null,
+    /** On: this indexer may be queried ahead of time by source preloading. Off by default to protect daily API caps. */
+    val allowPrefetch: Boolean = false,
 ) {
     /**
      * The Newznab endpoint: [apiUrl] with [apiPath] appended, keeping the URL's query parameters.
@@ -80,6 +84,9 @@ data class UsenetIndexer(
         val url = endpointUrl()
         require(name.isNotBlank() && url != null) { "A name and valid HTTP(S) API URL are required" }
         require(priority in USENET_PRIORITIES) { "Invalid priority" }
+        require(fetchResultsLimit == null || fetchResultsLimit in 0..UsenetSourceConfiguration.MAX_INDEXER_RESULTS) {
+            "Invalid fetch limit"
+        }
         require(!apiPath.contains(Regex("[?#\\\\\\s]")) && apiPath.split('/').none { it == "." || it == ".." }) {
             "Enter an API path such as /api"
         }
@@ -130,8 +137,14 @@ data class UsenetSourceConfiguration(
      * open within a second or two and the next source is tried.
      */
     val hidePassworded: Boolean = false,
-    /** On: lower indexer priorities are only searched when higher ones find nothing. */
+    /** On: lower indexer priorities are only searched when higher ones find no viable release. */
     val indexerFallback: Boolean = false,
+    /** Minimum stream score a higher-priority movie release must reach to skip lower-priority indexers. */
+    val fallbackMinScoreMovie: Int = DEFAULT_FALLBACK_MIN_SCORE_MOVIE,
+    /** Minimum stream score a higher-priority TV release must reach to skip lower-priority indexers. */
+    val fallbackMinScoreTv: Int = DEFAULT_FALLBACK_MIN_SCORE_TV,
+    /** Minimum stream score a higher-priority anime release must reach to skip lower-priority indexers. */
+    val fallbackMinScoreAnime: Int = DEFAULT_FALLBACK_MIN_SCORE_ANIME,
     /** On: a release found by several indexers is shown once, from the highest priority. */
     val hideDuplicates: Boolean = false,
     /** On: each result shows its release name above its size, age and indexer. */
@@ -163,6 +176,9 @@ data class UsenetSourceConfiguration(
         else -> maxOf(DEFAULT_INDEXER_RESULTS, maxResults)
     }
 
+    /** Zero means unlimited fetching, independently of how many results are listed. */
+    fun indexerResults(indexer: UsenetIndexer): Int = indexer.fetchResultsLimit ?: indexerResults
+
     /** The enabled providers, as the engine is given them. */
     fun servers(): List<String> = providers.filter { it.enabled }.map { it.serverUrl() }
 
@@ -183,12 +199,21 @@ data class UsenetSourceConfiguration(
         require((addonsAbove?.size ?: 0) <= 500) { "Too many addons above built-in Usenet" }
     }
 
+    fun fallbackMinScoreFor(series: Boolean, isAnime: Boolean): Int = when {
+        !series -> fallbackMinScoreMovie
+        isAnime -> fallbackMinScoreAnime
+        else -> fallbackMinScoreTv
+    }
+
     companion object {
         const val UNLIMITED_RESULTS = 0
         const val MAX_LISTED_RESULTS = 500
         const val DEFAULT_INDEXER_RESULTS = 200
         const val MAX_INDEXER_RESULTS = 1000
         const val AUTO_INDEXER_RESULTS = 0
+        const val DEFAULT_FALLBACK_MIN_SCORE_MOVIE = 100
+        const val DEFAULT_FALLBACK_MIN_SCORE_TV = 80
+        const val DEFAULT_FALLBACK_MIN_SCORE_ANIME = 60
         /** The choices offered for [indexerResultsLimit]; indexers send at most 100 per page. */
         val INDEXER_RESULT_CHOICES = listOf(100, 200, 500, MAX_INDEXER_RESULTS)
     }

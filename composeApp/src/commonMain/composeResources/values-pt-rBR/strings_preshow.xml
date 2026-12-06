@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_discover_ai_provider_groq">Groq</string>
+    <string name="settings_ai_trivia_enabled">Curiosidades pré-exibição</string>
+    <string name="settings_ai_trivia_enabled_description">Mostra slides de curiosidades antes de um filme começar. Com um provedor de IA configurado acima, ele escreve os slides e um quiz curto (uma requisição por filme ao pressionar reproduzir; cada resultado é guardado, então reproduzir de novo não custa nada). Sem um, ou se estiver indisponível, os slides vêm do artigo do filme na Wikipédia.</string>
+    <string name="preshow_starting">Iniciando sua pré-exibição…</string>
+    <string name="preshow_starting_hint">Esc para pular</string>
+    <string name="trivia_skip">Pular</string>
+    <string name="trivia_hint_question">Cima / Baixo para escolher · Enter para responder · Esc para pular a pré-exibição</string>
+    <string name="trivia_held">Em espera · Cima / Baixo para retomar</string>
+    <string name="trivia_not_right">Não está certo?</string>
+    <string name="trivia_origin_ai">Escrito por IA</string>
+    <string name="trivia_origin_wikipedia">Da Wikipédia</string>
+    <string name="trivia_origin_metadata">Dos detalhes do filme</string>
+    <string name="trivia_question_progress">Pergunta %1$d de %2$d</string>
+    <string name="trivia_correct">Correto</string>
+    <string name="trivia_incorrect">Quase</string>
+    <string name="trivia_category_production">Produção</string>
+    <string name="trivia_category_cast">Elenco</string>
+    <string name="trivia_category_legacy">Legado</string>
+    <string name="trivia_category_awards">Prêmios</string>
+    <string name="trivia_category_trivia">Curiosidades</string>
+    <string name="settings_preroll_trailers">Trailers de pré-exibição</string>
+    <string name="settings_preroll_trailers_description">Reproduz trailers de títulos semelhantes (de Títulos semelhantes) antes de um filme começar. Esc pula todos.</string>
+    <string name="settings_preroll_trailers_off">Desativado</string>
+    <string name="settings_preshow_keep_audio_alive">Manter a saída de áudio ativa</string>
+    <string name="settings_preshow_keep_audio_alive_description">Reproduz um sinal inaudível durante a pré-exibição para que um receptor HDMI não perca a entrada entre trailers, o que pode causar uma queda e um flash do Dolby no início de cada um.</string>
+    <string name="settings_music_keep_audio_alive">Manter a saída de áudio ativa para música</string>
+    <string name="settings_music_keep_audio_alive_description">Reproduz um sinal inaudível enquanto a música toca para que um receptor HDMI não perca a entrada entre faixas. Experimente se ouvir uma queda ou ver o indicador de formato piscar quando uma faixa muda.</string>
+    <string name="compose_settings_page_preshow">Pré-exibição</string>
+    <string name="settings_preshow_description">O que reproduz antes de um filme começar, o resumo antes de um episódio e os cartões depois dos créditos.</string>
+    <string name="settings_preshow_section_trailers">Trailers</string>
+    <string name="settings_preshow_section_trivia">Curiosidades</string>
+    <string name="settings_preshow_trivia_needs_ai">Nenhum provedor de IA está configurado, então as curiosidades vêm da Wikipédia e não têm quiz. Para curiosidades escritas por IA, defina um provedor (OpenAI, Groq, Anthropic e outros), modelo e chave em Descobrir, depois IA.</string>
+    <string name="settings_theme_song_section">Temas musicais</string>
+    <string name="settings_theme_song_trivia">Tema musical durante as curiosidades</string>
+    <string name="settings_theme_song_trivia_description">Toca baixinho o tema principal do filme ou série enquanto os cartões de curiosidades estão na tela. Ele é encontrado no YouTube e pode não existir para todos os títulos.</string>
+    <string name="settings_theme_song_details">Tema musical na tela de detalhes</string>
+    <string name="settings_theme_song_details_description">Toca o tema principal ao fundo da página de detalhes de um filme ou série. Fica em silêncio enquanto um trailer do destaque está com o som ligado.</string>
+    <string name="settings_theme_song_volume">Volume do tema musical</string>
+</resources>

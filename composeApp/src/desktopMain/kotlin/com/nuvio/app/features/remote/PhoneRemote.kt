@@ -271,6 +271,8 @@ internal object PhoneRemote {
         override fun onSubtitles(reply: (String) -> Unit) = subtitles(reply)
         override fun onPickSubtitle(number: Int, reply: (String) -> Unit) = pickSubtitle(number, reply)
         override fun onSearch(query: String, reply: (String) -> Unit) = PhoneRemoteLibrary.search(query, reply)
+        override fun onYouTubeFeed(feed: String, reply: (String) -> Unit) = PhoneRemoteLibrary.youtubeFeed(feed, reply)
+        override fun onYouTubeSearch(query: String, reply: (String) -> Unit) = PhoneRemoteLibrary.youtubeSearch(query, reply)
         override fun onQueue(): String = PhoneRemoteMusic.queueLine()
         override fun onQueueAction(action: String, videoId: String, reply: (String) -> Unit) =
             PhoneRemoteMusic.queueAction(action, videoId, reply)

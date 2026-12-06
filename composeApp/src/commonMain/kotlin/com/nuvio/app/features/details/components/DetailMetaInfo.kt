@@ -43,6 +43,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.ui.rememberNuvioDownscaledPainter
@@ -215,9 +216,11 @@ fun DetailMetaInfo(
 internal fun RatingsRow(
     ratings: List<MetaExternalRating>,
     modifier: Modifier = Modifier,
-    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(14.dp),
+    horizontalArrangement: Arrangement.Horizontal? = null,
     /** When set, each badge with a link opens its site (the title page); the home hero leaves it off. */
     linkFor: ((MetaExternalRating) -> String?)? = null,
+    /** Scales badge artwork, typography and spacing together for larger hero surfaces. */
+    scale: Float = 1f,
 ) {
     val uriHandler = LocalUriHandler.current
     val orderedRatings = remember(ratings) {
@@ -229,15 +232,23 @@ internal fun RatingsRow(
 
     if (orderedRatings.isEmpty()) return
 
+    val resolvedArrangement = horizontalArrangement ?: Arrangement.spacedBy(14.dp * scale)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = horizontalArrangement,
+        horizontalArrangement = resolvedArrangement,
     ) {
         orderedRatings.forEach { (visuals, rating) ->
-            val ratingTextStyle = MaterialTheme.typography.titleSmall.copy(
+            val baseStyle = MaterialTheme.typography.titleSmall
+            val ratingTextStyle = baseStyle.copy(
+                fontSize = if (scale == 1f) baseStyle.fontSize else baseStyle.fontSize * scale,
+                lineHeight = if (scale == 1f || !baseStyle.lineHeight.isSpecified) {
+                    baseStyle.lineHeight
+                } else {
+                    baseStyle.lineHeight * scale
+                },
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.sp,
             )
@@ -262,13 +273,13 @@ internal fun RatingsRow(
                     Image(
                         painter = painterResource(visuals.logo),
                         contentDescription = visuals.displayName,
-                        modifier = Modifier.size(width = visuals.logoWidth, height = 16.dp),
+                        modifier = Modifier.size(width = visuals.logoWidth * scale, height = 16.dp * scale),
                     )
                 } else if (visuals.logo != null) {
                     // The certified badges carry a wreath/ribbon that is unreadable at 16.dp.
                     val logoHeight = when (rating.rottenTomatoesStatus) {
-                        RottenTomatoesStatus.CERTIFIED_FRESH, RottenTomatoesStatus.VERIFIED_HOT -> 24.dp
-                        else -> 16.dp
+                        RottenTomatoesStatus.CERTIFIED_FRESH, RottenTomatoesStatus.VERIFIED_HOT -> 24.dp * scale
+                        else -> 16.dp * scale
                     }
                     Image(
                         // 48px sources drawn at 16.dp — a 3x reduction at the density a 1080p
@@ -278,7 +289,7 @@ internal fun RatingsRow(
                         // box-halves first, which is what actually makes them clean.
                         painter = rememberNuvioDownscaledPainter(imageResource(visuals.logoFor(rating))),
                         contentDescription = visuals.displayName,
-                        modifier = Modifier.size(width = maxOf(visuals.logoWidth, logoHeight), height = logoHeight),
+                        modifier = Modifier.size(width = maxOf(visuals.logoWidth * scale, logoHeight), height = logoHeight),
                     )
                 } else {
                     MalRatingSourceLabel(
@@ -286,7 +297,7 @@ internal fun RatingsRow(
                         storeTextColor = visuals.valueColor,
                     )
                 }
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(4.dp * scale))
                 Text(
                     text = visuals.format(rating.value),
                     style = ratingTextStyle,

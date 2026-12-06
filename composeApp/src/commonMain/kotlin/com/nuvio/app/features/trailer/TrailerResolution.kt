@@ -3,10 +3,14 @@ package com.nuvio.app.features.trailer
 /** Outcome of resolving a YouTube trailer to a direct, playable stream. */
 sealed class TrailerResolution {
     data class Available(val source: TrailerPlaybackSource) : TrailerResolution()
-    /** [youTubeReason]: YouTube's own wording for it (`playabilityStatus.reason`), when it gave one. */
+    /**
+     * [youTubeReason]: YouTube's own wording for it (`playabilityStatus.reason`), when it gave one.
+     * [accountTried]: the verdict stood after a retry as the signed-in YouTube account.
+     */
     data class Unavailable(
         val reason: TrailerUnavailableReason,
         val youTubeReason: String? = null,
+        val accountTried: Boolean = false,
     ) : TrailerResolution()
 }
 

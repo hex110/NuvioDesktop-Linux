@@ -50,6 +50,11 @@ data class MetaDetails(
     val language: String? = null,
     val website: String? = null,
     val hasScheduledVideos: Boolean = false,
+    /**
+     * How many episodes [videos] held before a lightweight result dropped them (see
+     * MetaDetailsRepository.fetchLightweightMeta); 0 everywhere else, where [videos] is the list itself.
+     */
+    val lightweightEpisodeCount: Int = 0,
     val moreLikeThis: List<MetaPreview> = emptyList(),
     val moreLikeThisSource: MoreLikeThisSource? = null,
     val collectionName: String? = null,
@@ -158,4 +163,18 @@ data class MetaDetailsUiState(
     val isLoading: Boolean = false,
     val meta: MetaDetails? = null,
     val errorMessage: String? = null,
+    /** True while [meta] is an unhydrated preview/lightweight seed shown immediately before full load finishes. */
+    val isSeed: Boolean = false,
+    /**
+     * The `type:id` request [errorMessage] belongs to. The screen shows the error rather than the
+     * clicked card's preview for that route, which would otherwise stand in for the failed page.
+     */
+    val failedRequestKey: String? = null,
 )
+
+/**
+ * This record without its episode list, keeping how many there were. What a lightweight result is
+ * kept as (see MetaDetailsRepository.fetchLightweightMeta); the same instance when it has none.
+ */
+internal fun MetaDetails.withoutEpisodeList(): MetaDetails =
+    if (videos.isEmpty()) this else copy(videos = emptyList(), lightweightEpisodeCount = maxOf(lightweightEpisodeCount, videos.size))

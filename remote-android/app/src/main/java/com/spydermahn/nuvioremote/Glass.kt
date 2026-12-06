@@ -375,7 +375,8 @@ fun <T> PillTabs(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val vector = if (on) icon?.invoke(item) else null
+                // Past three tabs a pill is too narrow on a phone for an icon and its label: the label alone then.
+                val vector = if (on && items.size <= 3) icon?.invoke(item) else null
                 if (vector != null) {
                     Icon(vector, contentDescription = null, tint = g.accent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(8.dp))

@@ -258,11 +258,11 @@ internal object TorrServerP2pBackend : DesktopP2pBackend {
         }
     }
 
-    private fun buildMagnetUri(infoHash: String, extraTrackers: List<String>): String {
-        val trackers = (DEFAULT_TRACKERS + extraTrackers).distinct()
-        val trackerParams = trackers.joinToString("") { "&tr=$it" }
-        return "magnet:?xt=urn:btih:$infoHash$trackerParams"
-    }
+    // The hash and trackers come from the add-on: unchecked, `&ws=`/`&xs=` in either would have
+    // TorrServer fetch a URL of the add-on's choosing. The shared builder checks the hash and encodes
+    // each tracker.
+    private fun buildMagnetUri(infoHash: String, extraTrackers: List<String>): String =
+        buildP2pMagnetUri(infoHash, DEFAULT_TRACKERS + extraTrackers)
 
     private suspend fun resolveFileIndex(hash: String, requestedIdx: Int?, filename: String?): Int {
         // Same wait policy as NuvioEngineP2pBackend (METADATA_* constants): a 60 s cap, cut
@@ -578,19 +578,19 @@ internal object TorrServerP2pBackend : DesktopP2pBackend {
             val dir = DesktopStorage.rootDir.resolve("torrserver/bin/${platform.resourceDir}").toFile().apply {
                 if (!mkdirs() && !isDirectory) return null
             }
-            val dot = platform.binaryName.lastIndexOf('.')
-            val baseName = if (dot >= 0) platform.binaryName.substring(0, dot) else platform.binaryName
-            val suffix = if (dot >= 0) platform.binaryName.substring(dot) else ""
-            val existing = dir.listFiles { file ->
-                file.isFile && file.length() > 1_000_000L &&
-                    file.name.startsWith("$baseName-") && file.name.endsWith(suffix)
-            }.orEmpty().maxByOrNull { it.lastModified() }
-            if (existing != null) {
-                existing.setExecutable(true)
-                return existing
+            // A pinned release whose SHA-256 is checked before the file is ever run: `latest` was
+            // whatever the upstream account published last, executed unchecked.
+            val expectedSha256 = PINNED_TORRSERVER_SHA256[platform.distFileName] ?: run {
+                log.w { "No pinned TorrServer build for ${platform.distFileName}; not downloading one" }
+                return null
+            }
+            val pinnedFile = File(dir, contentAddressedBinaryName(platform.binaryName, expectedSha256))
+            if (pinnedFile.isFile && Files.newInputStream(pinnedFile.toPath()).use(::sha256) == expectedSha256) {
+                pinnedFile.setExecutable(true)
+                return pinnedFile
             }
 
-            val downloadUrl = "https://github.com/YouROK/TorrServer/releases/latest/download/${platform.distFileName}"
+            val downloadUrl = "https://github.com/YouROK/TorrServer/releases/download/$PINNED_TORRSERVER_TAG/${platform.distFileName}"
             log.i { "TorrServer not bundled; downloading on demand from $downloadUrl" }
             _state.value = P2pStreamingState.Connecting(phase = "download_torrserver")
             val downloadClient = HttpClient.newBuilder()
@@ -611,7 +611,12 @@ internal object TorrServerP2pBackend : DesktopP2pBackend {
                     )
                 }
                 val digest = Files.newInputStream(temporary).use(::sha256)
-                val destination = File(dir, contentAddressedBinaryName(platform.binaryName, digest))
+                if (digest != expectedSha256) {
+                    throw P2pStreamingException(
+                        "Downloaded TorrServer did not match the expected SHA-256 for $PINNED_TORRSERVER_TAG; not running it",
+                    )
+                }
+                val destination = pinnedFile
                 try {
                     Files.move(
                         temporary,
@@ -738,6 +743,17 @@ internal object TorrServerP2pBackend : DesktopP2pBackend {
             // Nuvio Desktop): the backend attaches to whatever answers /echo on its port and
             // rewrites that daemon's settings, so sharing a port with another app hijacks it.
             const val PORT = 8097
+
+            /**
+             * The TorrServer release downloaded when none is bundled, and the SHA-256 GitHub
+             * published for each Windows build of it (2026-11-27). To move to a newer release,
+             * change the tag and copy the new digests from the release's assets.
+             */
+            const val PINNED_TORRSERVER_TAG = "MatriX.152"
+            val PINNED_TORRSERVER_SHA256 = mapOf(
+                "TorrServer-windows-amd64.exe" to "aaedd084184a25356f2c2b8aaaff411a3106f63919c8ff3203dd4b52a12b3d74",
+                "TorrServer-windows-386.exe" to "c8b32410eed366c6e32d2c850c1e5c3e9c0ecc898845ac1d5036d262f91cea59",
+            )
             private const val STARTUP_TIMEOUT_MS = 15_000L
             private const val HEALTH_CHECK_INTERVAL_MS = 200L
         }

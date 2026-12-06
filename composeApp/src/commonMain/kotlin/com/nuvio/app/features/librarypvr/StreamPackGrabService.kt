@@ -49,7 +49,10 @@ internal object StreamPackGrabService {
         // path, so resolvedSourceInfoHash recovers a magnet where torrentMagnetUri/p2pInfoHash can't.
         val magnet = stream.torrentMagnetUri
             ?: stream.resolvedSourceInfoHash?.let { "magnet:?xt=urn:btih:$it" }
-            ?: return ManualInspectResult.InvalidLink
+            ?: run {
+                log.w { "pack listing refused: no magnet or torrent hash; ${stream.packIdentityDiagnostics()}" }
+                return ManualInspectResult.InvalidLink
+            }
 
         // allowUncached: this runs only from a right-click the user just made, so adding the pack to
         // the account to read its contents is the point rather than a side effect. Every automatic
@@ -78,6 +81,10 @@ internal object StreamPackGrabService {
             DebridSourceResult.MissingProvider -> ManualInspectResult.MissingProvider
             DebridSourceResult.NotCached -> ManualInspectResult.NotCached
             is DebridSourceResult.Failed -> ManualInspectResult.Failed(result.message)
+        }.also { outcome ->
+            if (outcome !is ManualInspectResult.Success) {
+                log.w { "pack listing gave ${outcome::class.simpleName}; ${stream.packIdentityDiagnostics()}" }
+            }
         }
     }
 

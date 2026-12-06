@@ -53,6 +53,12 @@ object LiveScoreCatalog {
         // Fight nights: start and result only.
         LiveCompetition("ufc", LiveSport.Mma, "UFC", "mma/ufc", null),
         LiveCompetition("boxing", LiveSport.Boxing, "Boxing", null, null, sportsDbLeagueId = "4445"),
+        // fork:live-tv-us-sports - US leagues: start and final only (league ids checked against the feeds Dec 6, 2026).
+        LiveCompetition("nfl", LiveSport.AmericanFootball, "NFL", "football/nfl", "28"),
+        LiveCompetition("nba", LiveSport.Basketball, "NBA", "basketball/nba", "46"),
+        LiveCompetition("wnba", LiveSport.Basketball, "WNBA", "basketball/wnba", "59"),
+        LiveCompetition("nhl", LiveSport.IceHockey, "NHL", "hockey/nhl", "90"),
+        LiveCompetition("mlb", LiveSport.Baseball, "MLB", "baseball/mlb", "10"),
     )
 
     private val byKey = competitions.associateBy { it.key }
@@ -66,19 +72,26 @@ object LiveScoreCatalog {
 
     fun forApiFootball(leagueId: Int?): LiveCompetition? = leagueId?.let { byApiFootball[it] }
 
-    /** The ESPN "all leagues" feed per sport, used to find favourites' matches wherever they play. */
+    /**
+     * The ESPN "all leagues" feed per sport, used to find favourites' matches wherever they play. US sports have none:
+     * a favourite's games are found in its sport's catalogue leagues ([leaguesOf]).
+     */
     fun espnAllPath(sport: LiveSport): String? = when (sport) {
         LiveSport.Football -> "soccer/all"
         LiveSport.Rugby -> "rugby/all"
         LiveSport.RugbyLeague -> "rugby-league/3"
         LiveSport.Mma -> "mma/ufc"
-        LiveSport.Boxing -> null
+        LiveSport.Boxing, LiveSport.AmericanFootball, LiveSport.Basketball, LiveSport.IceHockey, LiveSport.Baseball -> null
     }
+
+    /** The catalogue's ESPN leagues of [sport]. */
+    fun leaguesOf(sport: LiveSport): List<LiveCompetition> = competitions.filter { it.sport == sport && it.espnPath != null }
 
     /** Where Settings looks for teams to pick as favourites. */
     val teamSources: List<LiveCompetition> = listOf(
         "eng.1", "eng.2", "eng.3", "eng.4", "sco.1", "eng.w.1", "uefa.champions", "uefa.nations",
         "rugby.267979", "rugby.180659", "rugby.270557", "rugby.270559", "rugby.289234", "rugby-league",
+        "nfl", "nba", "wnba", "nhl", "mlb",
     ).mapNotNull(byKey::get)
 }
 

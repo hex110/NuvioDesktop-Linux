@@ -3,6 +3,7 @@ package com.nuvio.app.features.player
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.AddonResource
 import com.nuvio.app.features.addons.ManagedAddon
+import com.nuvio.app.features.streams.RemoteSourceUrls
 import com.nuvio.app.features.addons.buildAddonResourceUrl
 import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.addons.httpGetText
@@ -145,9 +146,17 @@ object SubtitleRepository {
             for (element in subtitlesArray) {
                 val obj = element.jsonObject
                 val id = obj.stringValue("id") ?: "${manifest.id}_${subs.size}"
-                val url = obj.stringValue("url") ?: continue
+                // Web links only: a network-share or file: subtitle would be opened by the player at
+                // playback start (see RemoteSourceUrls).
+                val url = obj.stringValue("url")?.takeIf(RemoteSourceUrls::isWebUrl) ?: continue
                 val rawLang = obj.subtitleLanguage() ?: "unknown"
                 val normalizedLang = normalizeLanguageCode(rawLang) ?: rawLang
+                val languageLabel = getLanguageLabelForCode(rawLang)
+                // From upstream (2954c9dc7, 1f4c245d8): Stremio's own `label` (e.g. "English [SDH]", a release name) names
+                // the subtitle in the list when the addon sends one; the language still shows beside it in the HUD.
+                val addonLabel = obj.stringValue("label")?.trim()?.takeIf { label ->
+                    label.isNotEmpty() && !label.equals(rawLang, ignoreCase = true) && !label.equals(languageLabel, ignoreCase = true)
+                }
                 subs.add(
                     AddonSubtitle(
                         id = id,
@@ -155,7 +164,7 @@ object SubtitleRepository {
                         language = normalizedLang,
                         display = getString(
                             Res.string.player_addon_subtitle_display_format,
-                            getLanguageLabelForCode(rawLang),
+                            addonLabel ?: languageLabel,
                             addon.displayTitle,
                         ),
                         addonName = addon.displayTitle,

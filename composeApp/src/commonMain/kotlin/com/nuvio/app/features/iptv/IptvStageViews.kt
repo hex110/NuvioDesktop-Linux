@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioAsyncImage
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.selectionTextColor
 
 /*
  * fork:live-tv-views - the screens of the six extra stages (rules in IptvViews.kt). They draw with the stage's own
@@ -435,7 +436,7 @@ internal fun DialStage(cards: List<IptvDialCard>, typed: String, now: Long, isFo
                 Text(
                     if (typed.isNotEmpty()) "Channel $typed..." else "${c.number} · ${c.channel.primary.name}",
                     style = MaterialTheme.typography.titleMedium,
-                    color = tokens.colors.accent,
+                    color = tokens.colors.selectionTextColor(),
                     maxLines = 1,
                 )
                 Text(c.now?.let { IptvSportTitle.clean(it.title) } ?: "No guide", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)

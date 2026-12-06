@@ -173,6 +173,8 @@ class GamepadInputTest {
                 // The panel ring is not a button's tap: holding the ring button (LB by default,
                 // GamepadSettingsRepository.ringButton) opens it, and it reaches every tab above.
                 AppShortcutAction.OpenPanelRing,
+                // Showcase is for a TV left alone; the idle timer starts it, and the keyboard or tray by hand.
+                AppShortcutAction.StartShowcase,
             ),
             AppShortcutAction.entries.toSet() - boundApp,
             "app actions with no button",

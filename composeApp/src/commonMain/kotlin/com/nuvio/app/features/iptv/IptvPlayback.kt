@@ -1,6 +1,10 @@
 package com.nuvio.app.features.iptv
 
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.player.PlayerLaunch
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.iptv_link_failed
+import org.jetbrains.compose.resources.getString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,6 +23,17 @@ import kotlinx.coroutines.launch
  * watch progress, writes no Continue Watching row and sends no tracker scrobble for it.
  */
 const val IPTV_META_TYPE = "iptv"
+
+private val IptvLog = co.touchlab.kermit.Logger.withTag("IptvPlayback")
+
+/** The toast for a channel whose add-on gave no playable link (on a click in Live TV or a zap in the player). */
+internal object IptvLinkFailure {
+    suspend fun show(channel: IptvChannel) {
+        val name = channel.name.ifBlank { "#${channel.num}" }
+        val message = runCatching { getString(Res.string.iptv_link_failed, name) }.getOrElse { "$name: no playable stream" }
+        NuvioToastController.show(message = message, durationMillis = 3500L)
+    }
+}
 
 /**
  * The channel being played and the URLs it can be opened with, in the order to try them (`ts` ⇄
@@ -46,6 +61,10 @@ object IptvPlaybackSession {
          * recordings ("start over"); the live URLs follow it. Null once playback is live.
          */
         val catchup: IptvEpgEntry? = null,
+        /** The copy whose recording [catchup] plays from (a seek asks it for a new link). */
+        val catchupSource: IptvChannel? = null,
+        /** Where in [catchup] the recording's link starts, from the programme's start; a seek moves it. */
+        val catchupOffsetMs: Long = 0L,
     ) {
         val current: IptvStreamCandidate get() = candidates[index]
     }
@@ -67,7 +86,7 @@ object IptvPlaybackSession {
         alternates: Map<Int, List<IptvChannel>>,
     ): List<IptvStreamCandidate> {
         val others = alternates[channel.uid].orEmpty()
-        if (others.isEmpty() || playlist.type == IptvPlaylistType.Stalker) return own
+        if (others.isEmpty() || playlist.type == IptvPlaylistType.Stalker || playlist.type == IptvPlaylistType.Addon) return own
         return (own + others.flatMap { candidatesFor(playlist, it) }).distinctBy { it.url }
     }
 
@@ -85,14 +104,45 @@ object IptvPlaybackSession {
         entry: IptvEpgEntry,
         zapList: List<IptvChannel> = emptyList(),
         alternates: Map<Int, List<IptvChannel>> = emptyMap(),
+        /**
+         * Carry on from where this programme was left ([IptvRepository.catchupPosition]); false plays it from the start.
+         * Only the programme page's Start from the beginning asks for false: everywhere else a programme left part way
+         * through carries on.
+         */
+        resume: Boolean = true,
     ): PlayerLaunch? {
         val source = IptvCatchup.source(playlist, channel) ?: return null
-        val zone = IptvRepository.contentState(playlist.id).value.content?.account?.timezone
-        val url = IptvCatchup.url(playlist, source, entry, zone) ?: return null
+        // A few seconds back, so the resumed picture picks up a moment before where it was left.
+        val from = if (resume) IptvRepository.catchupPosition(playlist.id, channel.primary.key, entry)?.let { (it - 5_000L).coerceAtLeast(0L) } else null
+        val link = IptvCatchup.link(playlist, source, entry, serverZone(playlist), fromMs = entry.startMs + (from ?: 0L)) ?: return null
+        IptvLog.i {
+            "catch-up '${entry.title}' on ${channel.primary.key}: " +
+                (if (from != null) "carrying on at ${from / 1000}s (link from ${(link.startMs - entry.startMs) / 1000}s)" else if (resume) "from the start (no place kept)" else "from the start (asked)")
+        }
         val live = withAlternates(playlist, channel.primary, candidatesFor(playlist, channel.primary), alternates)
-        val launch = launchFor(playlist, channel.primary, zapList, listOf(IptvStreamCandidate(url, IptvStreamFormat.TS)) + live, alternates) ?: return null
-        _active.update { it?.copy(catchup = entry) }
+        val launch = launchFor(playlist, channel.primary, zapList, listOf(IptvStreamCandidate(link.url, link.format)) + live, alternates) ?: return null
+        _active.update { it?.copy(catchup = entry, catchupSource = source, catchupOffsetMs = link.startMs - entry.startMs) }
         return launch.copy(title = entry.title, streamTitle = channel.primary.name.ifBlank { launch.streamTitle })
+    }
+
+    private fun serverZone(playlist: IptvPlaylist): String? =
+        IptvRepository.contentState(playlist.id).value.content?.account?.timezone
+
+    /**
+     * A seek inside the recording to [programmeMs] from the programme's start: the recording's link is replaced by one
+     * that starts there (the live URLs still follow it), and the URL to open is returned; null when nothing is being
+     * caught up. The new link can start a little before [programmeMs] (Xtream names minutes): [Active.catchupOffsetMs].
+     */
+    fun seekCatchup(programmeMs: Long, nowMs: Long = System.currentTimeMillis()): String? {
+        val current = _active.value ?: return null
+        val entry = current.catchup ?: return null
+        val source = current.catchupSource ?: return null
+        val link = IptvCatchup.link(current.playlist, source, entry, serverZone(current.playlist), entry.startMs + programmeMs, nowMs)
+            ?: return null
+        val candidates = current.candidates.toMutableList()
+        candidates[current.index] = IptvStreamCandidate(link.url, link.format)
+        _active.value = current.copy(candidates = candidates, catchupOffsetMs = link.startMs - entry.startMs)
+        return link.url
     }
 
     /** The recording ran out: the URL that joins the channel live, or null when nothing was being caught up. */
@@ -104,15 +154,25 @@ object IptvPlaybackSession {
         return current.candidates[next].url
     }
 
-    /** Whether opening [channel] means asking its portal for a link first, because links expire. */
+    /** Whether opening [channel] means asking its portal or add-on for a link first. */
     fun needsLink(playlist: IptvPlaylist, channel: IptvChannel): Boolean =
-        playlist.type == IptvPlaylistType.Stalker && StalkerUrls.needsLink(channel.url)
+        (playlist.type == IptvPlaylistType.Stalker && StalkerUrls.needsLink(channel.url)) ||
+            playlist.type == IptvPlaylistType.Addon
 
-    /** Asks the playing playlist's portal for [channel]'s link now. */
-    suspend fun linkCandidates(channel: IptvChannel): List<IptvStreamCandidate> {
+    /**
+     * Asks the playing playlist's portal or add-on for [channel]'s link now. [fresh] skips an add-on's
+     * short-lived link cache (a reconnect after the cached link failed).
+     */
+    suspend fun linkCandidates(channel: IptvChannel, fresh: Boolean = false): List<IptvStreamCandidate> {
         val current = _active.value ?: return emptyList()
-        return StalkerClient.streamCandidates(current.playlist, channel)
+        return linkCandidates(current.playlist, channel, fresh)
     }
+
+    suspend fun linkCandidates(playlist: IptvPlaylist, channel: IptvChannel, fresh: Boolean = false): List<IptvStreamCandidate> =
+        when (playlist.type) {
+            IptvPlaylistType.Addon -> IptvAddonClient.streamCandidates(playlist, channel, fresh)
+            else -> StalkerClient.streamCandidates(playlist, channel)
+        }
 
     fun needsLink(channel: IptvChannel): Boolean = _active.value?.let { needsLink(it.playlist, channel) } == true
 
@@ -124,7 +184,8 @@ object IptvPlaybackSession {
     suspend fun renewLink(): String? {
         val current = _active.value ?: return null
         if (!needsLink(current.playlist, current.channel)) return null
-        val candidates = linkCandidates(current.channel).takeIf { it.isNotEmpty() } ?: return null
+        // fresh: an add-on's cached link is the one that just stopped working.
+        val candidates = linkCandidates(current.channel, fresh = true).takeIf { it.isNotEmpty() } ?: return null
         if (_active.value?.channel?.uid != current.channel.uid) return null
         _active.update { it?.copy(candidates = candidates, index = 0) }
         return candidates.first().url
@@ -152,7 +213,7 @@ object IptvPlaybackSession {
         return PlayerLaunch(
             title = title,
             sourceUrl = candidates.first().url,
-            sourceHeaders = channel.requestHeaders(),
+            sourceHeaders = mergeIptvHeaders(channel.requestHeaders(), candidates.first().headers),
             logo = channel.logo,
             poster = channel.logo,
             streamTitle = playlist.name.ifBlank { title },
@@ -168,6 +229,30 @@ object IptvPlaybackSession {
     /** Whether [url] is one of the current channel's URLs. */
     fun isIptvUrl(url: String?): Boolean =
         url != null && _active.value?.candidates?.any { it.url == url } == true
+
+    /**
+     * The channel (primary or alternate copy) associated with [url] in the active IPTV session, or
+     * null when [url] is not part of the active session.
+     */
+    fun channelForUrl(url: String?): IptvChannel? {
+        if (url == null) return null
+        val current = _active.value ?: return null
+        if (current.candidates.none { it.url == url }) return null
+        val altMatch = current.alternates[current.channel.uid].orEmpty().firstOrNull { alt ->
+            alt.url == url
+        }
+        return altMatch ?: current.channel
+    }
+
+    /**
+     * The HTTP headers for opening [url] on the playing channel: the channel's own, then the link's (an add-on
+     * stream's proxy headers win over the channel's default user agent). Null when nothing is playing.
+     */
+    fun headersFor(url: String): Map<String, String>? {
+        val current = _active.value ?: return null
+        val link = current.candidates.firstOrNull { it.url == url }?.headers.orEmpty()
+        return mergeIptvHeaders(current.channel.requestHeaders(), link)
+    }
 
     /**
      * After [failedUrl] failed: the next URL to try for the same channel, or null when every format
@@ -227,6 +312,7 @@ object IptvPlaybackSession {
 
     fun clear() {
         _active.value = null
+        IptvRepository.scheduleIdleEvictionIfOffTab()
     }
 }
 
@@ -260,8 +346,16 @@ object IptvPlaybackRequests {
         linkJob?.cancel()
         if (IptvPlaybackSession.needsLink(playlist, channel)) {
             linkJob = scope.launch {
-                val candidates = StalkerClient.streamCandidates(playlist, channel)
-                IptvPlaybackSession.launchFor(playlist, channel, zapList, candidates, alternates)?.let { _requests.tryEmit(it) }
+                val candidates = IptvPlaybackSession.linkCandidates(playlist, channel)
+                val launch = IptvPlaybackSession.launchFor(playlist, channel, zapList, candidates, alternates)
+                if (launch != null) {
+                    _requests.tryEmit(launch)
+                } else {
+                    // An add-on that answered with no playable link (or not at all): say so, rather than
+                    // leave the click doing nothing.
+                    IptvLog.w { "no playable link for '${channel.name}' (${playlist.type})" }
+                    IptvLinkFailure.show(channel)
+                }
             }
             return true
         }
@@ -276,9 +370,11 @@ object IptvPlaybackRequests {
         entry: IptvEpgEntry,
         zapList: List<IptvChannel> = emptyList(),
         alternates: Map<Int, List<IptvChannel>> = emptyMap(),
+        /** See [IptvPlaybackSession.launchCatchup]. */
+        resume: Boolean = true,
     ): Boolean {
         linkJob?.cancel()
-        val launch = IptvPlaybackSession.launchCatchup(playlist, channel, entry, zapList, alternates) ?: return false
+        val launch = IptvPlaybackSession.launchCatchup(playlist, channel, entry, zapList, alternates, resume) ?: return false
         return _requests.tryEmit(launch)
     }
 }

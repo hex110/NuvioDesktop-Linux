@@ -85,7 +85,7 @@ import com.nuvio.app.core.ui.NuvioAsyncImage
 import com.nuvio.app.core.ui.NuvioGlass
 import com.nuvio.app.core.ui.accentFill
 import com.nuvio.app.core.ui.ditheredBackground
-import com.nuvio.app.features.settings.settingsSkyBackground
+import com.nuvio.app.features.settings.panelBackground
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.core.ui.navigationKey
 import com.nuvio.app.core.ui.nuvio
@@ -312,8 +312,8 @@ fun CalendarScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            // The settings sky, so the glass below sits on the backdrop it was designed against.
-            .settingsSkyBackground(MaterialTheme.nuvio.colors.background, MaterialTheme.nuvio.colors.accent)
+            // The same page background as Settings, so the glass below sits on what Settings shows.
+            .panelBackground()
             .keyLayer("Calendar", active = !navigatingAway) { screenFocusRequester.requestFocusLogged() }
             .focusRequester(screenFocusRequester)
             .onFocusChanged { calendarHasFocus = it.hasFocus }

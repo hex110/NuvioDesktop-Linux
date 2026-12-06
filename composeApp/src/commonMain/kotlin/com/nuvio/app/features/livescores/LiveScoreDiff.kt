@@ -51,6 +51,18 @@ fun detectScoreEvents(
         return DiffResult(events, nowSeen + incidentKeys.map { "${current.id}|$it" })
     }
 
+    // fork:live-tv-us-sports - US sports score too often to pop each one: the start and the final only (same keys as
+    // kick-off and full-time, so a reload never repeats either).
+    if (current.sport.usStyle) {
+        if (previous.phase == MatchPhase.Before && current.phase in setOf(MatchPhase.Live, MatchPhase.HalfTime)) {
+            emit(ScoreEventKind.GameStart, "kickoff", null, null, current.clock)
+        }
+        if (previous.phase in setOf(MatchPhase.Before, MatchPhase.Live, MatchPhase.HalfTime) && current.phase == MatchPhase.Finished) {
+            emit(ScoreEventKind.Final, "fulltime", null, null, current.clock ?: "Final")
+        }
+        return DiffResult(events, nowSeen + incidentKeys.map { "${current.id}|$it" })
+    }
+
     val started = previous.phase == MatchPhase.Before && current.phase in setOf(MatchPhase.Live, MatchPhase.HalfTime)
     if (started) emit(ScoreEventKind.KickOff, "kickoff", null, null, current.clock)
 
@@ -164,8 +176,9 @@ private fun phaseKeys(match: LiveMatch): List<String> = buildList {
 private fun sideOf(incident: MatchIncident, match: LiveMatch, homeRose: Boolean, awayRose: Boolean): Boolean? {
     val scoring = incident.kind in setOf(IncidentKind.Goal, IncidentKind.PenaltyGoal, IncidentKind.OwnGoal, IncidentKind.Try, IncidentKind.KickedPoints)
     if (scoring && homeRose != awayRose) return homeRose
-    return when (incident.teamId) {
-        null -> null
+    // An incident carries ESPN's bare id; a team's may carry its league (espnTeamId).
+    val teamId = incident.teamId?.let { espnTeamId(it, match.competitionKey) } ?: return null
+    return when (teamId) {
         match.home.id -> true
         match.away.id -> false
         else -> null

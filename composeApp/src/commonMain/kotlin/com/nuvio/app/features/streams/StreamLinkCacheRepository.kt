@@ -39,6 +39,9 @@ data class CachedStreamLink(
     val fileMustInclude: String? = null,
     /** The archive password a release's name carried ("Name{{password}}"). */
     val nzbPassword: String? = null,
+    /** The season and episode the Usenet release was searched by, when the episode's own numbering differs. */
+    val usenetSeason: Int? = null,
+    val usenetEpisode: Int? = null,
 ) {
     /** The release as a source row again, ready for the Usenet engine; null for any other link. */
     fun toUsenetStream(): StreamItem? {
@@ -59,6 +62,8 @@ data class CachedStreamLink(
             nzbUrl = nzb,
             fileMustInclude = fileMustInclude,
             usenetPassword = nzbPassword,
+            usenetSeason = usenetSeason,
+            usenetEpisode = usenetEpisode,
         )
     }
 }
@@ -173,6 +178,8 @@ object StreamLinkCacheRepository {
             nzbUrl = nzb,
             fileMustInclude = stream.fileMustInclude,
             nzbPassword = stream.usenetPassword,
+            usenetSeason = stream.usenetSeason,
+            usenetEpisode = stream.usenetEpisode,
         )
     }
 

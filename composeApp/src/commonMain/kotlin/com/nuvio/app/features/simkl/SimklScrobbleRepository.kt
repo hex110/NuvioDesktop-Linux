@@ -75,6 +75,9 @@ internal object SimklScrobbleRepository {
     private var lastSendAtMs = 0L
     private var requestCounter = 0L
     private val latestRequestByItem = mutableMapOf<String, Long>()
+    // Preserves arrival order across items when multiple non-completion requests wait on [minSendGapMs],
+    // so a newer item's start cannot jump ahead of the outgoing item's queued stop.
+    private val pendingQueue = ArrayDeque<Long>()
 
     suspend fun scrobbleStart(item: SimklScrobbleItem, progressPercent: Float) =
         send("start", item, progressPercent)
@@ -142,7 +145,10 @@ internal object SimklScrobbleRepository {
         // records the watch, and it is often the last thing sent before the player closes.
         val isCompletion = action == "stop" && progress >= SIMKL_COMPLETION_PERCENT
         val requestId = sendStateMutex.withLock {
-            (++requestCounter).also { latestRequestByItem[itemKey] = it }
+            (++requestCounter).also { id ->
+                latestRequestByItem.put(itemKey, id)?.let(pendingQueue::remove)
+                if (!isCompletion) pendingQueue.addLast(id)
+            }
         }
         try {
             if (!reserveSendSlot(action, itemKey, progress, requestId, isCompletion)) {
@@ -151,14 +157,16 @@ internal object SimklScrobbleRepository {
             return sendNow(action, item, itemKey, progress, isCompletion)
         } finally {
             sendStateMutex.withLock {
+                pendingQueue.remove(requestId)
                 if (latestRequestByItem[itemKey] == requestId) latestRequestByItem.remove(itemKey)
             }
         }
     }
 
     /**
-     * Waits until SIMKL's per-user lock has passed, then claims the slot. False means the request
-     * is not worth sending: a newer one for the same item replaced it, or it repeats the last send.
+     * Waits until SIMKL's per-user lock has passed and it is this request's turn, then claims the
+     * slot. False means the request is not worth sending: a newer one for the same item replaced
+     * it, or it repeats the last send.
      */
     private suspend fun reserveSendSlot(
         action: String,
@@ -170,17 +178,33 @@ internal object SimklScrobbleRepository {
         while (true) {
             val waitMs = sendStateMutex.withLock {
                 if (!isCompletion && latestRequestByItem[itemKey] != requestId) {
+                    pendingQueue.remove(requestId)
                     log.d { "SIMKL scrobble $action: $itemKey superseded while waiting" }
                     return false
                 }
-                if (shouldSkip(action, itemKey, progress)) return false
+                if (shouldSkip(action, itemKey, progress)) {
+                    pendingQueue.remove(requestId)
+                    return false
+                }
                 val now = System.currentTimeMillis()
-                val wait = if (isCompletion) 0L else lastSendAtMs + minSendGapMs - now
-                if (wait <= 0L) {
+                if (isCompletion) {
                     lastSendAtMs = now
                     lastStamp = ScrobbleStamp(action, itemKey, progress, now)
+                    0L
+                } else {
+                    val gapRemaining = (lastSendAtMs + minSendGapMs - now).coerceAtLeast(0L)
+                    val isFront = pendingQueue.firstOrNull() == requestId
+                    if (isFront && gapRemaining == 0L) {
+                        pendingQueue.removeFirst()
+                        lastSendAtMs = now
+                        lastStamp = ScrobbleStamp(action, itemKey, progress, now)
+                        0L
+                    } else if (isFront) {
+                        gapRemaining
+                    } else {
+                        maxOf(gapRemaining, 250L)
+                    }
                 }
-                wait
             }
             if (waitMs <= 0L) return true
             delay(waitMs)
@@ -381,14 +405,24 @@ internal object SimklScrobbleRepository {
     private suspend fun enrichAnimeIdsForSimkl(ids: SimklIds): SimklIds {
         if (ids.simkl != null && (ids.tvdb != null || ids.kitsu != null || ids.mal != null)) return ids
         animeIdEnrichmentMutex.withLock { animeIdEnrichmentCache[ids] }?.let { return it }
-        val resolvedSimklId = ids.simkl ?: resolveAnimeSimklId(ids) ?: return ids
+        val lookup = ids.simkl?.let { AnimeSimklLookup(it, answered = true) } ?: resolveAnimeSimklId(ids)
+        val resolvedSimklId = lookup.simklId
+        if (resolvedSimklId == null) {
+            // Remember ids Simkl answered "not anime" for, so start, pause and stop don't repeat
+            // /redirect. A failed request (offline, 5xx, 429) is not remembered: the next event retries.
+            if (lookup.answered) animeIdEnrichmentMutex.withLock { animeIdEnrichmentCache[ids] = ids }
+            return ids
+        }
         val detailsIds = fetchAnimeIds(resolvedSimklId)
         val enriched = ids.copy(simkl = resolvedSimklId).withFallbacks(detailsIds)
         animeIdEnrichmentMutex.withLock { animeIdEnrichmentCache[ids] = enriched }
         return enriched
     }
 
-    private suspend fun resolveAnimeSimklId(ids: SimklIds): Int? {
+    /** [answered] is false when the request itself failed, so a null [simklId] says nothing yet. */
+    private class AnimeSimklLookup(val simklId: Int?, val answered: Boolean)
+
+    private suspend fun resolveAnimeSimklId(ids: SimklIds): AnimeSimklLookup {
         val query = when {
             ids.tvdb != null -> "tvdb=${ids.tvdb}"
             ids.kitsu != null -> "kitsu=${ids.kitsu}"
@@ -397,10 +431,10 @@ internal object SimklScrobbleRepository {
             ids.anidb != null -> "anidb=${ids.anidb}"
             !ids.imdb.isNullOrBlank() -> "imdb=${ids.imdb}"
             ids.tmdb != null -> "tmdb=${ids.tmdb}"
-            else -> return null
+            else -> return AnimeSimklLookup(null, answered = true)
         }
         val url = SimklAuthRepository.appendParams("$BASE_URL/redirect?$query")
-        return runCatching {
+        val response = runCatching {
             simklRequest(
                 method = "GET",
                 url = url,
@@ -408,13 +442,15 @@ internal object SimklScrobbleRepository {
                 followRedirects = false,
             )
         }.getOrNull()
-            ?.headers
-            ?.entries
-            ?.firstOrNull { (key, _) -> key.equals("location", ignoreCase = true) }
+        if (response == null || response.status !in 200..399) return AnimeSimklLookup(null, answered = false)
+        val simklId = response.headers
+            .entries
+            .firstOrNull { (key, _) -> key.equals("location", ignoreCase = true) }
             ?.value
             ?.substringAfter("/anime/", missingDelimiterValue = "")
             ?.substringBefore('/')
             ?.toIntOrNull()
+        return AnimeSimklLookup(simklId, answered = true)
     }
 
     private suspend fun fetchAnimeIds(simklId: Int): SimklIds? {

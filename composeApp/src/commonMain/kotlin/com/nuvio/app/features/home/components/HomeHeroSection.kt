@@ -104,9 +104,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
@@ -215,6 +217,25 @@ private val ImmersiveHeroBackdropAlignment = BiasAlignment(
     verticalBias = -0.6f,
 )
 
+/** The extra tags each title's genre line first showed, kept so they never change under the reader (see HeroGenreLine). */
+private object HeroLineTagMemory {
+    private const val MAX = 300
+    private val tags = object : LinkedHashMap<String, List<String>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean = size > MAX
+    }
+
+    fun getOrPut(key: String, pick: () -> List<String>): List<String> = tags.getOrPut(key, pick)
+}
+
+/** A hero backdrop alignment as CSS object-position, for the controls page's copy of the artwork. */
+private fun heroBackdropCssPosition(alignment: BiasAlignment): String {
+    fun percent(bias: Float) = "${((bias.coerceIn(-1f, 1f) + 1f) * 50f).toInt()}%"
+    return "${percent(alignment.horizontalBias)} ${percent(alignment.verticalBias)}"
+}
+
+/** The hero trailer's crop, biased to the top like [ImmersiveHeroBackdropAlignment] (mpv video-align-y). */
+private const val HERO_TRAILER_CROP_VERTICAL_ALIGN = -0.6f
+
 object HomeHeroPeoplePanelToggleTrigger {
     private val _tokens = MutableSharedFlow<Int>(extraBufferCapacity = 1)
     val tokens: SharedFlow<Int> = _tokens.asSharedFlow()
@@ -230,6 +251,8 @@ private const val HERO_BACKDROP_WIDTH_FRACTION = 0.85f
 
 /** TV mode's source picker dock: the hero's right-hand share, clear of the metadata column. */
 private const val HERO_PICKER_DOCK_WIDTH_FRACTION = 0.6f
+/** Kept clear under Adaptive's docked source picker: the row-jump dots sit in it (HomeScreen). */
+private val ADAPTIVE_HERO_PICKER_DOCK_BOTTOM_GAP = 64.dp
 private const val HERO_PICKER_FROST_BLUR_DP = 28f
 // Darker than the details page's 0.25: home backdrops are brighter key art, and the source list
 // has to read over them.
@@ -351,6 +374,13 @@ fun HomeHeroSection(
      */
     ambientBackground: Boolean = false,
     ambientUnderlay: (@Composable () -> Unit)? = null,
+    /**
+     * Adaptive's full backdrop, given as the colour its fades end on (read at draw time, so an
+     * animated colour only redraws). The hero keeps its framed picture but is see-through around
+     * it: no background or corner vignette, the left fade ends on this shade, and the lower part
+     * dissolves into the blurred wash the screen draws behind the rows.
+     */
+    fullBackdropShade: (() -> Color)? = null,
     heroEnabled: Boolean = true,
     heroInfoLines: Int = 2,
     heroInfoPriority: String = "wins,gg_wins,festival,pic_noms,gg_noms,emmy_noms,studio,director,trending,cult,foreign,new_release,metacritic,true_story,stinger,short_film,mini_series,binge_ready,release_status",
@@ -544,7 +574,18 @@ fun HomeHeroSection(
         val prefetchSlots = remember { Semaphore(HERO_METADATA_PREFETCH_CONCURRENCY) }
         // Lookups already running, so a restart does not queue a second one for the same title.
         val warmInFlight = remember { mutableSetOf<String>() }
-        LaunchedEffect(metadataTargets, HeroDiscoveryMetadataService.CACHE_VERSION) {
+        val lastMetadataWarmAt = remember { longArrayOf(0L) }
+        val metadataTargetKeys = metadataTargets.map { "${it.type}:${it.id}" }
+        LaunchedEffect(metadataTargetKeys, HeroDiscoveryMetadataService.CACHE_VERSION) {
+            val now = WatchProgressClock.nowEpochMs()
+            val prev = lastMetadataWarmAt[0]
+            lastMetadataWarmAt[0] = now
+            // Debounce only during rapid scrolling so flying past rows does not queue dozens of
+            // uncancellable heroWarmScope lookups (cast, badges, credits, interests, ratings)
+            // and their UI state updates for titles already scrolled past.
+            if (shouldDebounceRapidHeroChange(prev, now, HeroMetadataRapidScrollWindowMs)) {
+                delay(HeroMetadataRapidScrollSettleMs)
+            }
             val settings = MdbListSettingsRepository.snapshot()
             fun launchOnce(tag: String, block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) {
                 if (!warmInFlight.add(tag)) return
@@ -647,6 +688,14 @@ fun HomeHeroSection(
             HeroCastPortraitPreloader(
                 cast = (castCache.values.flatten() + displayItemsWithCast.flatMap(MetaPreview::cast))
                     .filter { person -> !person.photo.isNullOrBlank() },
+                // One size per mode: immersive shows the People panel's chips and no cast row
+                // (showExtendedMetadata = immersiveMode), Adaptive scales across the full hero-height
+                // range, and Basic uses the legacy row size.
+                portraitSize = when {
+                    immersiveMode -> IMMERSIVE_HERO_PEOPLE_CHIP_SIZE
+                    adaptiveHeroMode -> adaptiveHeroMetrics(layout.heroHeight).portraitSize
+                    else -> heroCastRowPortraitSize(layout.heroHeightScale)
+                },
             )
 
             HorizontalPager(
@@ -682,6 +731,7 @@ fun HomeHeroSection(
                     pagesKeyed = focusedItem == null,
                     ambientBackground = ambientBackground,
                     ambientUnderlay = ambientUnderlay,
+                    fullBackdropShade = fullBackdropShade,
                     viewportHeight = viewportHeight,
                     heroEnabled = heroEnabled,
                     heroInfoLines = heroInfoLines,
@@ -893,7 +943,21 @@ private fun HeroBackdropImage(
     // background wash) already does.
     // A TMDB backdrop is asked for at full size whatever size the addon supplied (see
     // fullSizeTmdbBackdrop); the poster fallback is left alone.
-    val model = heroBackdropModel(item)
+    val rawModel = heroBackdropModel(item)
+    var model by remember { mutableStateOf(rawModel) }
+    val lastBackdropChangeAt = remember { longArrayOf(0L) }
+    LaunchedEffect(rawModel) {
+        if (rawModel == model) return@LaunchedEffect
+        val now = WatchProgressClock.nowEpochMs()
+        val prev = lastBackdropChangeAt[0]
+        lastBackdropChangeAt[0] = now
+        // Single-step focus moves update immediately; rapid scrolling waits briefly so flying past
+        // cards does not kick off dozens of throwaway 8-12 MB Skia backdrop decodes.
+        if (shouldDebounceRapidHeroChange(prev, now, HeroBackdropRapidScrollWindowMs)) {
+            delay(HeroBackdropRapidScrollSettleMs)
+        }
+        model = rawModel
+    }
     // The prefetcher decodes neighbouring backdrops at this slot's size.
     val slotModifier = modifier.onSizeChanged { size ->
         if (size.width > 0 && size.height > 0) HeroBackdropPrefetcher.slotSizePx.value = size.width to size.height
@@ -939,6 +1003,14 @@ private fun HeroBackdropImage(
         framingPriorBias = framingPriorBias,
     )
 }
+
+internal const val HeroMetadataRapidScrollWindowMs = 700L
+internal const val HeroMetadataRapidScrollSettleMs = 350L
+internal const val HeroBackdropRapidScrollWindowMs = 450L
+internal const val HeroBackdropRapidScrollSettleMs = 180L
+
+internal fun shouldDebounceRapidHeroChange(prevMs: Long, nowMs: Long, windowMs: Long): Boolean =
+    prevMs != 0L && (nowMs - prevMs) < windowMs
 
 /** See the diagnostic in [HeroBackdropImage]. */
 private class HeroBackdropSwapTracker {
@@ -1290,6 +1362,11 @@ private fun FramedHeroBackdropImageLayer(
     var profile by remember(model) { mutableStateOf(HeroBackdropFramer.peek(model)) }
     // Whether the picture is on screen yet. Until it is, a crop change is a snap nobody sees.
     var displayed by remember(model) { mutableStateOf(false) }
+    // Loaded and ready to show. Only the effect below turns this into [displayed], after snapping to the crop as it
+    // stands in that composition: onSuccess used to set [displayed] itself, in the same frame a crop read from disk
+    // had just landed but before the target bias was recomputed, so the next frame saw "a crop arrived after it showed"
+    // and eased the picture down from the fallback in view (user, Nov 23; every logged move started at the fallback).
+    var pendingShow by remember(model) { mutableStateOf(false) }
     LaunchedEffect(model) {
         if (profile == null) HeroBackdropFramer.profile(model, image = null)?.let { profile = it }
     }
@@ -1307,9 +1384,25 @@ private fun FramedHeroBackdropImageLayer(
         }
         val bias = remember(model) { Animatable(targetBias) }
         var framedProfile by remember(model) { mutableStateOf(currentProfile) }
-        LaunchedEffect(targetBias) {
+        LaunchedEffect(targetBias, pendingShow) {
             val analysisLanded = framedProfile !== currentProfile
             framedProfile = currentProfile
+            if (pendingShow) {
+                bias.snapTo(targetBias)
+                pendingShow = false
+                displayed = true
+                onResolved(true)
+                return@LaunchedEffect
+            }
+            // Diagnostic (user, Nov 23: heroes still move after they appear, though analyses take 250-400 ms): which
+            // path moves a backdrop that is already on screen. One line per move of more than a sliver.
+            if (displayed && kotlin.math.abs(bias.value - targetBias) > 0.02f) {
+                heroImageLog.i {
+                    "Hero framing moved in view (${if (analysisLanded) "crop arrived after it showed" else "hero resized or fallback changed"}): " +
+                        "bias ${"%.2f".format(bias.value)} -> ${"%.2f".format(targetBias)}, aspect ${"%.2f".format(heroAspect)}, " +
+                        model.safeImageUrlForLog()
+                }
+            }
             if (analysisLanded && displayed) {
                 // The analysis finished after the picture was up: ease into the new crop.
                 bias.animateTo(targetBias, tween(FramingSettleMillis))
@@ -1319,10 +1412,20 @@ private fun FramedHeroBackdropImageLayer(
                 bias.snapTo(targetBias)
             }
         }
+        // Not under the crossfade (the keyed pages Discover's hero swipes through): nothing else holds the picture back
+        // until its crop is in, so it was shown at the fallback crop and slid into place in view (user, Nov 23; the log
+        // said "crop arrived after it showed" every time). It now stays hidden until then and fades in.
+        // A crop already known (memory or disk) needs no hold: the picture is framed from its first frame.
+        val framedFromStart = remember(model) { currentProfile != null }
+        val shownAlpha by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (heldUntilResolved || framedFromStart || displayed) 1f else 0f,
+            animationSpec = tween(UnheldFadeInMillis),
+            label = "framedBackdropShown",
+        )
         AsyncImage(
             model = model,
             contentDescription = contentDescription,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = shownAlpha },
             alignment = BiasAlignment(horizontalBias = 0f, verticalBias = bias.value),
             contentScale = contentScale,
             desktopImageScaling = NuvioDesktopImageScaling.Disabled,
@@ -1333,22 +1436,22 @@ private fun FramedHeroBackdropImageLayer(
             onSuccess = { state ->
                 val image = state.result.image
                 onImageLoaded?.invoke(image)
-                // Without the crossfade nothing waits on onResolved: the picture is up already.
-                if (!heldUntilResolved) displayed = true
                 if (profile != null) {
-                    displayed = true
-                    onResolved(true)
+                    pendingShow = true
                 } else {
                     scope.launch {
                         val analysis = async { HeroBackdropFramer.profile(model, image) }
-                        withTimeoutOrNull(FramingResolveWaitMillis) { analysis.await() }?.let { landed ->
-                            profile = landed
-                            // Frame it before it shows, rather than letting the effect below see
-                            // a displayed picture and ease toward a crop nobody saw it leave.
-                            bias.snapTo(heroBackdropFramingBias(landed, heroAspect, priorBias))
+                        val waitStarted = System.currentTimeMillis()
+                        val inTime = withTimeoutOrNull(FramingResolveWaitMillis) { analysis.await() }
+                        if (inTime == null) {
+                            heroImageLog.i {
+                                "Hero framing not ready after ${System.currentTimeMillis() - waitStarted}ms " +
+                                    "(image ${image::class.simpleName}): shown at the fallback crop, " + model.safeImageUrlForLog()
+                            }
                         }
-                        displayed = true
-                        onResolved(true)
+                        // Framed before it shows: the effect snaps to this crop, then shows it.
+                        inTime?.let { landed -> profile = landed }
+                        pendingShow = true
                         analysis.await()?.let { profile = it }
                     }
                 }
@@ -1361,10 +1464,13 @@ private fun FramedHeroBackdropImageLayer(
  * How long a new backdrop's fade-in may wait for its analysis (~100-200ms on the JVM build;
  * 238-516ms, mean 262, on the native build, 2026-10-17). Past this it fades in at the fallback
  * crop and eases over when the analysis finishes. Only the first sighting of a backdrop waits:
- * the result is cached in memory and on disk.
+ * the result is cached in memory and on disk. 1 s since Nov 23: one analysis can be running ahead of
+ * the hero's (on-screen analyses jump the prewarmer's queue but do not interrupt one in progress), and
+ * a backdrop that slides after it shows is what the user noticed, more than a fade that starts later.
  */
-private const val FramingResolveWaitMillis = 700L
+private const val FramingResolveWaitMillis = 1_000L
 private const val FramingSettleMillis = 350
+private const val UnheldFadeInMillis = 160
 
 @Composable
 private fun DesktopHomeHeroFrame(
@@ -1386,6 +1492,7 @@ private fun DesktopHomeHeroFrame(
     pagesKeyed: Boolean = pagedHero,
     ambientBackground: Boolean = false,
     ambientUnderlay: (@Composable () -> Unit)? = null,
+    fullBackdropShade: (() -> Color)? = null,
     viewportHeight: Dp? = null,
     heroEnabled: Boolean,
     heroInfoLines: Int,
@@ -1413,6 +1520,7 @@ private fun DesktopHomeHeroFrame(
     // ambient wash the rows sit on, so the two meet without an edge. TV Mode only passes this when
     // its own ambient toggle is on.
     val ambientFade = ambientBackground
+    val heroFullBackdrop = fullBackdropShade != null
 
     val playerSettings by PlayerSettingsRepository.uiState.collectAsState()
     // TV-mode hero trailer (desktop only; mirrors Nuvio TV). The feature applies to the
@@ -1681,10 +1789,12 @@ private fun DesktopHomeHeroFrame(
         if (immersiveFullBackdropActive) layout.heroHeight else immersiveBackdropHeight
     val heroBackdropWidthFraction =
         if (immersiveFullBackdropActive) 1f else HERO_BACKDROP_WIDTH_FRACTION
-    // TV mode hosts the source picker (continue watching) in its backdrop area, the way the details
-    // page does in its trailer area: the artwork frosts behind it and the badges step aside.
+    // TV mode and Adaptive host the source picker (continue watching) in their backdrop area, the way
+    // the details page does in its trailer area: the artwork frosts behind it and the badges step aside.
     val streamPickerRequest by StreamPickerController.request.collectAsState()
-    val heroDocksStreamPicker = immersiveMode && isDesktop
+    // Adaptive's is a choice (Settings > Home: Source picker), since its dock shrinks with the hero.
+    val heroDocksStreamPicker = isDesktop &&
+        (immersiveMode || (adaptiveHeroMode && homeCatalogSettings.adaptiveDockedPickerEnabled))
     val heroFrost by animateFloatAsState(
         targetValue = if (heroDocksStreamPicker && streamPickerRequest != null) 1f else 0f,
         animationSpec = tween(durationMillis = 260),
@@ -1694,7 +1804,9 @@ private fun DesktopHomeHeroFrame(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (ambientFade) Modifier.clipToBounds() else Modifier.background(backgroundColor)),
+            .then(
+                if (ambientFade || heroFullBackdrop) Modifier.clipToBounds() else Modifier.background(backgroundColor),
+            ),
     ) {
         if (ambientFade && ambientUnderlay != null && viewportHeight != null) {
             // The screen's wash at full viewport height from the hero's top edge (the screen's
@@ -1718,7 +1830,13 @@ private fun DesktopHomeHeroFrame(
             modifier = Modifier
                 .matchParentSize()
                 .then(
-                    if (ambientFade) {
+                    if (heroFullBackdrop) {
+                        // Later than ambient's: the picture holds through the hero's text and
+                        // dissolves into the wash just above the rows.
+                        Modifier
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .heroAmbientDissolve(start = HERO_FULL_BACKDROP_DISSOLVE_START)
+                    } else if (ambientFade) {
                         // Own layer, so the dissolve cuts the hero rather than what is under it.
                         Modifier
                             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
@@ -1739,6 +1857,19 @@ private fun DesktopHomeHeroFrame(
             if (ambientFade) {
                 // The hero's own background, inside the layer so it dissolves with the artwork.
                 Box(modifier = Modifier.matchParentSize().background(backgroundColor))
+            } else if (fullBackdropShade != null && !immersiveMode) {
+                // The strip left of the artwork, in the shade its left fade ends on, so the text
+                // column sits on one dark colour that dissolves with the picture.
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .drawBehind {
+                            drawRect(
+                                color = fullBackdropShade(),
+                                size = size.copy(width = size.width * (1f - HERO_BACKDROP_WIDTH_FRACTION) + 1f),
+                            )
+                        },
+                )
             }
             Box(
                 modifier = Modifier
@@ -1760,14 +1891,15 @@ private fun DesktopHomeHeroFrame(
                     // fades the picture out to solid black before the bottom of its own box, which is
                     // precisely the band full backdrop exists to remove.
                     .heroBackdropFadeMask(
-                        backgroundColor = backgroundColor,
+                        backgroundColor = fullBackdropShade ?: { backgroundColor },
                         fullWidth = immersiveFullBackdropActive,
                         longFade = !immersiveMode,
+                        topVignette = adaptiveHeroMode && heroFullBackdrop,
                     )
                     .then(
                         // Basic and Adaptive take TV Mode's vignette as well: without it the text
                         // column's right half sits on artwork at near full brightness.
-                        if (!immersiveFullBackdropActive) {
+                        if (!immersiveFullBackdropActive && !heroFullBackdrop) {
                             // Ambient drops the vignette's bottom band: darkening there before the
                             // dissolve would leave a dark stripe between the artwork and the wash.
                             Modifier.immersiveHeroExtraMask(backgroundColor, bottomBand = !ambientFade)
@@ -1790,7 +1922,9 @@ private fun DesktopHomeHeroFrame(
                             .graphicsLayer {
                                 // Hide the static backdrop once the trailer has a frame so the
                                 // video blends into the background instead of seaming against it.
-                                alpha = if (heroTrailerReady) 0f else layer.visibility
+                                // Full screen keeps it: the trailer covers it, and the controls page dissolves
+                                // its copy of it into the video, so hiding it here only flashed black.
+                                alpha = if (heroTrailerReady && !heroTrailerFullscreen) 0f else layer.visibility
                                 translationX = -layer.offset * heroWidthPx * HERO_BACKGROUND_PARALLAX
                                 translationY = heroScrollTranslationY
                                 scaleX = heroScrollScale
@@ -1834,7 +1968,7 @@ private fun DesktopHomeHeroFrame(
             }
 
             // Ambient's dissolve takes the place of the bottom fade.
-            if (!ambientFade) Box(
+            if (!ambientFade && !heroFullBackdrop) Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(if (immersiveMode) layout.heroHeight * 0.52f else layout.bottomFadeHeight)
@@ -1891,6 +2025,22 @@ private fun DesktopHomeHeroFrame(
                     },
                     navDismissEdge = heroTrailerNavDismissEdge,
                     navDismissBandFraction = heroTrailerNavDismissBandFraction,
+                    // The video runs the full width of a box much wider than 16:9, and its lower part fades into
+                    // the shelf: keep the top of the frame, as the still artwork's alignment does, rather than
+                    // cutting heads off for a bottom nobody sees (2026-11-24).
+                    cropVerticalAlign = if (heroTrailerFullscreen) 0f else HERO_TRAILER_CROP_VERTICAL_ALIGN,
+                    // Full screen in one step: the artwork stays up until the video is moving, then dissolves into it
+                    // (the controls page draws the same backdrop over the video and fades it out), with no lights-out
+                    // wait and no black between them (2026-11-24).
+                    revealCoverUrl = if (heroTrailerFullscreen) heroBackdropModel(currentItem).orEmpty() else "",
+                    revealCoverPosition = heroBackdropCssPosition(
+                        when {
+                            immersiveMode -> ImmersiveHeroBackdropAlignment
+                            adaptiveHeroMode -> BiasAlignment(horizontalBias = 0f, verticalBias = adaptiveHeroVerticalBias)
+                            else -> DesktopHeroBackdropAlignment
+                        },
+                    ),
+                    revealDelayFrames = if (heroTrailerFullscreen) 0 else 4,
                     onReady = { heroTrailerSurfaceReady = true },
                     onEnded = {
                         heroTrailerLog.i { "trailer ended for $heroTrailerFocusKey" }
@@ -1922,15 +2072,23 @@ private fun DesktopHomeHeroFrame(
         }
 
         if (heroDocksStreamPicker) {
-            // The backdrop area right of the metadata column, down to where the shelf starts.
+            // The backdrop area right of the metadata column, down to where the shelf starts. Adaptive's
+            // follows its hero height (the Hero-height slider, the window), stopping short of the bottom
+            // edge so the row-jump dots stay clear; below 240dp it isn't reported and the picker opens
+            // as the usual pop-up instead.
             val density = LocalDensity.current
+            val dockHeight = if (immersiveMode) {
+                immersiveBackdropHeight
+            } else {
+                (layout.heroHeight - ADAPTIVE_HERO_PICKER_DOCK_BOTTOM_GAP).coerceAtLeast(0.dp)
+            }
             DisposableEffect(Unit) {
                 onDispose { StreamPickerController.clearDock(StreamPickerDock.HOME) }
             }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .height(immersiveBackdropHeight)
+                    .height(dockHeight)
                     .fillMaxWidth(HERO_PICKER_DOCK_WIDTH_FRACTION)
                     .onGloballyPositioned { coordinates ->
                         val bounds = coordinates.boundsInWindow()
@@ -2024,6 +2182,8 @@ private fun DesktopHomeHeroFrame(
                                 .padding(bottom = immersiveContentBottomPadding)
                                 .height(immersiveContentHeight)
                                 .offset(y = immersiveHeroContentOffsetY(layout.heroHeight) - heroTuning.lift)
+                        } else if (adaptiveHeroMode) {
+                            Modifier.padding(top = adaptiveHeroMetrics(layout.heroHeight).topInset)
                         } else {
                             // Anchor to a fixed top baseline so cast/genre/ratings/synopsis stay
                             // put between items instead of drifting as content height changes
@@ -2037,9 +2197,14 @@ private fun DesktopHomeHeroFrame(
                             // cannot narrow a width the fraction already fixed); its look was tuned
                             // that way.
                             immersiveMode -> Modifier.fillMaxWidth(0.32f).widthIn(max = 600.dp)
-                            // Adaptive and Basic share one column: the cap has to bite, or a wide
-                            // window runs the synopsis and the logo (a fraction of this width)
-                            // across the screen.
+                            // Adaptive widens its column cap with hero height so scaled typography
+                            // and wide logos fill taller heroes instead of cramping into a corner.
+                            adaptiveHeroMode -> Modifier.fractionalWidthAtMost(
+                                layout.contentWidthFraction,
+                                adaptiveHeroMetrics(layout.heroHeight).contentMaxWidth,
+                            )
+                            // Basic keeps the fixed cap so wide windows don't stretch the synopsis
+                            // across the artwork.
                             else -> Modifier.fractionalWidthAtMost(layout.contentWidthFraction, layout.contentMaxWidth)
                         },
                     ),
@@ -2058,6 +2223,7 @@ private fun DesktopHomeHeroFrame(
                             item = items[layer.page],
                             layout = layout,
                             interactive = true,
+                            adaptiveHeroMode = adaptiveHeroMode,
                             showExtendedMetadata = immersiveMode,
                             showReleaseMetadata = immersiveMode || adaptiveHeroMode,
                             ratingsCache = ratingsCache,
@@ -2093,7 +2259,12 @@ private fun DesktopHomeHeroFrame(
                     placement = heroBadgePlacement,
                     immersiveMode = immersiveMode,
                     heroHeight = layout.heroHeight,
-                    immersiveBackdropHeight = immersiveBackdropHeight,
+                    // fork:tv-two-rows - at the shelf's edge, not the backdrop's portrait minimum: with
+                    // Two rows the shelf rises past that minimum and the badges landed in the first row.
+                    immersiveBackdropHeight = minOf(
+                        immersiveBackdropHeight,
+                        layout.heroHeight - immersiveContentBottomPadding + IMMERSIVE_HERO_LANDSCAPE_SHELF_OVERLAP,
+                    ),
                 ).graphicsLayer { alpha = 1f - heroFrost },
                 contentAlignment = heroBadgePlacement.heroDiscoveryMedalAlignment(),
             ) {
@@ -2148,7 +2319,7 @@ private fun DesktopHomeHeroFrame(
  * it readable. See [immersiveHeroSideScrimStops].
  */
 private fun Modifier.heroBackdropFadeMask(
-    backgroundColor: Color,
+    backgroundColor: () -> Color,
     fullWidth: Boolean = false,
     /**
      * Basic and Adaptive: an eased ramp that runs further into the artwork, so the whole metadata
@@ -2156,9 +2327,12 @@ private fun Modifier.heroBackdropFadeMask(
      * own text sits lower and narrower, under its vignette, and keeps the short ramp.
      */
     longFade: Boolean = false,
+    /** Gentle top-edge darkening when Adaptive Full Backdrop places the logo high in the frame. */
+    topVignette: Boolean = false,
 ): Modifier =
     drawWithContent {
         drawContent()
+        val backgroundColor = backgroundColor()
         drawRect(
             brush = Brush.horizontalGradient(
                 colorStops = if (fullWidth) {
@@ -2181,6 +2355,17 @@ private fun Modifier.heroBackdropFadeMask(
                 },
             ),
         )
+        if (topVignette) {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0f to Color.Black.copy(alpha = 0.26f),
+                        0.22f to Color.Transparent,
+                        1f to Color.Transparent,
+                    ),
+                ),
+            )
+        }
     }
 
 private fun Modifier.immersiveHeroExtraMask(
@@ -2220,6 +2405,8 @@ private fun Modifier.immersiveHeroExtraMask(
 private fun Modifier.heroAmbientDissolve(
     /** Fraction of the height where the hero is fully gone; the ramp is scaled to end there. */
     endFraction: Float = 1f,
+    /** Fraction of the height where the dissolve begins. */
+    start: Float = HERO_AMBIENT_DISSOLVE_START,
 ): Modifier =
     drawWithContent {
         drawContent()
@@ -2227,10 +2414,10 @@ private fun Modifier.heroAmbientDissolve(
             brush = Brush.verticalGradient(
                 colorStops = arrayOf(
                     0f to Color.Transparent,
-                    HERO_AMBIENT_DISSOLVE_START * endFraction to Color.Transparent,
-                    0.64f * endFraction to Color.Black.copy(alpha = 0.12f),
-                    0.78f * endFraction to Color.Black.copy(alpha = 0.45f),
-                    0.9f * endFraction to Color.Black.copy(alpha = 0.82f),
+                    start * endFraction to Color.Transparent,
+                    dissolveAt(start, 0.28f) * endFraction to Color.Black.copy(alpha = 0.12f),
+                    dissolveAt(start, 0.56f) * endFraction to Color.Black.copy(alpha = 0.45f),
+                    dissolveAt(start, 0.8f) * endFraction to Color.Black.copy(alpha = 0.82f),
                     endFraction to Color.Black,
                     1f to Color.Black,
                 ),
@@ -2239,8 +2426,17 @@ private fun Modifier.heroAmbientDissolve(
         )
     }
 
+/**
+ * Where along a dissolve that starts at [start] and ends at 1 the point [t] (0..1) of the way lies.
+ * Ambient's start of 0.5 gives its original stops, 0.64, 0.78 and 0.9.
+ */
+private fun dissolveAt(start: Float, t: Float): Float = start + (1f - start) * t
+
 /** Fraction of the hero's height where the ambient dissolve begins. */
 private const val HERO_AMBIENT_DISSOLVE_START = 0.5f
+
+/** Adaptive full backdrop's dissolve begins lower, below the hero's text. */
+private const val HERO_FULL_BACKDROP_DISSOLVE_START = 0.6f
 
 internal fun immersiveHeroContentHeight(heroHeight: Dp): Dp =
     (heroHeight * 0.38f).coerceIn(
@@ -2297,12 +2493,129 @@ private fun Modifier.fractionalWidthAtMost(fraction: Float, max: Dp): Modifier =
 // without drifting as content height changes between items. Kept fairly high since this mode's
 // hero is short and the content otherwise leaves a lot of empty space below.
 private fun adaptiveHeroContentTopBaseline(heroHeight: Dp): Dp =
-    // heroHeight already carries the Hero-height slider multiplier, so this baseline naturally
-    // drifts down as the hero grows — keeping the content block visually placed within the taller
-    // backdrop rather than clustered at the top. Raised cap lets that continue at large sizes.
-    // 0.09 rather than 0.12: the logo sits at the bottom of its slot, so the slot's own headroom
-    // already spaces it from the top, and the room saved goes to the larger cast portraits.
     (heroHeight * 0.09f).coerceIn(32.dp, 110.dp)
+
+/**
+ * Hero-height-driven spacing, sizing and headroom budget for Adaptive mode ("Editorial Polish").
+ *
+ * Scales continuously across the full Hero-height slider range (0.5x..1.75x) and window sizes:
+ * gives the logo a fixed slot of [logoMaxHeight] under a tight top inset, pairs metadata
+ * tightly with ratings as one identity cluster, and protects bottom clearance above the shelf.
+ *
+ * The slot is the same height whatever the logo's shape, and the logo is centred in it: a tall
+ * logo fills it up to the top, a thin wide one sits around its middle, so every title pushes the
+ * cast, metadata and synopsis down by the same amount.
+ */
+internal data class AdaptiveHeroMetrics(
+    val topInset: Dp,
+    val bottomReserve: Dp,
+    val usableHeight: Dp,
+    val contentMaxWidth: Dp,
+    val textScale: Float,
+    val logoMaxHeight: Dp,
+    val logoWidthFraction: Float,
+    val portraitSize: Dp,
+    val castChipGap: Dp,
+    val showCast: Boolean,
+    val gapLogoToNext: Dp,
+    val gapCastToMeta: Dp,
+    val gapMetaToRatings: Dp,
+    val gapRatingsToSynopsis: Dp,
+    val gapSynopsisToFooter: Dp,
+)
+
+private const val ADAPTIVE_HERO_COMPACT_HEIGHT_DP = 264f
+private const val ADAPTIVE_HERO_TALL_HEIGHT_DP = 770f
+private val ADAPTIVE_HERO_CAST_MIN_USABLE_HEIGHT = 245.dp
+private const val ADAPTIVE_HERO_SYNOPSIS_MIN_LINES = 2
+private const val ADAPTIVE_HERO_SYNOPSIS_MAX_LINES = 6
+
+internal fun adaptiveHeroMetrics(heroHeight: Dp): AdaptiveHeroMetrics {
+    val t = ((heroHeight.value - ADAPTIVE_HERO_COMPACT_HEIGHT_DP) /
+        (ADAPTIVE_HERO_TALL_HEIGHT_DP - ADAPTIVE_HERO_COMPACT_HEIGHT_DP)).coerceIn(0f, 1f)
+    val topInset = lerp(18.dp, 50.dp, t)
+    // Room left under the synopsis so it doesn't run to the hero's edge (most visible with the
+    // full-screen backdrop, where nothing else marks where the hero ends).
+    val bottomReserve = lerp(32.dp, 84.dp, t)
+    val usableHeight = (heroHeight - topInset - bottomReserve).coerceAtLeast(120.dp)
+    val contentMaxWidth = lerp(560.dp, 820.dp, t)
+    val textScale = 0.94f + (1.32f - 0.94f) * t
+    val logoMaxHeight = (usableHeight * 0.30f).coerceIn(60.dp, 180.dp)
+    val logoWidthFraction = 0.62f + (0.84f - 0.62f) * t
+    val portraitSize = (30f + (56f - 30f) * t).roundToInt().dp
+    val castChipGap = lerp(12.dp, 22.dp, t)
+    return AdaptiveHeroMetrics(
+        topInset = topInset,
+        bottomReserve = bottomReserve,
+        usableHeight = usableHeight,
+        contentMaxWidth = contentMaxWidth,
+        textScale = textScale,
+        logoMaxHeight = logoMaxHeight,
+        logoWidthFraction = logoWidthFraction,
+        portraitSize = portraitSize,
+        castChipGap = castChipGap,
+        showCast = usableHeight >= ADAPTIVE_HERO_CAST_MIN_USABLE_HEIGHT,
+        gapLogoToNext = lerp(14.dp, 34.dp, t),
+        gapCastToMeta = lerp(12.dp, 26.dp, t),
+        gapMetaToRatings = lerp(6.dp, 12.dp, t),
+        gapRatingsToSynopsis = lerp(12.dp, 26.dp, t),
+        gapSynopsisToFooter = lerp(10.dp, 18.dp, t),
+    )
+}
+
+private fun TextStyle.scaledBy(scale: Float): TextStyle {
+    if (scale == 1f) return this
+    return copy(
+        fontSize = if (fontSize.isSpecified) fontSize * scale else fontSize,
+        lineHeight = if (lineHeight.isSpecified) lineHeight * scale else lineHeight,
+    )
+}
+
+/**
+ * How many synopsis lines fit inside [metrics].usableHeight once the logo, cast, metadata, ratings
+ * and optional quality footer have been accounted for. Keeps compact Adaptive heroes from clipping
+ * into the first row while letting taller heroes open up to 6 lines.
+ */
+internal fun adaptiveHeroSynopsisMaxLines(
+    metrics: AdaptiveHeroMetrics,
+    logoHeight: Dp,
+    hasCast: Boolean,
+    hasGenreLine: Boolean,
+    hasRatings: Boolean,
+    hasFooter: Boolean,
+    genreLineHeight: Dp = 22.dp,
+    ratingsLineHeight: Dp = 20.dp,
+    footerLineHeight: Dp = 20.dp,
+    synopsisLineHeight: Dp = 24.dp,
+): Int {
+    if (synopsisLineHeight <= 0.dp) return ADAPTIVE_HERO_SYNOPSIS_MIN_LINES
+    var used = logoHeight
+    val castShown = hasCast && metrics.showCast
+    if (castShown) {
+        used += metrics.gapLogoToNext + metrics.portraitSize
+    }
+    if (hasGenreLine) {
+        used += (if (castShown) metrics.gapCastToMeta else metrics.gapLogoToNext) + genreLineHeight
+    }
+    if (hasRatings) {
+        used += (if (hasGenreLine) metrics.gapMetaToRatings else if (castShown) metrics.gapCastToMeta else metrics.gapLogoToNext) +
+            ratingsLineHeight
+    }
+    used += metrics.gapRatingsToSynopsis
+    if (hasFooter) {
+        used += metrics.gapSynopsisToFooter + footerLineHeight
+    }
+    val remaining = metrics.usableHeight - used
+    val lines = (remaining / synopsisLineHeight).toInt()
+    return lines.coerceIn(ADAPTIVE_HERO_SYNOPSIS_MIN_LINES, ADAPTIVE_HERO_SYNOPSIS_MAX_LINES)
+}
+
+/** Subtle legibility drop-shadow for polished Adaptive hero typography over bright backdrops. */
+private val HeroPolishedTextShadow = Shadow(
+    color = Color.Black.copy(alpha = 0.45f),
+    offset = Offset(0f, 1.5f),
+    blurRadius = 8f,
+)
 
 /** Cast portrait size at the natural hero height. */
 private val HeroCastPortraitSize = 34.dp
@@ -2312,6 +2625,15 @@ private const val HeroCastPortraitGrowth = 1.15f
 
 /** Past this the names (bodyLarge from 48dp) start truncating in the capped content column. */
 private val HeroCastPortraitMaxSize = 46.dp
+
+/**
+ * The hero cast row's portrait size; portraits grow with the hero, into the room the raised
+ * content leaves. Shared with [HeroCastPortraitPreloader], whose request has to be this exact size
+ * to land in the memory-cache entry the row then reads (desktop keys card artwork by size).
+ */
+private fun heroCastRowPortraitSize(heroHeightScale: Float): Dp =
+    (HeroCastPortraitSize * heroHeightScale.coerceIn(1f, 1.5f) * HeroCastPortraitGrowth)
+        .coerceIn(HeroCastPortraitSize, HeroCastPortraitMaxSize)
 
 @Composable
 private fun HeroPageIndicatorRow(
@@ -2479,6 +2801,7 @@ private fun DesktopHeroContentBlock(
     item: MetaPreview,
     layout: HomeHeroLayout,
     interactive: Boolean,
+    adaptiveHeroMode: Boolean = false,
     showExtendedMetadata: Boolean,
     showReleaseMetadata: Boolean = showExtendedMetadata,
     ratingsCache: Map<String, List<MetaExternalRating>>,
@@ -2524,7 +2847,15 @@ private fun DesktopHeroContentBlock(
         id = item.metadataId,
         releaseDate = item.rawReleaseDate,
     )
-    val ratings = ratingsCache["${item.type}:${item.id}"].orEmpty()
+    // The hero's own cache is filled by an effect, a frame after the line first draws; until then the ratings service's
+    // in-memory cache answers, so the row is there from the first frame and the synopsis does not drop a frame later.
+    val ratings = ratingsCache["${item.type}:${item.id}"] ?: remember(item.type, item.id) {
+        com.nuvio.app.features.mdblist.MdbListMetadataService.cachedRatingsOrNull(
+            meta = com.nuvio.app.features.details.MetaDetails(id = item.id, type = item.type, name = item.name),
+            fallbackItemId = item.id,
+            settings = com.nuvio.app.features.mdblist.MdbListSettingsRepository.snapshot(),
+        )
+    }.orEmpty()
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         // TV Mode hands this block a box of fixed height (a fraction of the viewport) while every row
         // in it is fixed dp, so at a raised UI scale the rows no longer fit. Budget them: the logo slot
@@ -2548,12 +2879,67 @@ private fun DesktopHeroContentBlock(
         } else {
             null
         }
-        // Adaptive and Basic grow the hero with its height (the Hero-height slider, Basic's
-        // upstream-height hero); the gaps and the synopsis window grow with it, so the column fills
-        // a taller hero in proportion instead of the same fixed rows floating in more space. TV
-        // Mode budgets its own column above, so it stays at the nominal sizes.
+        val adaptiveMetrics = if (adaptiveHeroMode && !showExtendedMetadata) {
+            adaptiveHeroMetrics(layout.heroHeight)
+        } else {
+            null
+        }
+        val cast = heroDisplayCast(
+            item = item,
+            maxCount = 3,
+        )
+        // Read before the logo: a stacked logo is centred over the genre line (fork:logo-weight).
+        val ageRating = item.ageRating?.trim()?.takeIf { it.isNotBlank() }
+        val genreParts = desktopHeroGenreParts(
+            item = item,
+            showExtendedMetadata = showExtendedMetadata,
+            showReleaseMetadata = showReleaseMetadata && !qualityBadgesEnabled,
+            includeAgeRating = false,
+        )
+        val genreRowShown = !item.heroMetadataPending && (genreParts.isNotEmpty() || ageRating != null)
+        var genreRowWidthPx by remember(item.type, item.id) { mutableIntStateOf(0) }
+        var logoAspect by remember(logoUrl) {
+            mutableStateOf(logoUrl?.let(HeroLogoAspects::get) ?: 0f)
+        }
+        val isMusicArtworkLogo = logoUrl != null &&
+            item.type.startsWith(com.nuvio.app.features.home.MUSIC_HERO_TYPE_PREFIX) &&
+            !com.nuvio.app.features.music.home.MusicHeroLogos.isNameLogo(logoUrl)
+        val castRowShown = !item.heroMetadataPending &&
+            !showExtendedMetadata &&
+            (adaptiveMetrics == null || adaptiveMetrics.showCast) &&
+            (cast.isNotEmpty() || production.isNotEmpty())
+        val hasMusicFacts = item.type.startsWith(com.nuvio.app.features.home.MUSIC_HERO_TYPE_PREFIX) &&
+            com.nuvio.app.features.music.home.MusicHeroLogos.factsFor(item.id) != null
+        val hasFooter = qualityHighlights.isNotEmpty() ||
+            (showReleaseMetadata && qualityBadgesEnabled && (!item.releaseInfo.isNullOrBlank() || item.runtime != null))
+        // Basic grows with the hero's height scale; Adaptive budgets the column directly from
+        // heroHeight across the full 0.5x..1.75x range so compact heroes never clip the shelf;
+        // TV Mode budgets its own fixed box above.
         val sizeScale = if (showExtendedMetadata) 1f else layout.heroHeightScale.coerceIn(1f, 1.5f)
+        val textScale = adaptiveMetrics?.textScale ?: 1f
+        val typography = MaterialTheme.typography
+        val density = LocalDensity.current
+        fun TextStyle.measuredLineHeightDp(): Dp = with(density) {
+            if (lineHeight.isSpecified) lineHeight.toDp() else fontSize.toDp() * 1.5f
+        }
         val synopsisMaxLines = immersiveBudget?.synopsisMaxLines
+            ?: adaptiveMetrics?.let { metrics ->
+                adaptiveHeroSynopsisMaxLines(
+                    metrics = metrics,
+                    logoHeight = metrics.logoMaxHeight,
+                    hasCast = castRowShown,
+                    hasGenreLine = genreRowShown,
+                    hasRatings = ratings.isNotEmpty() || hasMusicFacts,
+                    hasFooter = hasFooter,
+                    genreLineHeight = typography.titleMedium.scaledBy(textScale).measuredLineHeightDp(),
+                    ratingsLineHeight = typography.titleSmall.scaledBy(textScale).measuredLineHeightDp(),
+                    footerLineHeight = maxOf(
+                        typography.labelLarge.scaledBy(textScale).measuredLineHeightDp(),
+                        QualityBadgeArt.INLINE_HEIGHT * textScale,
+                    ),
+                    synopsisLineHeight = typography.bodyLarge.scaledBy(textScale).measuredLineHeightDp(),
+                )
+            }
             ?: (HeroSynopsisMaxLines * sizeScale).toInt().coerceIn(HeroSynopsisMaxLines, HeroSynopsisMaxLines + 2)
         Column(
             modifier = Modifier
@@ -2573,40 +2959,50 @@ private fun DesktopHeroContentBlock(
                 .secondaryClick(secondaryClickAction),
             horizontalAlignment = Alignment.Start,
         ) {
-            val cast = heroDisplayCast(
-                item = item,
-                maxCount = 3,
-            )
-            val logoSlotModifier = if (immersiveBudget != null) {
-                // The weight hands the slot whatever the fixed rows leave; heightIn caps that at the
-                // natural slot height, and fillMaxHeight takes all of the capped room — without it
-                // the slot wraps a two-line title and leaves the leftover blank (measured: 64dp
-                // slot, 57dp unused). fill = false so the slot can stop short of the leftover at
-                // its natural height; the min is soft on purpose — a hard one is exactly the
-                // overflow this exists to prevent.
-                Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .heightIn(
-                        min = IMMERSIVE_HERO_LOGO_SLOT_MIN_HEIGHT,
-                        max = desktopHeroLogoSlotHeight(layout),
-                    )
-                    .fillMaxHeight()
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .height(desktopHeroLogoSlotHeight(layout))
+            val logoSlotModifier = when {
+                immersiveBudget != null -> {
+                    // The weight hands the slot whatever the fixed rows leave; heightIn caps that at the
+                    // natural slot height, and fillMaxHeight takes all of the capped room — without it
+                    // the slot wraps a two-line title and leaves the leftover blank (measured: 64dp
+                    // slot, 57dp unused). fill = false so the slot can stop short of the leftover at
+                    // its natural height; the min is soft on purpose — a hard one is exactly the
+                    // overflow this exists to prevent.
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(
+                            min = IMMERSIVE_HERO_LOGO_SLOT_MIN_HEIGHT,
+                            max = desktopHeroLogoSlotHeight(layout),
+                        )
+                        .fillMaxHeight()
+                }
+                adaptiveMetrics != null -> {
+                    // Adaptive gives every logo the same slot and centres it there (see
+                    // AdaptiveHeroMetrics), so the rows below start at the same place for every title.
+                    Modifier
+                        .fillMaxWidth()
+                        .height(adaptiveMetrics.logoMaxHeight)
+                }
+                else -> {
+                    Modifier
+                        .fillMaxWidth()
+                        .height(desktopHeroLogoSlotHeight(layout))
+                }
             }
 
-            if (logoUrl != null && item.type.startsWith(com.nuvio.app.features.home.MUSIC_HERO_TYPE_PREFIX) &&
-                // An artist's name logo is drawn like a film's (the branch below); only artwork gets the lockup.
-                !com.nuvio.app.features.music.home.MusicHeroLogos.isNameLogo(logoUrl)
-            ) {
+            if (isMusicArtworkLogo) {
                 // fork:music-search - a music result's "logo" is its artwork (a cover is no title on its own): the picture
                 // in the logo slot with the name under it, within the slot's height so nothing below moves.
                 androidx.compose.foundation.layout.Column(
                     modifier = logoSlotModifier,
-                    verticalArrangement = Arrangement.spacedBy(10.dp, if (immersiveBudget != null) Alignment.Bottom else Alignment.CenterVertically),
+                    verticalArrangement = Arrangement.spacedBy(
+                        10.dp,
+                        when {
+                            immersiveBudget != null -> Alignment.Bottom
+                            adaptiveMetrics != null -> Alignment.Top
+                            else -> Alignment.CenterVertically
+                        },
+                    ),
                     horizontalAlignment = Alignment.Start,
                 ) {
                     val disc = com.nuvio.app.features.music.home.MusicHeroLogos.discFor(logoUrl)
@@ -2647,13 +3043,24 @@ private fun DesktopHeroContentBlock(
                     )
                 }
             } else if (logoUrl != null) {
-                // Adaptive and Basic centre the logo in the space above the cast row, so a wide,
-                // short logo no longer sits on the cast with the space above it empty, and a tall
-                // one grows evenly both ways. TV Mode keeps it on the cast row: its slot is a
-                // weighted remainder whose height varies with the rows below, and a centred logo
-                // would drift with it. The margins are trimmed first (rememberHeroLogoModel), or
-                // a logo's baked-in padding would decide its position instead.
-                val logoAlignment = if (immersiveBudget != null) Alignment.BottomStart else Alignment.CenterStart
+                // Basic and Adaptive centre it in a fixed slot above the cast row (a tall logo fills
+                // the slot to its top, a thin one sits mid-slot); TV Mode keeps it on the cast row
+                // because its weighted remainder varies with the rows below.
+                val logoAlignment = when {
+                    immersiveBudget != null -> Alignment.BottomStart
+                    else -> Alignment.CenterStart
+                }
+                // fork:logo-weight - a stacked, near-square logo (Night of the Living Dead) is a narrow block at
+                // the left beside the wide one-line logos, so it is centred over the genre line (stackedHeroLogoBox).
+                // It keeps to the slot: growing past it ran into TV Mode's cast panel and off the top in Adaptive. Its shape is only known once loaded, so it is
+                // not drawn until then (nor, while the genre line is coming, before that line's width is known),
+                // and the shape is remembered by URL so the same title shows at once next time.
+                // Adaptive instead centres every logo on one fixed point (adaptiveHeroLogoBox), so the
+                // stacked-logo rule is not used there.
+                val adaptiveLogo = adaptiveMetrics != null
+                val stackedLogo = !adaptiveLogo && logoAspect > 0f && logoAspect < HERO_STACKED_LOGO_ASPECT
+                val logoWidthFraction = adaptiveMetrics?.logoWidthFraction ?: desktopHeroLogoWidthFraction(layout)
+                val logoBottomAligned = immersiveBudget != null
                 Box(
                     modifier = logoSlotModifier,
                     contentAlignment = logoAlignment,
@@ -2662,11 +3069,54 @@ private fun DesktopHeroContentBlock(
                         model = rememberHeroLogoModel(logoUrl),
                         contentDescription = item.name,
                         modifier = Modifier
-                            .fillMaxWidth(desktopHeroLogoWidthFraction(layout))
-                            .fillMaxHeight(),
+                            .graphicsLayer {
+                                alpha = if (logoAspect > 0f && (!stackedLogo || !genreRowShown || genreRowWidthPx > 0)) 1f else 0f
+                            }
+                            .then(
+                                if (adaptiveLogo && logoAspect > 0f) {
+                                    Modifier.layout { measurable, constraints ->
+                                        val box = adaptiveHeroLogoBox(
+                                            aspectRatio = logoAspect,
+                                            maxLogoWidth = constraints.maxWidth * logoWidthFraction,
+                                            slotHeight = constraints.maxHeight.toFloat(),
+                                        )
+                                        val placeable = measurable.measure(
+                                            Constraints.fixed(box.width.roundToInt().coerceAtLeast(1), box.height.roundToInt().coerceAtLeast(1)),
+                                        )
+                                        layout(constraints.maxWidth, constraints.maxHeight) {
+                                            placeable.place(box.x.roundToInt(), box.y.roundToInt())
+                                        }
+                                    }
+                                } else if (stackedLogo) {
+                                    Modifier.layout { measurable, constraints ->
+                                        val box = stackedHeroLogoBox(
+                                            aspectRatio = logoAspect,
+                                            maxLogoWidth = constraints.maxWidth * logoWidthFraction,
+                                            slotHeight = constraints.maxHeight.toFloat(),
+                                            centreWidth = genreRowWidthPx.toFloat(),
+                                            bottomAligned = logoBottomAligned,
+                                        )
+                                        val placeable = measurable.measure(
+                                            Constraints.fixed(box.width.roundToInt().coerceAtLeast(1), box.height.roundToInt().coerceAtLeast(1)),
+                                        )
+                                        layout(constraints.maxWidth, constraints.maxHeight) {
+                                            placeable.place(box.x.roundToInt(), box.y.roundToInt())
+                                        }
+                                    }
+                                } else {
+                                    Modifier.fillMaxWidth(logoWidthFraction).fillMaxHeight()
+                                },
+                            ),
                         alignment = logoAlignment,
                         contentScale = ContentScale.Fit,
                         clipToBounds = false,
+                        onSuccess = { state ->
+                            val size = state.painter.intrinsicSize
+                            if (size.width > 0f && size.height > 0f) {
+                                logoAspect = size.width / size.height
+                                HeroLogoAspects.put(logoUrl, logoAspect)
+                            }
+                        },
                         onError = { state ->
                             heroImageLog.w(state.result.throwable) {
                                 "Hero logo failed; showing title: ${logoUrl.safeImageUrlForLog()}"
@@ -2676,23 +3126,35 @@ private fun DesktopHeroContentBlock(
                     )
                 }
             } else {
-                // Same fixed-height slot and the same alignment as the logo branch above (centred in
-                // Adaptive and Basic, on the cast row in TV Mode), so the title sits where a logo
-                // would — otherwise it reads as misplaced next to items that have one, and the
-                // slot height still keeps everything below it (cast, genre line, description) put.
+                // Same slot and alignment as the logo branch above (centred in Basic and Adaptive,
+                // bottom in TV Mode), so a title without a logo weighs the same as one with.
                 Box(
                     modifier = logoSlotModifier,
-                    contentAlignment = if (immersiveBudget != null) Alignment.BottomStart else Alignment.CenterStart,
+                    contentAlignment = when {
+                        immersiveBudget != null -> Alignment.BottomStart
+                        else -> Alignment.CenterStart
+                    },
                 ) {
                     // Third state: the item is a pre-enrichment copy whose logo has not been decided
                     // yet, so the title would only be painted for the moment it takes the logo to
                     // arrive and then replaced. Hold the slot empty instead. The slot keeps its height
                     // either way, so resolving into a logo or into the title causes no layout shift.
                     if (!item.heroMetadataPending) {
+                        val titleStyle = if (adaptiveMetrics != null && adaptiveMetrics.logoMaxHeight < 96.dp) {
+                            MaterialTheme.typography.headlineLarge
+                                .scaledBy(textScale)
+                                .copy(shadow = HeroPolishedTextShadow)
+                        } else if (adaptiveMetrics != null) {
+                            MaterialTheme.typography.displayMedium
+                                .scaledBy(textScale)
+                                .copy(shadow = HeroPolishedTextShadow)
+                        } else {
+                            MaterialTheme.typography.displayMedium
+                        }
                         Text(
                             text = item.name,
                             modifier = Modifier.fillMaxWidth(),
-                            style = MaterialTheme.typography.displayMedium,
+                            style = titleStyle,
                             color = MaterialTheme.colorScheme.onBackground,
                             fontWeight = FontWeight.Black,
                             textAlign = TextAlign.Start,
@@ -2709,27 +3171,35 @@ private fun DesktopHeroContentBlock(
             // genres, ratings or synopsis, then repaint complete a few frames later. The backdrop, the
             // fixed-height logo slot and the action buttons are outside the gate and always render, so
             // the hero is never empty and never changes height.
-            if (!item.heroMetadataPending &&
-                !showExtendedMetadata &&
-                (cast.isNotEmpty() || production.isNotEmpty())
-            ) {
-                Spacer(modifier = Modifier.height(14.dp * sizeScale))
+            if (castRowShown) {
+                val portraitSize = adaptiveMetrics?.portraitSize ?: heroCastRowPortraitSize(sizeScale)
+                Spacer(modifier = Modifier.height(adaptiveMetrics?.gapLogoToNext ?: (14.dp * sizeScale)))
                 if (
                     allowProductionHotkeySwap &&
                     peoplePanelTab == HeroPeoplePanelTab.Production &&
                     production.isNotEmpty()
                 ) {
-                    HeroProductionRow(production, onCastClick = onCastClick)
+                    HeroProductionRow(
+                        production = production,
+                        onCastClick = onCastClick,
+                        imageSize = portraitSize,
+                        chipGap = adaptiveMetrics?.castChipGap ?: 14.dp,
+                        textScale = textScale,
+                        polished = adaptiveMetrics != null,
+                    )
                 } else {
                     HeroCastRow(
-                        cast,
+                        cast = cast,
                         onCastClick = onCastClick,
-                        // Portraits grow with the hero too, into the room the raised content leaves.
-                        imageSize = (HeroCastPortraitSize * sizeScale * HeroCastPortraitGrowth)
-                            .coerceIn(HeroCastPortraitSize, HeroCastPortraitMaxSize),
+                        imageSize = portraitSize,
+                        chipGap = adaptiveMetrics?.castChipGap ?: 14.dp,
+                        textScale = textScale,
+                        polished = adaptiveMetrics != null,
                     )
                 }
-                Spacer(modifier = Modifier.height(2.dp))
+                if (adaptiveMetrics == null) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                }
             }
 
             // With the quality badges on, the meta line splits in two the way the streaming apps lay it
@@ -2738,41 +3208,63 @@ private fun DesktopHeroContentBlock(
             // overran the line on titles with three genres, a long release string and a quality set
             // beside them. With the badges off there is nothing to make room for, so the year and
             // runtime stay on the genre line and the footer disappears entirely.
-            val ageRating = item.ageRating?.trim()?.takeIf { it.isNotBlank() }
-            val genreParts = desktopHeroGenreParts(
-                item = item,
-                showExtendedMetadata = showExtendedMetadata,
-                showReleaseMetadata = showReleaseMetadata && !qualityBadgesEnabled,
-                includeAgeRating = false,
-            )
-            if (!item.heroMetadataPending && (genreParts.isNotEmpty() || ageRating != null)) {
-                Spacer(modifier = Modifier.height(14.dp * sizeScale))
+            if (genreRowShown) {
+                val genreTopGap = when {
+                    adaptiveMetrics != null && castRowShown -> adaptiveMetrics.gapCastToMeta
+                    adaptiveMetrics != null -> adaptiveMetrics.gapLogoToNext
+                    else -> 14.dp * sizeScale
+                }
+                Spacer(modifier = Modifier.height(genreTopGap))
                 Row(
+                    modifier = Modifier.onSizeChanged { genreRowWidthPx = it.width },
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp * textScale),
                 ) {
                     if (genreParts.isNotEmpty()) {
                         HeroGenreLine(
                             parts = genreParts,
                             keywords = keywords,
                             interests = interests,
+                            tagKey = "${item.type}:${item.id}",
+                            polished = adaptiveMetrics != null,
+                            textScale = textScale,
                             modifier = Modifier.weight(1f, fill = false),
                         )
                     }
-                    ageRating?.let { rating -> HeroAgeRatingBadge(text = rating) }
+                    ageRating?.let { rating ->
+                        HeroAgeRatingBadge(
+                            text = rating,
+                            polished = adaptiveMetrics != null,
+                            textScale = textScale,
+                        )
+                    }
                 }
             }
 
             if (!item.heroMetadataPending) {
-                HomeHeroRatingsRow(ratings = ratings)
+                val ratingsTopGap = when {
+                    adaptiveMetrics != null && genreRowShown -> adaptiveMetrics.gapMetaToRatings
+                    adaptiveMetrics != null && castRowShown -> adaptiveMetrics.gapCastToMeta
+                    adaptiveMetrics != null -> adaptiveMetrics.gapLogoToNext
+                    else -> 14.dp
+                }
+                HomeHeroRatingsRow(ratings = ratings, topGap = ratingsTopGap, scale = textScale)
                 // fork:music-search - a song's or record's facts (year, tempo, label, length) in the ratings' place.
                 if (item.type.startsWith(com.nuvio.app.features.home.MUSIC_HERO_TYPE_PREFIX)) {
                     com.nuvio.app.features.music.home.MusicHeroLogos.factsFor(item.id)?.let { facts ->
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(ratingsTopGap))
                         Text(
                             text = facts,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                            style = if (adaptiveMetrics != null) {
+                                MaterialTheme.typography.titleSmall
+                                    .scaledBy(textScale)
+                                    .copy(shadow = HeroPolishedTextShadow)
+                            } else {
+                                MaterialTheme.typography.titleSmall
+                            },
+                            color = MaterialTheme.colorScheme.onBackground.copy(
+                                alpha = if (adaptiveMetrics != null) 0.86f else 0.78f,
+                            ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -2784,12 +3276,14 @@ private fun DesktopHeroContentBlock(
                     ?.trim()
                     ?.takeIf { it.isNotBlank() }
                     ?.let { description ->
-                        Spacer(modifier = Modifier.height(16.dp * sizeScale))
+                        Spacer(modifier = Modifier.height(adaptiveMetrics?.gapRatingsToSynopsis ?: (16.dp * sizeScale)))
                         HeroSynopsis(
                             text = description,
                             resetKey = "${item.type}:${item.id}",
                             autoScroll = synopsisAutoScroll,
                             maxLines = synopsisMaxLines,
+                            polished = adaptiveMetrics != null,
+                            textScale = textScale,
                         )
                     }
 
@@ -2799,6 +3293,9 @@ private fun DesktopHeroContentBlock(
                     // Nothing to put down here when the badges are off: the year and runtime went back
                     // onto the genre line above.
                     showReleaseMetadata = showReleaseMetadata && qualityBadgesEnabled,
+                    topGap = adaptiveMetrics?.gapSynopsisToFooter ?: 14.dp,
+                    polished = adaptiveMetrics != null,
+                    textScale = textScale,
                 )
             }
 
@@ -2906,9 +3403,12 @@ private fun HeroSynopsis(
     autoScroll: Boolean,
     modifier: Modifier = Modifier,
     maxLines: Int = HeroSynopsisMaxLines,
+    polished: Boolean = false,
+    textScale: Float = 1f,
 ) {
-    val style = MaterialTheme.typography.bodyLarge
-    val color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.82f)
+    val baseStyle = MaterialTheme.typography.bodyLarge.scaledBy(textScale)
+    val style = if (polished) baseStyle.copy(shadow = HeroPolishedTextShadow) else baseStyle
+    val color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (polished) 0.86f else 0.82f)
     val density = LocalDensity.current
     val scrollState = remember(resetKey) { ScrollState(0) }
 
@@ -2925,7 +3425,7 @@ private fun HeroSynopsis(
         }
         lineHeight * maxLines
     }
-    var windowHeight by remember(resetKey) { mutableStateOf(estimatedWindowHeight) }
+    var windowHeight by remember(resetKey, maxLines, textScale) { mutableStateOf(estimatedWindowHeight) }
 
     val overflowPx = scrollState.maxValue.takeIf { it != Int.MAX_VALUE } ?: 0
     val hasOverflow = overflowPx > 0
@@ -3162,21 +3662,27 @@ private fun HeroProductionGrid(
 private fun HeroProductionRow(
     production: List<HeroProductionCredit>,
     onCastClick: ((HeroCastMember) -> Unit)?,
+    imageSize: Dp = HeroCastPortraitSize,
+    chipGap: Dp = 14.dp,
+    textScale: Float = 1f,
+    polished: Boolean = false,
 ) {
     val visible = production
         .sortedBy { it.role.isHeroCompanyRole() }
         .take(3)
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(chipGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         visible.forEach { credit ->
             HeroProductionChip(
                 credit = credit,
                 modifier = Modifier.weight(1f, fill = false),
-                imageSize = 34.dp,
+                imageSize = imageSize,
                 textFillsWidth = false,
+                textScale = textScale,
+                polished = polished,
                 onCastClick = onCastClick,
             )
         }
@@ -3187,8 +3693,10 @@ private fun HeroProductionRow(
 private fun HeroProductionChip(
     credit: HeroProductionCredit,
     modifier: Modifier = Modifier,
-    imageSize: Dp = 52.dp,
+    imageSize: Dp = IMMERSIVE_HERO_PEOPLE_CHIP_SIZE,
     textFillsWidth: Boolean = true,
+    textScale: Float = 1f,
+    polished: Boolean = false,
     onCastClick: ((HeroCastMember) -> Unit)? = null,
 ) {
     val isCompanyLogo = credit.role.isHeroCompanyRole()
@@ -3222,7 +3730,14 @@ private fun HeroProductionChip(
             modifier = Modifier
                 .size(imageSize)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.12f)),
+                .background(Color.White.copy(alpha = 0.12f))
+                .then(
+                    if (polished) {
+                        Modifier.border(BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)), CircleShape)
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             if (!credit.imageUrl.isNullOrBlank()) {
@@ -3253,19 +3768,23 @@ private fun HeroProductionChip(
         ) {
             Text(
                 text = credit.label,
-                style = if (imageSize >= 48.dp) {
+                style = (if (polished) {
+                    MaterialTheme.typography.bodyMedium.scaledBy(textScale)
+                } else if (imageSize >= 48.dp) {
                     MaterialTheme.typography.bodyLarge
                 } else {
                     MaterialTheme.typography.bodyMedium
-                },
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.82f),
+                }).let { if (polished) it.copy(shadow = HeroPolishedTextShadow) else it },
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (polished) 0.88f else 0.82f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = credit.role,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.52f),
+                style = MaterialTheme.typography.labelMedium.let {
+                    if (polished) it.scaledBy(textScale).copy(shadow = HeroPolishedTextShadow) else it
+                },
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (polished) 0.62f else 0.52f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -3292,7 +3811,7 @@ private fun HeroCastGrid(
                     HeroCastChip(
                         person = person,
                         modifier = Modifier.weight(1f),
-                        imageSize = 52.dp,
+                        imageSize = IMMERSIVE_HERO_PEOPLE_CHIP_SIZE,
                         onCastClick = onCastClick,
                     )
                 }
@@ -3305,7 +3824,7 @@ private fun HeroCastGrid(
 }
 
 @Composable
-private fun HeroCastPortraitPreloader(cast: List<HeroCastMember>) {
+private fun HeroCastPortraitPreloader(cast: List<HeroCastMember>, portraitSize: Dp) {
     val photoUrls = cast
         .mapNotNull { person -> person.photo?.takeIf(String::isNotBlank) }
         .distinct()
@@ -3314,19 +3833,19 @@ private fun HeroCastPortraitPreloader(cast: List<HeroCastMember>) {
 
     val context = LocalPlatformContext.current
     val density = LocalDensity.current
-    // Both hero layouts use one of these portrait sizes. Match their requests, including DPI,
-    // without retaining hidden image components or decoding the original portrait resolution.
-    val portraitSizes = with(density) { listOf(34.dp.roundToPx(), 52.dp.roundToPx()).distinct() }
-    DisposableEffect(context, photoUrls, portraitSizes) {
+    // Only the size this hero mode draws, including DPI, so its portraits are found in memory.
+    // Preloading both sizes doubled the decodes landing on Home's first frames (48 at once,
+    // 2026-11-24 startup report), and the old 34dp one never matched the row, which has drawn
+    // larger portraits since they started growing with the hero.
+    val portraitPx = with(density) { portraitSize.roundToPx() }
+    DisposableEffect(context, photoUrls, portraitPx) {
         val loader = SingletonImageLoader.get(context)
-        val requests = photoUrls.flatMap { url ->
-            portraitSizes.map { size ->
-                loader.enqueue(ImageRequest.Builder(context)
-                    .data(url)
-                    .scale(Scale.FILL)
-                    .nuvioArtworkRequestSize(size, size)
-                    .build())
-            }
+        val requests = photoUrls.map { url ->
+            loader.enqueue(ImageRequest.Builder(context)
+                .data(url)
+                .scale(Scale.FILL)
+                .nuvioArtworkRequestSize(portraitPx, portraitPx)
+                .build())
         }
         onDispose { requests.forEach { it.dispose() } }
     }
@@ -3337,10 +3856,13 @@ private fun HeroCastRow(
     cast: List<HeroCastMember>,
     onCastClick: ((HeroCastMember) -> Unit)?,
     imageSize: Dp = HeroCastPortraitSize,
+    chipGap: Dp = 14.dp,
+    textScale: Float = 1f,
+    polished: Boolean = false,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(chipGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         cast.forEach { person ->
@@ -3348,6 +3870,8 @@ private fun HeroCastRow(
                 person = person,
                 modifier = Modifier.weight(1f, fill = false),
                 imageSize = imageSize,
+                textScale = textScale,
+                polished = polished,
                 onCastClick = onCastClick,
             )
         }
@@ -3359,6 +3883,8 @@ private fun HeroCastChip(
     person: HeroCastMember,
     modifier: Modifier = Modifier,
     imageSize: Dp,
+    textScale: Float = 1f,
+    polished: Boolean = false,
     onCastClick: ((HeroCastMember) -> Unit)?,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -3388,7 +3914,14 @@ private fun HeroCastChip(
             modifier = Modifier
                 .size(imageSize)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .then(
+                    if (polished) {
+                        Modifier.border(BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)), CircleShape)
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             if (!person.photo.isNullOrBlank()) {
@@ -3419,12 +3952,14 @@ private fun HeroCastChip(
         }
         Text(
             text = person.name,
-            style = if (imageSize >= 48.dp) {
+            style = (if (polished) {
+                MaterialTheme.typography.bodyMedium.scaledBy(textScale)
+            } else if (imageSize >= 48.dp) {
                 MaterialTheme.typography.bodyLarge
             } else {
                 MaterialTheme.typography.bodyMedium
-            },
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+            }).let { if (polished) it.copy(shadow = HeroPolishedTextShadow) else it },
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (polished) 0.86f else 0.78f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -3541,17 +4076,31 @@ private val heroCrewRoleMarkers = listOf(
 
 /** Outlined age rating beside the genres, matching the badge the details header already uses. */
 @Composable
-private fun HeroAgeRatingBadge(text: String) {
-    val color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.76f)
+private fun HeroAgeRatingBadge(
+    text: String,
+    polished: Boolean = false,
+    textScale: Float = 1f,
+) {
+    val color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (polished) 0.90f else 0.76f)
     Box(
         modifier = Modifier
-            .border(BorderStroke(1.dp, color.copy(alpha = 0.55f)), RoundedCornerShape(4.dp))
-            .padding(horizontal = 6.dp, vertical = 1.dp),
+            .then(
+                if (polished) {
+                    Modifier.background(Color.Black.copy(alpha = 0.24f), RoundedCornerShape(4.dp))
+                } else {
+                    Modifier
+                },
+            )
+            .border(
+                BorderStroke(1.dp, color.copy(alpha = if (polished) 0.45f else 0.55f)),
+                RoundedCornerShape(4.dp),
+            )
+            .padding(horizontal = 6.dp * textScale, vertical = 1.dp * textScale),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.scaledBy(textScale),
             color = color,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -3573,6 +4122,9 @@ private fun HeroReleaseFooter(
     item: MetaPreview,
     highlights: List<QualityHighlight>,
     showReleaseMetadata: Boolean,
+    topGap: Dp = 14.dp,
+    polished: Boolean = false,
+    textScale: Float = 1f,
 ) {
     val releaseText = if (showReleaseMetadata) {
         listOfNotNull(
@@ -3584,16 +4136,18 @@ private fun HeroReleaseFooter(
     }
     if (releaseText.isBlank() && highlights.isEmpty()) return
 
-    Spacer(modifier = Modifier.height(14.dp))
+    Spacer(modifier = Modifier.height(topGap))
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp * textScale),
     ) {
         if (releaseText.isNotBlank()) {
             Text(
                 text = releaseText,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.76f),
+                style = MaterialTheme.typography.labelLarge.scaledBy(textScale).let {
+                    if (polished) it.copy(shadow = HeroPolishedTextShadow) else it
+                },
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (polished) 0.84f else 0.76f),
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -3604,10 +4158,14 @@ private fun HeroReleaseFooter(
 }
 
 @Composable
-private fun HomeHeroRatingsRow(ratings: List<MetaExternalRating>) {
+private fun HomeHeroRatingsRow(
+    ratings: List<MetaExternalRating>,
+    topGap: Dp = 14.dp,
+    scale: Float = 1f,
+) {
     if (ratings.isNotEmpty()) {
-        Spacer(modifier = Modifier.height(14.dp))
-        RatingsRow(ratings = ratings)
+        Spacer(modifier = Modifier.height(topGap))
+        RatingsRow(ratings = ratings, scale = scale)
     }
 }
 
@@ -3621,6 +4179,80 @@ internal fun desktopHeroLogoWidthFraction(layout: HomeHeroLayout): Float {
     // most of the growth, and a full-rate width bump would run a wide logo off the content column.
     val scaled = base * (1f + (layout.heroHeightScale - 1f) * 0.6f)
     return scaled.coerceIn(0.4f, 0.95f)
+}
+
+/** fork:logo-weight - where a stacked logo is drawn in its slot, in px. */
+internal data class HeroLogoBox(val x: Float, val y: Float, val width: Float, val height: Float)
+
+/**
+ * Where an Adaptive logo of [aspectRatio] is drawn in its slot, in px: as large as fits in
+ * [maxLogoWidth] by [slotHeight], centred on the middle of that area. The centre never moves, so a
+ * bigger logo grows out from it in all four directions and a small one sits on the same spot.
+ */
+internal fun adaptiveHeroLogoBox(
+    aspectRatio: Float,
+    maxLogoWidth: Float,
+    slotHeight: Float,
+): HeroLogoBox {
+    var height = slotHeight
+    var width = height * aspectRatio
+    if (width > maxLogoWidth && maxLogoWidth > 0f) {
+        width = maxLogoWidth
+        height = width / aspectRatio
+    }
+    return HeroLogoBox(
+        x = (maxLogoWidth - width).coerceAtLeast(0f) / 2f,
+        y = (slotHeight - height) / 2f,
+        width = width,
+        height = height,
+    )
+}
+
+/** Logos narrower than this (width / height, trimmed) are "stacked" and get [stackedHeroLogoBox]. */
+internal const val HERO_STACKED_LOGO_ASPECT = 2f
+
+/**
+ * fork:logo-weight - a stacked logo of [aspectRatio] fitted to a slot [slotHeight] tall whose logos may be
+ * [maxLogoWidth] wide, centred over the first [centreWidth] px (the genre line), or at the start when that
+ * is unknown (0) or narrower than the logo. On the slot's bottom in TV Mode ([bottomAligned]), else centred
+ * in it, as the other logos are.
+ */
+internal fun stackedHeroLogoBox(
+    aspectRatio: Float,
+    maxLogoWidth: Float,
+    slotHeight: Float,
+    centreWidth: Float,
+    bottomAligned: Boolean,
+    topAligned: Boolean = false,
+): HeroLogoBox {
+    var height = slotHeight
+    var width = height * aspectRatio
+    if (width > maxLogoWidth && maxLogoWidth > 0f) {
+        width = maxLogoWidth
+        height = width / aspectRatio
+    }
+    val x = if (centreWidth > width) (centreWidth - width) / 2f else 0f
+    val y = when {
+        bottomAligned -> slotHeight - height
+        topAligned -> 0f
+        else -> (slotHeight - height) / 2f
+    }
+    return HeroLogoBox(x, y, width, height)
+}
+
+/** fork:logo-weight - logo shapes by URL, so a title seen before is laid out right on its first frame. */
+internal object HeroLogoAspects {
+    private const val MAX = 512
+    private val aspects = LinkedHashMap<String, Float>()
+
+    fun get(url: String): Float? = synchronized(aspects) { aspects[url] }
+
+    fun put(url: String, aspect: Float) {
+        synchronized(aspects) {
+            aspects[url] = aspect
+            if (aspects.size > MAX) aspects.remove(aspects.keys.first())
+        }
+    }
 }
 
 internal fun desktopHeroLogoSlotHeight(layout: HomeHeroLayout): Dp {
@@ -3727,32 +4359,49 @@ private fun HeroGenreLine(
     parts: List<HeroGenrePart>,
     keywords: List<String>,
     interests: List<ImdbInterest>,
+    /**
+     * The title, for [HeroLineTagMemory]: the extra tags are picked once, from whatever keywords and IMDb interests
+     * are loaded when the line first shows, and kept for that title for the session. Picked again as each source
+     * landed, they changed a moment after appearing (2026-11-24). Null picks them afresh each time.
+     */
+    tagKey: String? = null,
+    polished: Boolean = false,
+    textScale: Float = 1f,
     modifier: Modifier = Modifier,
 ) {
     val genres = parts.mapNotNull { it.genre }
     val card = GenreSubgenres.card(genres, interests, keywords)
     // A couple of the card's tags join the genres on the line (deduplicated against them), right after the last
     // genre and with the same hover, so the most telling ones are seen without hovering.
-    val shownParts = remember(parts, card) {
+    val shownParts = remember(parts, card, tagKey) {
         // Not beside an episode (a Continue watching or Next up item: "S12E7 • Borders and Boundaries"): the line has
         // no room for both, and the tags pushed the episode title into an ellipsis (Nov 16).
         val showsEpisode = parts.any { it.genre == null && HeroEpisodeCode.containsMatchIn(it.text) }
-        val tags = if (showsEpisode) emptyList() else GenreSubgenres.lineTags(card, genres).map { HeroGenrePart(it, genre = it) }
+        val picked = if (tagKey == null) {
+            GenreSubgenres.lineTags(card, genres)
+        } else {
+            // Still deduplicated against the genres shown now, should those have changed since.
+            HeroLineTagMemory.getOrPut(tagKey) { GenreSubgenres.lineTags(card, genres) }
+                .filterNot { tag -> genres.any { it.equals(tag, ignoreCase = true) } }
+        }
+        val tags = if (showsEpisode) emptyList() else picked.map { HeroGenrePart(it, genre = it) }
         val afterGenres = parts.indexOfLast { it.genre != null } + 1
         if (tags.isEmpty() || afterGenres == 0) parts else parts.take(afterGenres) + tags + parts.drop(afterGenres)
     }
     val tagCount = shownParts.size - parts.size
-    val style = MaterialTheme.typography.titleMedium
-    val color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.76f)
+    val baseStyle = MaterialTheme.typography.titleMedium.scaledBy(textScale)
+    val style = if (polished) baseStyle.copy(shadow = HeroPolishedTextShadow) else baseStyle
+    val color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (polished) 0.92f else 0.76f)
+    val separatorColor = MaterialTheme.colorScheme.onBackground.copy(alpha = if (polished) 0.52f else 0.76f)
     val measurer = rememberTextMeasurer()
     BoxWithConstraints(modifier = modifier) {
     // The tags are extras: when the line is too long they go first, the last one first. Only the
     // last part may shrink, and that was the runtime: with five genres and tags it shrank to
     // nothing, leaving a "•" with the age badge far past it (Midsommar, Nov 18).
     val maxWidthPx = constraints.maxWidth
-    val fittedParts = remember(shownParts, maxWidthPx, style) {
+    val fittedParts = remember(shownParts, maxWidthPx, baseStyle) {
         if (tagCount <= 0 || maxWidthPx == Constraints.Infinity) return@remember shownParts
-        val measured = style.copy(fontWeight = FontWeight.SemiBold)
+        val measured = baseStyle.copy(fontWeight = FontWeight.SemiBold)
         fun width(text: String) = measurer.measure(text, measured, maxLines = 1).size.width
         val firstTag = parts.indexOfLast { it.genre != null } + 1 // Where the tags were put in.
         val keep = heroLineTagsThatFit(
@@ -3770,7 +4419,7 @@ private fun HeroGenreLine(
                 Text(
                     text = " • ",
                     style = style,
-                    color = color,
+                    color = separatorColor,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
@@ -4053,6 +4702,7 @@ private fun BoxScope.heroDiscoveryMedalOverlayModifier(
                 .padding(bottom = HERO_DISCOVERY_MEDAL_EDGE_PADDING)
         }
 
+        HeroBadgePlacement.TopCenter,
         HeroBadgePlacement.TopRightHorizontal,
         HeroBadgePlacement.TopRightVertical -> Modifier
             .align(Alignment.TopEnd)
@@ -4060,7 +4710,7 @@ private fun BoxScope.heroDiscoveryMedalOverlayModifier(
             .fillMaxWidth(HERO_BACKDROP_WIDTH_FRACTION)
             .padding(
                 top = HERO_DISCOVERY_MEDAL_TOP_PADDING,
-                end = HERO_DISCOVERY_MEDAL_EDGE_PADDING,
+                end = if (placement == HeroBadgePlacement.TopCenter) 0.dp else HERO_DISCOVERY_MEDAL_EDGE_PADDING,
             )
     }
 
@@ -4074,6 +4724,8 @@ internal const val HeroBackdropCentreFraction = 1f - HERO_BACKDROP_WIDTH_FRACTIO
 private fun HeroBadgePlacement.heroDiscoveryMedalAlignment(): Alignment =
     when (this) {
         HeroBadgePlacement.BottomBackdrop -> Alignment.BottomCenter
+        // Centred on the backdrop region, as Bottom of backdrop is, so the two line up.
+        HeroBadgePlacement.TopCenter -> Alignment.TopCenter
         HeroBadgePlacement.TopRightHorizontal,
         HeroBadgePlacement.TopRightVertical -> Alignment.TopEnd
     }
@@ -4108,6 +4760,7 @@ internal fun HeroDiscoveryBadgeStrip(
         }
 
         HeroBadgePlacement.BottomBackdrop,
+        HeroBadgePlacement.TopCenter,
         HeroBadgePlacement.TopRightHorizontal -> Row(
             modifier = modifier,
             horizontalArrangement = Arrangement.spacedBy(medalGap),

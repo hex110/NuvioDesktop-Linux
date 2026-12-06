@@ -535,7 +535,7 @@ private fun NativePlayerSurface(
                     KeyEvent.VK_2, KeyEvent.VK_NUMPAD2 -> PostShowKey.Option2
                     KeyEvent.VK_3, KeyEvent.VK_NUMPAD3 -> PostShowKey.Option3
                     KeyEvent.VK_4, KeyEvent.VK_NUMPAD4 -> PostShowKey.Option4
-                    AppShortcutsRepository.keyCode(AppShortcutAction.DismissOverlay) -> PostShowKey.Back
+                    KeyEvent.VK_ESCAPE -> PostShowKey.Back
                     AppShortcutsRepository.keyCode(AppShortcutAction.SelectFocused) -> PostShowKey.Select
                     else -> when (PlayerShortcutsRepository.actionForKeyCode(event.keyCode)) {
                         PlayerShortcutAction.PlayPause, PlayerShortcutAction.AlternatePlayPause -> PostShowKey.Select
@@ -558,7 +558,7 @@ private fun NativePlayerSurface(
                 KeyEvent.VK_LEFT -> "ArrowLeft"
                 KeyEvent.VK_RIGHT -> "ArrowRight"
                 AppShortcutsRepository.keyCode(AppShortcutAction.SelectFocused) -> "Enter"
-                AppShortcutsRepository.keyCode(AppShortcutAction.DismissOverlay) -> "Escape"
+                KeyEvent.VK_ESCAPE -> "Escape"
                 // Play / pause (a pad's A in the player) picks while the keys drive a panel or the player menu.
                 else -> if (controller.isKeyboardPanelOpen && playHoldKey == 0 &&
                     PlayerShortcutsRepository.actionForKeyCode(event.keyCode).let {
@@ -570,7 +570,7 @@ private fun NativePlayerSurface(
                 event.consume()
                 return@KeyEventDispatcher true
             }
-            if (event.keyCode == AppShortcutsRepository.keyCode(AppShortcutAction.DismissOverlay) &&
+            if (event.keyCode == KeyEvent.VK_ESCAPE &&
                 controller.dismissSkipSubmitToastIfShown()
             ) {
                 event.consume()
@@ -579,13 +579,13 @@ private fun NativePlayerSurface(
             // Escape reaching AWT (Compose focused, or a pad's B replayed as Escape) would otherwise
             // fall through to back navigation and leave the player.
             // A YouTube video filling the screen from its watch page: Escape goes back to the page.
-            if (event.keyCode == AppShortcutsRepository.keyCode(AppShortcutAction.DismissOverlay) &&
+            if (event.keyCode == KeyEvent.VK_ESCAPE &&
                 com.nuvio.app.features.youtube.handleYouTubeEscape(javax.swing.SwingUtilities.getWindowAncestor(host))
             ) {
                 event.consume()
                 return@KeyEventDispatcher true
             }
-            if (event.keyCode == AppShortcutsRepository.keyCode(AppShortcutAction.DismissOverlay) &&
+            if (event.keyCode == KeyEvent.VK_ESCAPE &&
                 controller.escapeShouldGoWindowed()
             ) {
                 toggleDesktopAppFullscreen()
@@ -629,7 +629,7 @@ private fun NativePlayerSurface(
                 event.consume()
                 return@KeyEventDispatcher true
             }
-            if (event.keyCode == AppShortcutsRepository.keyCode(AppShortcutAction.DismissOverlay) &&
+            if (event.keyCode == KeyEvent.VK_ESCAPE &&
                 voice.session.value !is com.nuvio.app.features.voice.VoiceSessionState.Idle
             ) {
                 voice.cancelListening()
@@ -832,6 +832,8 @@ private fun NativePlayerSurface(
             tracePlaybackStart: Boolean,
             onError: (String?) -> Unit,
         ) {
+            // The subtitle-timeline index reads the same file; it follows this link, not the resolver.
+            PlaybackRedirectResolver.noteOpened(sourceUrl, playbackUrl)
             controller.attach(
                 tracePlaybackStart = tracePlaybackStart,
                 sourceUrl = playbackUrl,
@@ -1257,7 +1259,8 @@ private fun NativePlayerSurface(
         controller.pipBrowseAvailable = browsePipAvailable && !browsePip
         controller.pipBrowseBox = browsePip
         val youTubeBrowse = youTubePageAvailable && youTubeBrowsing
-        val youTubePage = ((youTubePageAvailable && youTubePageWindowed) || youTubeBrowse) && !browsePip
+        val youTubePage = ((youTubePageAvailable && youTubePageWindowed) || youTubeBrowse) &&
+            !browsePip && !playerControlsState.pictureInPictureActive
         controller.watchPage = youTubePage
         controller.miniPlayer = (youTubeMiniPlayer && youTubePage) || youTubeBrowse || browsePip
         controller.miniPlayerClosable = youTubeBrowse || browsePip
@@ -1495,7 +1498,13 @@ private fun NativePlayerSurface(
                 isHdr = videoIsHdr.value == true,
             )
             val badges = if (settings.showInPlayer) {
-                facts?.let { playerBadges(it, settings.rules.forPlayer(settings.playerBadgeSource)) }.orEmpty()
+                facts?.let {
+                    playerBadges(
+                        facts = it,
+                        rules = settings.rules.forPlayer(settings.playerBadgeSource),
+                        streamText = PlayingStreamBadgeText.candidates,
+                    )
+                }.orEmpty()
             } else {
                 emptyList()
             }
@@ -1565,15 +1574,19 @@ private fun NativePlayerSurface(
     }
 
     // fork:usenet - times each seek or stall of a Usenet session to 0.1 s and logs what the
-    // engine did meanwhile (UsenetSeekProbe). Its own loop, so the 500 ms snapshot cadence the
-    // rest of the player relies on is unchanged; nothing runs for other sources.
+    // engine did meanwhile (UsenetSeekProbe). Polls at 500 ms during smooth playback and drops to
+    // 100 ms while loading/seeking so normal playback avoids 10x/s JNI+coroutine churn.
     LaunchedEffect(controller, playbackAttemptId, sourceUrl) {
         if (!com.nuvio.app.features.usenet.UsenetEngine.isSessionUrl(sourceUrl)) return@LaunchedEffect
         while (true) {
-            if (startedAttemptId.value == playbackAttemptId) {
-                com.nuvio.app.features.usenet.UsenetSeekProbe.onSnapshot(sourceUrl, controller.snapshotOffUiThread())
+            val loading = if (startedAttemptId.value == playbackAttemptId) {
+                val snap = controller.snapshotOffUiThread()
+                com.nuvio.app.features.usenet.UsenetSeekProbe.onSnapshot(sourceUrl, snap)
+                snap.isLoading
+            } else {
+                false
             }
-            delay(100L)
+            delay(if (loading) 100L else 500L)
         }
     }
 

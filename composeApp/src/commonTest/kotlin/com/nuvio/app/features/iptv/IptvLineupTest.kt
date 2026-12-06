@@ -88,6 +88,58 @@ class IptvLineupTest {
     }
 
     @Test
+    fun `priority fills remaining slots with home channels ahead of unlabelled ones while keeping earned channels first`() {
+        val mixed = listOf(
+            IptvMergedChannel(listOf(channel(1, "4k-1", "4k"))),
+            IptvMergedChannel(listOf(channel(2, "4k-2", "4k"))),
+            IptvMergedChannel(listOf(channel(3, "uk-1", "uk"))),
+            IptvMergedChannel(listOf(channel(4, "uk-2", "uk"))),
+        )
+        val seeded = IptvLineupRules.seed(
+            merged = mixed,
+            refOf = ::ref,
+            plays = listOf("p:4k-2"),
+            favourites = emptyList(),
+            never = emptySet(),
+            keptCategories = null,
+            limit = 3,
+            priority = { ch -> if (ch.primary.categoryId == "uk") 4 else 0 },
+        )
+        assertEquals(listOf("4k-2", "uk-1", "uk-2"), seeded)
+    }
+
+    @Test
+    fun `flagship scoring drops separators and FAST spam while lifting major national networks and balancing categories`() {
+        assertTrue(IptvLineupRules.isSeparatorChannel("##### AT&T RAW 60fps #####"))
+        assertTrue(IptvLineupRules.isFastAggregatorChannel("AT&T: 5-MINUTE CRAFTS RAW"))
+        assertEquals("bbc one", IptvLineupRules.normalisedNetworkName("UK: BBC One FHD 50fps"))
+        assertTrue(IptvLineupRules.flagshipBonus("UK: BBC One FHD", "GB", setOf("GB", "US")) > 0)
+        assertEquals(0, IptvLineupRules.flagshipBonus("AT&T: 5-MINUTE CRAFTS", "US", setOf("GB", "US")))
+
+        val channels = listOf(
+            IptvMergedChannel(listOf(IptvChannel(uid = 1, key = "sep", num = 1, name = "##### AT&T RAW 60fps #####", categoryId = "att"))),
+            IptvMergedChannel(listOf(IptvChannel(uid = 2, key = "att1", num = 2, name = "AT&T: 123 GO!", categoryId = "att"))),
+            IptvMergedChannel(listOf(IptvChannel(uid = 3, key = "att2", num = 3, name = "AT&T: 5-MINUTE CRAFTS", categoryId = "att"))),
+            IptvMergedChannel(listOf(IptvChannel(uid = 4, key = "bbc1", num = 4, name = "UK: BBC One FHD", categoryId = "uk-ent"))),
+            IptvMergedChannel(listOf(IptvChannel(uid = 5, key = "sky1", num = 5, name = "UK: Sky Sports Main Event 4K", categoryId = "uk-sport"))),
+        )
+        val seeded = IptvLineupRules.seed(
+            merged = channels,
+            refOf = ::ref,
+            plays = emptyList(),
+            favourites = emptyList(),
+            never = emptySet(),
+            keptCategories = null,
+            limit = 3,
+            priority = { ch ->
+                IptvLineupRules.flagshipBonus(ch.primary.name, if (ch.primary.categoryId.startsWith("uk")) "GB" else "US", setOf("GB", "US")) +
+                    if (IptvLineupRules.isFastAggregatorChannel(ch.primary.name)) -60 else 0
+            },
+        )
+        assertEquals(listOf("bbc1", "sky1", "att1"), seeded)
+    }
+
+    @Test
     fun `the menu offers what the channel's place allows`() {
         assertEquals(listOf(IptvLineupAction.MoveDown, IptvLineupAction.Remove, IptvLineupAction.Never), IptvLineupAction.forChannel(0, 5))
         assertEquals(listOf(IptvLineupAction.MoveUp, IptvLineupAction.Remove, IptvLineupAction.Never), IptvLineupAction.forChannel(4, 5))

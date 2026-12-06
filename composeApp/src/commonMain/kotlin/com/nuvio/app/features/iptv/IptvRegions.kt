@@ -42,10 +42,21 @@ object IptvRegions {
 
     private val isoCountries: Set<String> = Locale.getISOCountries().toHashSet() + "EU" + "XK"
 
+    private val COMBINING_MARKS = Regex("\\p{M}+")
+    private val NON_ALNUM = Regex("[^a-z0-9 ]")
+    private val MULTI_SPACE = Regex("\\s+")
+
     /** Lower case, accents and punctuation gone: "Côte d'Ivoire" -> "cote d ivoire". */
-    private fun plain(text: String): String =
-        Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
-            .replace("&", " and ").replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+    private fun plain(text: String): String {
+        val lower = text.lowercase()
+        val folded = if (lower.any { it.code >= 128 }) {
+            COMBINING_MARKS.replace(Normalizer.normalize(lower, Normalizer.Form.NFD), "")
+        } else {
+            lower
+        }
+        val withAnd = if ('&' in folded) folded.replace("&", " and ") else folded
+        return MULTI_SPACE.replace(NON_ALNUM.replace(withAnd, " "), " ").trim()
+    }
 
     /**
      * fork:live-tv-triage - countries written out ("Germany | TV", "Costa Rica | TV"): every ISO country's English
@@ -88,9 +99,10 @@ object IptvRegions {
             names[before]?.let { return it }
         }
         // The whole name is a country ("Germany").
-        if (before.isNotEmpty() && before == plain(categoryName) && before !in wordLike) names[before]?.let { return it }
+        val plainFull = plain(categoryName)
+        if (before.isNotEmpty() && before == plainFull && before !in wordLike) names[before]?.let { return it }
         // Space-separated ("Germany Sports"): the longest run of leading words that is a country, not an ordinary word.
-        val words = plain(categoryName).split(' ').filter { it.isNotEmpty() }
+        val words = plainFull.split(' ').filter { it.isNotEmpty() }
         for (n in minOf(4, words.size - 1) downTo 1) {
             val candidate = words.take(n).joinToString(" ")
             if (candidate.length < 4 || candidate in wordLike) continue
@@ -153,7 +165,33 @@ object IptvRegions {
         else -> 0
     }
 
+    /**
+     * Region score using both [home] and all [preferred] (triage-selected) regions:
+     * home gets +[HOME_BONUS], other preferred regions get +[PREFERRED_REGION_BONUS], and explicit
+     * foreign regions outside [preferred] are penalised even when multiple regions are selected in triage.
+     */
+    fun regionBonus(region: String?, home: String?, preferred: Set<String>, kind: String?): Int = when {
+        region == null -> 0
+        home != null && region == home -> HOME_BONUS
+        region in preferred -> PREFERRED_REGION_BONUS
+        home != null || preferred.isNotEmpty() ->
+            if (kind == IptvProgrammeKind.NEWS) -FOREIGN_NEWS_PENALTY else -FOREIGN_REGION_PENALTY
+        else -> 0
+    }
+
+    /** Channel's country: its category's region first, else a country prefix on the channel name itself (e.g. "DE: SKY SPORT NEWS"). */
+    fun channelRegion(channel: IptvChannel, categoryRegions: Map<String, String>): String? =
+        categoryRegions[channel.categoryId] ?: regionOf(channel.name)
+
+    /** Every 2-letter region the viewer prefers: explicit home setting plus any countries picked in triage. */
+    fun preferredRegions(setting: String?, triageRegions: Set<String>?): Set<String> = buildSet {
+        setting?.takeIf { it.length == 2 }?.let(::add)
+        triageRegions?.forEach { if (it.length == 2) add(it) }
+    }
+
     const val HOME_BONUS = 20
+    const val PREFERRED_REGION_BONUS = 12
+    const val FOREIGN_REGION_PENALTY = 25
     const val FOREIGN_NEWS_PENALTY = 40
 
     /** The home country in use: the one set in Settings, else the triage's only country when it kept just one. */

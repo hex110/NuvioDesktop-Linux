@@ -27,8 +27,10 @@ import com.nuvio.app.features.streams.StreamScoreContext
 import com.nuvio.app.features.streams.StreamScoreContexts
 import com.nuvio.app.features.streams.StreamSearchService
 import com.nuvio.app.features.tmdb.TmdbService
+import com.nuvio.app.features.usenet.UsenetEngine
 import com.nuvio.app.features.trakt.TraktPlatformClock
 import com.nuvio.app.features.watchprogress.parseReleaseDateToEpochMs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -611,7 +613,7 @@ object LibraryPvrScheduler {
         )
 
         val streams = runCatching {
-            StreamSearchService.search(item.contentType, streamVideoId, item.contentId, season, episode)
+            StreamSearchService.search(item.contentType, streamVideoId, item.contentId, season, episode, includeBuiltInUsenet = true)
         }.getOrDefault(emptyList())
 
         return finishGrab(
@@ -703,7 +705,7 @@ object LibraryPvrScheduler {
         )
 
         val streams = runCatching {
-            StreamSearchService.search(item.contentType, item.contentId, item.contentId, null, null)
+            StreamSearchService.search(item.contentType, item.contentId, item.contentId, null, null, includeBuiltInUsenet = true)
         }.getOrDefault(emptyList())
 
         finishGrab(
@@ -815,20 +817,37 @@ object LibraryPvrScheduler {
             }
             val streamKey = candidate.downloadCandidateKey()
             if (streamKey in attempted) continue
+            // A release the engine already could not open this run (or a skipped compressed 7z).
+            if (candidate.needsUsenetPreparation && UsenetEngine.hasFailed(candidate)) continue
             foundUntriedCandidate = true
             attempts++
             attempted += streamKey
             LibraryPvrRepository.updateGrab(grabId) {
                 it.copy(attemptedStreamKeys = attempted.toSet())
             }
-            val resolved = when (val result = DirectDebridPlaybackResolver.resolveToPlayableStream(candidate, season, episode)) {
-                is DirectDebridPlayableResult.Success -> result.stream
-                else -> {
-                    lastReason = localizedString(Res.string.library_pvr_debrid_resolve_failed)
+            val resolved = if (candidate.needsUsenetPreparation) {
+                // A Usenet release has no link until the engine opens it; its download session
+                // stays open beside any playback until the download ends.
+                try {
+                    UsenetEngine.openForDownload(candidate, season, episode)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log.i { "usenet open failed for ${candidate.streamLabel}: ${e.message}" }
+                    lastReason = localizedString(Res.string.library_pvr_usenet_open_failed)
                     continue
+                }
+            } else {
+                when (val result = DirectDebridPlaybackResolver.resolveToPlayableStream(candidate, season, episode)) {
+                    is DirectDebridPlayableResult.Success -> result.stream
+                    else -> {
+                        lastReason = localizedString(Res.string.library_pvr_debrid_resolve_failed)
+                        continue
+                    }
                 }
             }
             if (resolved.exceedsSizeLimit(maximumSizeBytes)) {
+                UsenetEngine.releaseDownload(resolved.playableDirectUrl)
                 attempts--
                 lastReason = localizedString(Res.string.library_pvr_source_exceeds_the_configured_size_limit)
                 continue
@@ -847,6 +866,7 @@ object LibraryPvrScheduler {
                 }
                 return resolved
             }
+            UsenetEngine.releaseDownload(resolved.playableDirectUrl)
             lastReason = localizedString(Res.string.library_pvr_no_downloadable_source)
         }
 

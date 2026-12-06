@@ -51,6 +51,10 @@ import java.nio.charset.StandardCharsets
  * pc:    DONE <ok> <message> <refresh> | PLAYLISTS ... | RECAP <state> <heading> <text>
  * pc:    SCORE <sport> <kind> <title> <text>   a favourite team's live-score event, as a phone notification
  *              (fork:live-scores; scoreLine, only while Settings > Live TV > Live scores > Notify the phone is on)
+ * phone: YOUTUBE <home|subscriptions|history>   the signed-in YouTube feed (PhoneRemoteLibraryLines.youtubeFeedLine)
+ * pc:    YOUTUBE <feed> <ready 0|1> <error or -> <videos>
+ * phone: YT_SEARCH <query>              search YouTube using the signed-in session
+ * pc:    YT_SEARCH_RESULTS <loading 0|1> <query> <error or -> <videos>
  * phone: OPEN <url>                     a link from the phone's share menu
  * phone: POINT <dx> <dy>                the gyro pointer: move the PC's mouse cursor, in ten-thousandths of the
  *                                       screen's width (PhoneRemotePointer); POINT_CENTRE puts it mid-screen
@@ -211,6 +215,14 @@ internal object PhoneRemoteProtocol {
                 parts[2].toIntOrNull()?.takeIf { it >= 0 }?.let { RemoteMessage.PlayTrack(decode(parts[1]), it) }?.takeIf { it.browseId.isNotBlank() }
             } else null
             "SEARCH" -> parts.getOrNull(1)?.let(::decode)?.trim()?.take(200)?.takeIf { it.isNotEmpty() }?.let { RemoteMessage.Search(it) }
+            // fork:phone-remote youtube: signed-in YouTube feed and search.
+            "YOUTUBE" -> parts.getOrNull(1)?.takeIf {
+                it == PhoneRemoteLibraryLines.YOUTUBE_HOME ||
+                    it == PhoneRemoteLibraryLines.YOUTUBE_SUBSCRIPTIONS ||
+                    it == PhoneRemoteLibraryLines.YOUTUBE_HISTORY
+            }?.let { RemoteMessage.YouTubeFeed(it) }
+            "YT_SEARCH" -> parts.getOrNull(1)?.let(::decode)?.trim()?.take(200)?.takeIf { it.isNotEmpty() }
+                ?.let { RemoteMessage.YouTubeSearch(it) }
             // fork:phone-remote sources: play the nth source of the list on screen.
             "PICK_SOURCE" -> parts.getOrNull(1)?.toIntOrNull()?.takeIf { it >= 1 }?.let { RemoteMessage.PickSource(it) }
             // fork:phone-remote subtitles: the subtitle list, and picking from it (Off is 1).
@@ -279,6 +291,8 @@ internal sealed interface RemoteMessage {
     data class PickAudio(val number: Int) : RemoteMessage
     data class PickSubtitle(val number: Int) : RemoteMessage
     data class Search(val query: String) : RemoteMessage
+    data class YouTubeFeed(val feed: String) : RemoteMessage
+    data class YouTubeSearch(val query: String) : RemoteMessage
     data object Queue : RemoteMessage
     data class QueueAction(val action: String, val videoId: String) : RemoteMessage
     data object LyricsRequest : RemoteMessage

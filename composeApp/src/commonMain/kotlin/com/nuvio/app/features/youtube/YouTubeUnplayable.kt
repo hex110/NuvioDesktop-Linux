@@ -14,8 +14,16 @@ internal object YouTubeUnplayable {
     /** A refusal is remembered this long; a sign-in or an uploader's change can lift it. */
     private const val KEEP_MS = 30 * 60_000L
 
-    /** [youTubeReason]: YouTube's own wording ("This video may be inappropriate for some users."), when it gave one. */
-    data class Refusal(val reason: TrailerUnavailableReason, val youTubeReason: String?, val atMs: Long) {
+    /**
+     * [youTubeReason]: YouTube's own wording ("This video may be inappropriate for some users."), when it gave one.
+     * [accountTried]: it was refused again when asked as the signed-in account.
+     */
+    data class Refusal(
+        val reason: TrailerUnavailableReason,
+        val youTubeReason: String?,
+        val atMs: Long,
+        val accountTried: Boolean = false,
+    ) {
         /** An age gate, as opposed to the other sign-in walls (a private video, "confirm you're not a bot"). */
         val ageGated: Boolean
             get() = reason == TrailerUnavailableReason.AGE_RESTRICTED && isAgeGateText(youTubeReason)
@@ -36,10 +44,11 @@ internal object YouTubeUnplayable {
     @kotlin.concurrent.Volatile
     var ageGateFallbackAvailable = false
 
-    fun note(videoId: String, reason: TrailerUnavailableReason, youTubeReason: String?) {
+    fun note(videoId: String, reason: TrailerUnavailableReason, youTubeReason: String?, accountTried: Boolean = false) {
         val now = epochMs()
+        val refusal = Refusal(reason, youTubeReason?.trim()?.ifEmpty { null }, now, accountTried)
         known.update { map ->
-            map.filterValues { now - it.atMs < KEEP_MS } + (videoId to Refusal(reason, youTubeReason?.trim()?.ifEmpty { null }, now))
+            map.filterValues { now - it.atMs < KEEP_MS } + (videoId to refusal)
         }
     }
 
@@ -50,8 +59,11 @@ internal object YouTubeUnplayable {
     fun refusal(videoId: String): Refusal? =
         known.value[videoId]?.takeIf { epochMs() - it.atMs < KEEP_MS }
 
-    /** The tab's line for a video that would not open, from what YouTube said about it (if anything). */
-    fun openErrorMessage(title: String, refusal: Refusal?, paused: Boolean): String {
+    /**
+     * The tab's line for a video that would not open, from what YouTube said about it (if anything).
+     * [signedIn]: a YouTube account is signed in under Settings > YouTube account.
+     */
+    fun openErrorMessage(title: String, refusal: Refusal?, paused: Boolean, signedIn: Boolean = false): String {
         val quoted = "\"$title\""
         return when {
             refusal == null || refusal.reason == TrailerUnavailableReason.UNKNOWN ->
@@ -69,6 +81,22 @@ internal object YouTubeUnplayable {
                 "$quoted isn't available in your country."
             refusal.reason == TrailerUnavailableReason.REMOVED_OR_PRIVATE ->
                 "$quoted can't be played: ${refusal.youTubeReason ?: "it is private or has been removed."}"
+            // fork:youtube-unplayable - the bot check is put to a whole connection; the account is what gets past it,
+            // so say whether it was used. Refused even signed in means Google no longer accepts that session from
+            // this PC (an expired sign-in, a wrong clock, a VPN).
+            isBotCheckText(refusal.youTubeReason) && refusal.accountTried ->
+                "$quoted couldn't be opened: YouTube asked to confirm you're not a bot, even with your account. " +
+                    "Your YouTube sign-in has probably expired: sign out and back in under Settings > YouTube account. " +
+                    "If it keeps happening, check this PC's clock and time zone, and try without a VPN."
+            isBotCheckText(refusal.youTubeReason) && !signedIn ->
+                "$quoted couldn't be opened: YouTube asked to confirm you're not a bot. " +
+                    "Signing in under Settings > YouTube account usually gets past this."
+            // Signed in, and the account gave no verdict of its own: the check is on the connection (a VPN, a proxy,
+            // a flagged or shared network), which also logs people out of YouTube in their browsers.
+            isBotCheckText(refusal.youTubeReason) ->
+                "$quoted couldn't be opened: YouTube asked to confirm you're not a bot. YouTube puts that check on " +
+                    "a connection, not an account: it is common on VPNs, proxies and shared networks. " +
+                    "Try again later, or without a VPN."
             // Another sign-in wall: a private video, or YouTube asking to confirm this isn't a bot.
             else -> "$quoted couldn't be opened. YouTube says: ${refusal.youTubeReason ?: "sign in to watch it."}"
         }
@@ -77,6 +105,10 @@ internal object YouTubeUnplayable {
 
 /** Lower-case fragments of the ways YouTube words an age gate. */
 private val AGE_GATE_PHRASES = listOf("your age", "age-restricted", "age restricted", "inappropriate for some users")
+
+/** YouTube's "Sign in to confirm you're not a bot", in any of its wordings. */
+internal fun isBotCheckText(text: String?): Boolean =
+    text?.lowercase()?.let { "not a bot" in it } == true
 
 internal fun isAgeGateText(text: String?): Boolean {
     val lower = text?.lowercase() ?: return false

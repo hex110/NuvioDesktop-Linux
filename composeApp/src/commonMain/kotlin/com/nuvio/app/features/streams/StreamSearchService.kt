@@ -10,6 +10,7 @@ import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.metadata.MediaIdResolver
 import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.plugins.PluginScraper
+import com.nuvio.app.features.usenet.BuiltInUsenet
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -77,6 +78,26 @@ internal object StreamSearchService {
     /**
      * Flat results, ordered provider by provider. Retained as the shape every existing caller wants.
      */
+    /**
+     * Fast in-memory check for whether any enabled stream addon or plugin scraper can answer for
+     * [type] / [effectiveVideoId]. Used by [StreamPrefetchService] so an empty sweep never burns
+     * its rate-limit budget.
+     */
+    fun hasSearchableProviders(type: String, effectiveVideoId: String): Boolean {
+        val hasAddon = AddonRepository.uiState.value.addons.enabledAddons().any { addon ->
+            val manifest = addon.manifest ?: return@any false
+            manifest.resources.any { resource ->
+                resource.name == "stream" &&
+                    resource.types.contains(type) &&
+                    (resource.idPrefixes.isEmpty() ||
+                        resource.idPrefixes.any { effectiveVideoId.startsWith(it) })
+            }
+        }
+        if (hasAddon) return true
+        return AppFeaturePolicy.pluginsEnabled &&
+            PluginRepository.getEnabledScrapersForType(type).isNotEmpty()
+    }
+
     suspend fun search(
         type: String,
         videoId: String,
@@ -86,6 +107,11 @@ internal object StreamSearchService {
         /** Restricts a follow-up search to the addon whose row initiated it. */
         addonId: String? = null,
         pacing: ProviderPacing = ProviderPacing.Sequential,
+        /**
+         * Also searches the user's own Newznab indexers (built-in Usenet), when it is set up. Off
+         * by default: prefetch preloads those itself, and its rows need the Usenet engine to open.
+         */
+        includeBuiltInUsenet: Boolean = false,
     ): List<StreamItem> = searchGrouped(
         type = type,
         videoId = videoId,
@@ -94,6 +120,7 @@ internal object StreamSearchService {
         episode = episode,
         addonId = addonId,
         pacing = pacing,
+        includeBuiltInUsenet = includeBuiltInUsenet,
     ).flatMap { it.streams }
 
     /**
@@ -112,6 +139,7 @@ internal object StreamSearchService {
         addonId: String? = null,
         pacing: ProviderPacing = ProviderPacing.Sequential,
         observer: ProviderFetchObserver? = null,
+        includeBuiltInUsenet: Boolean = false,
     ): List<AddonStreamGroup> {
         val resolved = MediaIdResolver.resolveLocalEpisodeIdentity(
             contentType = type,
@@ -150,6 +178,10 @@ internal object StreamSearchService {
         } else {
             emptyList()
         }
+
+        val searchUsenet = includeBuiltInUsenet &&
+            (addonId == null || addonId == BuiltInUsenet.GROUP_ID) &&
+            BuiltInUsenet.canSearch(type, effectiveVideoId)
 
         val episodeTitles = MetaDetailsRepository.episodeTitlesByCoordinate(type = type, id = parentMetaId)
         val seriesTitle = MetaDetailsRepository.seriesTitleFor(type = type, id = parentMetaId)
@@ -284,9 +316,16 @@ internal object StreamSearchService {
             }
         }
 
+        // The indexers are not addons or debrid services, so the addon pacing does not apply to them.
+        suspend fun fetchUsenet(): AddonStreamGroup =
+            BuiltInUsenet.group(type, effectiveVideoId, effectiveSeason, effectiveEpisode).also { group ->
+                group.error?.let { log.w { "headless built-in Usenet search failed: $it" } }
+            }
+
         return when (pacing) {
             ProviderPacing.Sequential -> {
                 val groups = mutableListOf<AddonStreamGroup>()
+                if (searchUsenet) groups += fetchUsenet()
                 var queriedAny = false
                 for (addon in streamAddons) {
                     if (queriedAny) delay(PROVIDER_DELAY_MS)
@@ -304,7 +343,8 @@ internal object StreamSearchService {
             ProviderPacing.Concurrent -> coroutineScope {
                 val addonJobs = streamAddons.map { addon -> async { fetchAddon(addon) } }
                 val scraperJobs = pluginScrapers.map { scraper -> async { fetchScraper(scraper) } }
-                addonJobs.awaitAll() + scraperJobs.awaitAll()
+                val usenetJob = if (searchUsenet) async { fetchUsenet() } else null
+                addonJobs.awaitAll() + scraperJobs.awaitAll() + listOfNotNull(usenetJob?.await())
             }
         }
     }

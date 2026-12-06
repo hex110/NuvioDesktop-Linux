@@ -252,6 +252,13 @@ internal class FastStreamDownload(
     // Window mode's chunks, by index. Guarded by lock.
     private val memory = HashMap<Int, ByteArray>()
 
+    // Chunks still downloading, so the reader can pass on what has arrived. Guarded by lock.
+    private val partial = HashMap<Int, PartialChunk>()
+
+    private class PartialChunk(val bytes: ByteArray) {
+        var filled = 0 // Guarded by the download's lock.
+    }
+
     val token: String = UUID.randomUUID().toString().replace("-", "")
 
     // Guarded by lock.
@@ -363,6 +370,7 @@ internal class FastStreamDownload(
                 var gaveUp = false
                 synchronized(lock) {
                     inFlight.clear(chunk)
+                    partial.remove(chunk)
                     if (error == null) {
                         done.set(chunk)
                         consecutiveFailures = 0
@@ -412,9 +420,23 @@ internal class FastStreamDownload(
             if (status == 403 || status == 429) throw RefusedException(status)
             if (status != 206 && !(status == 200 && start == 0L && end == totalBytes - 1)) throw IOException("HTTP $status")
             val expected = (end - start + 1).toInt()
-            val bytes = body.readNBytes(expected)
-            if (bytes.size != expected) throw IOException("short read ${bytes.size}/$expected")
-            if (closed) return
+            // Filled piece by piece and published as it goes: YouTube holds each connection to about
+            // the video's bitrate, so a whole 4 MiB chunk can take seconds, and mpv waited for all of it
+            // before its first byte (a 1080p video's switch to 2x sat 9 s on the first chunk).
+            val bytes = ByteArray(expected)
+            val progress = PartialChunk(bytes)
+            synchronized(lock) { partial[chunk] = progress }
+            var filled = 0
+            while (filled < expected) {
+                val read = body.read(bytes, filled, minOf(PROGRESS_STEP_BYTES, expected - filled))
+                if (read < 0) throw IOException("short read $filled/$expected")
+                filled += read
+                synchronized(lock) {
+                    progress.filled = filled
+                    lock.notifyAll()
+                }
+                if (closed) return
+            }
             val storedInMemory = synchronized(lock) {
                 if (windowChunks != null) {
                     memory[chunk] = bytes
@@ -464,8 +486,16 @@ internal class FastStreamDownload(
         val buffer = ByteBuffer.allocate(READ_BUFFER_BYTES)
         while (position <= endInclusive) {
             val chunk = (position / chunkSize).toInt()
-            awaitChunk(chunk)
-            val chunkEnd = minOf((chunk + 1).toLong() * chunkSize - 1, endInclusive)
+            val chunkStart = chunk.toLong() * chunkSize
+            val chunkEnd = minOf(chunkStart + chunkSize - 1, endInclusive)
+            val early = awaitChunkOrBytes(chunk, (position - chunkStart).toInt(), (chunkEnd - position + 1).toInt())
+            if (early != null) {
+                // Part of a chunk still downloading: out now, so the player starts on the first bytes.
+                out.write(early)
+                out.flush()
+                position += early.size
+                continue
+            }
             val held = synchronized(lock) { if (windowChunks != null) memory[chunk] ?: DROPPED else null }
             if (held === DROPPED) throw IOException("chunk $chunk dropped")
             if (held != null) {
@@ -488,7 +518,11 @@ internal class FastStreamDownload(
         out.flush()
     }
 
-    private fun awaitChunk(chunk: Int) {
+    /**
+     * Waits for [chunk]: null once it is complete, or a copy of the bytes from [offset] (at most
+     * [maxLength]) that have arrived of it while it is still downloading.
+     */
+    private fun awaitChunkOrBytes(chunk: Int, offset: Int, maxLength: Int): ByteArray? {
         synchronized(lock) {
             // Where the player reads is where the connections go next.
             if (windowChunks != null) {
@@ -502,8 +536,14 @@ internal class FastStreamDownload(
             }
             while (!done[chunk]) {
                 if (closed || failed) throw IOException("FastStream stopped")
+                partial[chunk]?.let { progress ->
+                    if (progress.filled > offset) {
+                        return progress.bytes.copyOfRange(offset, minOf(progress.filled, offset + maxLength))
+                    }
+                }
                 lock.wait(1_000L)
             }
+            return null
         }
     }
 
@@ -539,6 +579,7 @@ internal class FastStreamDownload(
         synchronized(lock) {
             closed = true
             memory.clear()
+            partial.clear()
             lock.notifyAll()
         }
         // A window that became a whole-file download (downloadWhole) has a file to delete too.
@@ -554,6 +595,9 @@ internal class FastStreamDownload(
         const val DEFAULT_CHUNK_BYTES = 4 * 1024 * 1024
         private val DROPPED = ByteArray(0)
         private const val READ_BUFFER_BYTES = 256 * 1024
+
+        /** How much of a chunk arrives before the reader is woken to pass it on. */
+        private const val PROGRESS_STEP_BYTES = 64 * 1024
         private const val REQUEST_TIMEOUT_SECONDS = 30L
         private const val READY_TIMEOUT_MS = 20_000L
         private const val MAX_CONSECUTIVE_FAILURES = 6

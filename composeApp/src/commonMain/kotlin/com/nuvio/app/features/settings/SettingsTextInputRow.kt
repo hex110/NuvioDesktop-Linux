@@ -151,7 +151,12 @@ internal fun SettingsTextInputRow(
 }
 
 /** See [SettingsTextInputRow]'s suggestedValue. */
-internal data class SettingsSuggestedValue(val label: String, val value: String)
+internal data class SettingsSuggestedValue(
+    val label: String,
+    val value: String,
+    val copyLabel: String? = null,
+    val allowUse: Boolean = true,
+)
 
 @Composable
 private fun SettingsSuggestedValueRow(suggestion: SettingsSuggestedValue, onUse: () -> Unit) {
@@ -187,10 +192,12 @@ private fun SettingsSuggestedValueRow(suggestion: SettingsSuggestedValue, onUse:
         }) {
             Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text(stringResource(Res.string.settings_suggested_value_copy))
+            Text(suggestion.copyLabel ?: stringResource(Res.string.settings_suggested_value_copy))
         }
-        TextButton(onClick = onUse) {
-            Text(stringResource(Res.string.settings_suggested_value_use))
+        if (suggestion.allowUse) {
+            TextButton(onClick = onUse) {
+                Text(stringResource(Res.string.settings_suggested_value_use))
+            }
         }
     }
 }

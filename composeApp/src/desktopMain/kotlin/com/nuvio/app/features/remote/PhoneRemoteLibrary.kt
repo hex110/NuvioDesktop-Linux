@@ -20,6 +20,9 @@ import com.nuvio.app.features.details.effectiveSeasonNumber
 import com.nuvio.app.features.details.streamVideoIdForPlayback
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.toContinueWatchingItem
+import com.nuvio.app.features.youtube.YouTubeFeedKind
+import com.nuvio.app.features.youtube.YouTubeFeedRepository
+import com.nuvio.app.features.youtube.YouTubeVideo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +46,8 @@ internal object PhoneRemoteLibrary {
     private const val MAX_CONTINUE = 20
     private const val MAX_EPISODES = 600
     private const val MAX_SEARCH_RESULTS = 120
+    private const val MAX_YOUTUBE_RESULTS = 80
+    private const val YOUTUBE_TIMEOUT_MESSAGE = "YouTube took too long to answer."
     private const val SEARCH_TIMEOUT_MS = 30_000L
     private const val SEARCH_THROTTLE_MS = 300L
 
@@ -351,4 +356,89 @@ internal object PhoneRemoteLibrary {
             ArtistAction.Radio -> "${artist.name} radio"
         }
     }
+
+    private var youtubeFeedJob: kotlinx.coroutines.Job? = null
+    private var youtubeSearchJob: kotlinx.coroutines.Job? = null
+
+    fun youtubeFeed(feed: String, reply: (String) -> Unit) {
+        val kind = when (feed) {
+            PhoneRemoteLibraryLines.YOUTUBE_HOME -> YouTubeFeedKind.Home
+            PhoneRemoteLibraryLines.YOUTUBE_SUBSCRIPTIONS -> YouTubeFeedKind.Subscriptions
+            PhoneRemoteLibraryLines.YOUTUBE_HISTORY -> YouTubeFeedKind.History
+            else -> return
+        }
+        youtubeFeedJob?.cancel()
+        youtubeFeedJob = mainScope.launch {
+            // Same rule as the YouTube tab: a feed that changes by itself is fetched again once stale.
+            YouTubeFeedRepository.load(kind, force = YouTubeFeedRepository.isStale(kind))
+            var lastVideos: List<RemoteYouTubeVideo> = emptyList()
+            val finished = withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                var lastLine: String? = null
+                YouTubeFeedRepository.feeds.first { feeds ->
+                    val state = feeds[kind] ?: return@first false
+                    val ready = state.loaded && !state.loading
+                    val videos = state.videos.take(MAX_YOUTUBE_RESULTS).map { it.toRemote() }
+                    lastVideos = videos
+                    val line = PhoneRemoteLibraryLines.youtubeFeedLine(
+                        feed = feed,
+                        ready = ready,
+                        videos = videos,
+                        error = state.error,
+                    )
+                    if (line != lastLine) {
+                        lastLine = line
+                        reply(line)
+                    }
+                    ready || state.error != null
+                }
+            }
+            // A load that never finished still ends the phone's wait, with whatever had arrived.
+            if (finished == null) {
+                reply(PhoneRemoteLibraryLines.youtubeFeedLine(feed, ready = true, videos = lastVideos, error = YOUTUBE_TIMEOUT_MESSAGE))
+            }
+        }
+    }
+
+    fun youtubeSearch(query: String, reply: (String) -> Unit) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        youtubeSearchJob?.cancel()
+        youtubeSearchJob = mainScope.launch {
+            YouTubeFeedRepository.search(trimmed)
+            var lastVideos: List<RemoteYouTubeVideo> = emptyList()
+            val finished = withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                var lastLine: String? = null
+                YouTubeFeedRepository.feeds.first { feeds ->
+                    val state = feeds[YouTubeFeedKind.Search] ?: return@first false
+                    val loading = state.loading || !state.loaded
+                    val videos = state.videos.take(MAX_YOUTUBE_RESULTS).map { it.toRemote() }
+                    lastVideos = videos
+                    val line = PhoneRemoteLibraryLines.youtubeSearchLine(
+                        query = trimmed,
+                        loading = loading,
+                        videos = videos,
+                        error = state.error,
+                    )
+                    if (line != lastLine) {
+                        lastLine = line
+                        reply(line)
+                    }
+                    !loading || state.error != null
+                }
+            }
+            if (finished == null) {
+                reply(PhoneRemoteLibraryLines.youtubeSearchLine(trimmed, loading = false, videos = lastVideos, error = YOUTUBE_TIMEOUT_MESSAGE))
+            }
+        }
+    }
+
+    private fun YouTubeVideo.toRemote(): RemoteYouTubeVideo = RemoteYouTubeVideo(
+        videoId = videoId,
+        title = title,
+        channel = channel,
+        details = details,
+        duration = duration,
+        thumbnailUrl = thumbnailUrl,
+        watchedPercent = watchedPercent,
+    )
 }

@@ -38,37 +38,48 @@ private fun initials(name: String): String =
         if (words.size == 1) words[0].take(3) else words.take(3).joinToString("") { it.take(1) }
     }.uppercase()
 
+/** Deterministic accent colour for a team or event name, used for monogram discs and optional card tinting. */
+internal fun sportSideColor(name: String, saturation: Float = 0.52f, value: Float = 0.48f): Color {
+    val hue = ((name.hashCode() % 360) + 360) % 360
+    return Color.hsv(hue.toFloat(), saturation, value)
+}
+
 /**
  * One side: a badge sits whole on a soft disc; a fighter's photo fills a circle from the top. With no picture yet, the
  * side's initials on a tint of its own name, so the space never jumps when the picture arrives.
  */
 @Composable
-fun IptvCrest(side: IptvSportSide, size: Dp, modifier: Modifier = Modifier) {
-    val hue = ((side.name.hashCode() % 360) + 360) % 360
-    val shape = if (side.person) CircleShape else RoundedCornerShape(size * 0.22f)
+fun IptvCrest(side: IptvSportSide, size: Dp, modifier: Modifier = Modifier, circular: Boolean = false) {
+    val shape = if (circular || side.person) CircleShape else RoundedCornerShape(size * 0.22f)
+    val bg = if (side.picture != null && !side.person) {
+        Color.White.copy(alpha = if (circular) 0.08f else 0.06f)
+    } else {
+        sportSideColor(side.name, saturation = 0.45f, value = 0.34f)
+    }
     Box(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(if (side.picture != null && !side.person) Color.White.copy(alpha = 0.06f) else Color.hsv(hue.toFloat(), 0.45f, 0.32f))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), shape),
+            .background(bg)
+            .border(1.dp, Color.White.copy(alpha = if (circular) 0.16f else 0.10f), shape),
         contentAlignment = Alignment.Center,
     ) {
         val picture = side.picture
         if (picture != null) {
+            val inset = if (circular) size * 0.16f else size * 0.12f
             NuvioAsyncImage(
                 model = picture,
                 contentDescription = side.name,
-                modifier = if (side.person) Modifier.size(size) else Modifier.size(size).padding(size * 0.12f),
+                modifier = if (side.person) Modifier.size(size) else Modifier.size(size).padding(inset),
                 contentScale = if (side.person) ContentScale.Crop else ContentScale.Fit,
             )
         } else {
             Text(
                 initials(side.name),
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = (size.value * 0.30f).sp,
+                fontSize = (size.value * 0.28f).sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White.copy(alpha = 0.9f),
+                color = Color.White.copy(alpha = 0.92f),
                 maxLines = 1,
             )
         }

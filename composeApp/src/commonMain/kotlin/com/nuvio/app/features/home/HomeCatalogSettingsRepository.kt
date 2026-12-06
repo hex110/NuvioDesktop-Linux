@@ -225,7 +225,7 @@ data class HomeCatalogSettingsUiState(
     val discoverCustomRows: List<CustomDiscoverRow> = emptyList(),
     val discoverImportedRows: List<ImportedDiscoverRow> = emptyList(),
     val discoverAiRows: List<AiDiscoverRow> = emptyList(),
-    val hideCatalogUnderline: Boolean = false,
+    val hideCatalogUnderline: Boolean = true,
     val catalogRowShuffleEnabled: Boolean = false,
     val adaptiveHeroEnabled: Boolean = false,
     val adaptiveHeroVerticalBias: Float = ADAPTIVE_HERO_VERTICAL_BIAS_DEFAULT,
@@ -240,13 +240,17 @@ data class HomeCatalogSettingsUiState(
     val hoverPreviewAdaptiveEnabled: Boolean = false,
     val catalogSeeMoreEnabled: Boolean = false,
     val catalogRowNumbersEnabled: Boolean = false,
+    val collectionFocusGifsEnabled: Boolean = true,
     val collectionGifsOnFocusOnly: Boolean = true,
     val catalogProviderTagEnabled: Boolean = false,
     val tvRowDotsEnabled: Boolean = false,
     val tvRowDotsAnchor: HomeTvRowDotsAnchor = HomeTvRowDotsAnchor.HeroBackdrop,
     val tvRowTransition: HomeTvRowTransition = HomeTvRowTransition.Off,
     val tvFullBackdropEnabled: Boolean = false,
+    val adaptiveFullBackdropEnabled: Boolean = false,
+    val adaptiveDockedPickerEnabled: Boolean = true,
     val tvAmbientBackgroundEnabled: Boolean = false,
+    val tvTwoRowsEnabled: Boolean = false,
     val randomPlayEnabled: Boolean = false,
     val randomPlayIncludeCollections: Boolean = false,
     val randomPlayCategories: Set<RandomPlayCategory> = RandomPlayCategory.entries.toSet(),
@@ -301,6 +305,8 @@ data class HomeCatalogSettingsUiState(
             append('|')
             append(catalogRowNumbersEnabled)
             append('|')
+            append(collectionFocusGifsEnabled)
+            append('|')
             append(collectionGifsOnFocusOnly)
             append('|')
             append(catalogProviderTagEnabled)
@@ -313,7 +319,13 @@ data class HomeCatalogSettingsUiState(
             append('|')
             append(tvFullBackdropEnabled)
             append('|')
+            append(adaptiveFullBackdropEnabled)
+            append('|')
+            append(adaptiveDockedPickerEnabled)
+            append('|')
             append(tvAmbientBackgroundEnabled)
+            append('|')
+            append(tvTwoRowsEnabled)
             append('|')
             append(randomPlayEnabled)
             append('|')
@@ -450,6 +462,10 @@ data class HomeDisplayModeFlags(
 val HomeCatalogSettingsUiState.adaptiveAmbientActive: Boolean
     get() = heroAmbientBackgroundEnabled && adaptiveHeroEnabled && !tvModeEnabled
 
+/** Adaptive's full backdrop as drawn: the stored toggle, but only while Adaptive is the mode. */
+val HomeCatalogSettingsUiState.adaptiveFullBackdropActive: Boolean
+    get() = adaptiveFullBackdropEnabled && adaptiveHeroEnabled && !tvModeEnabled
+
 /**
  * The mode → flags half of the mapping, kept pure so it can be round-tripped against
  * [homeDisplayModeOf] in a test. Everything that writes a display mode goes through this.
@@ -506,6 +522,10 @@ enum class HeroBadgePlacement {
     @SerialName("bottom_backdrop")
     BottomBackdrop,
 
+    /** Across the top, centred on the backdrop. Adaptive also uses it for Bottom of backdrop while its row-jump dots are on. */
+    @SerialName("top_center")
+    TopCenter,
+
     @SerialName("top_right_horizontal")
     TopRightHorizontal,
 
@@ -554,7 +574,7 @@ private data class StoredHomeCatalogSettingsPayload(
     val discoverCustomRows: List<CustomDiscoverRow> = emptyList(),
     val discoverImportedRows: List<ImportedDiscoverRow> = emptyList(),
     val discoverAiRows: List<AiDiscoverRow> = emptyList(),
-    val hideCatalogUnderline: Boolean = false,
+    val hideCatalogUnderline: Boolean = true,
     val catalogRowShuffleEnabled: Boolean = false,
     @SerialName("tvModeEnabled")
     val adaptiveHeroEnabled: Boolean = false,
@@ -571,13 +591,17 @@ private data class StoredHomeCatalogSettingsPayload(
     val hoverPreviewAdaptiveEnabled: Boolean = false,
     val catalogSeeMoreEnabled: Boolean = false,
     val catalogRowNumbersEnabled: Boolean = false,
+    val collectionFocusGifsEnabled: Boolean = true,
     val collectionGifsOnFocusOnly: Boolean = true,
     val catalogProviderTagEnabled: Boolean = false,
     val tvRowDotsEnabled: Boolean = false,
     val tvRowDotsAnchor: HomeTvRowDotsAnchor = HomeTvRowDotsAnchor.HeroBackdrop,
     val tvRowTransition: HomeTvRowTransition = HomeTvRowTransition.Off,
     val tvFullBackdropEnabled: Boolean = false,
+    val adaptiveFullBackdropEnabled: Boolean = false,
+    val adaptiveDockedPickerEnabled: Boolean = true,
     val tvAmbientBackgroundEnabled: Boolean = false,
+    val tvTwoRowsEnabled: Boolean = false,
     val randomPlayEnabled: Boolean = false,
     val randomPlayIncludeCollections: Boolean = false,
     val randomPlayCategories: Set<RandomPlayCategory> = RandomPlayCategory.entries.toSet(),
@@ -639,7 +663,8 @@ object HomeCatalogSettingsRepository {
      * one. Losing it across a restart costs the user one slider drag.
      */
     private val discoverRowCountBeforeOff = mutableMapOf<DiscoverRowFamily, Int>()
-    private var hideCatalogUnderline = false
+    // On by default since 2026-11-24: the rows read cleaner without the accent underline.
+    private var hideCatalogUnderline = true
     private var catalogRowShuffleEnabled = false
     private var adaptiveHeroEnabled = false
     private var adaptiveHeroVerticalBias = ADAPTIVE_HERO_VERTICAL_BIAS_DEFAULT
@@ -653,13 +678,17 @@ object HomeCatalogSettingsRepository {
     private var hoverPreviewAdaptiveEnabled = false
     private var catalogSeeMoreEnabled = false
     private var catalogRowNumbersEnabled = false
+    private var collectionFocusGifsEnabled = true
     private var collectionGifsOnFocusOnly = true
     private var catalogProviderTagEnabled = false
     private var tvRowDotsEnabled = false
     private var tvRowDotsAnchor = HomeTvRowDotsAnchor.HeroBackdrop
     private var tvRowTransition = HomeTvRowTransition.Off
     private var tvFullBackdropEnabled = false
+    private var adaptiveFullBackdropEnabled = false
+    private var adaptiveDockedPickerEnabled = true
     private var tvAmbientBackgroundEnabled = false
+    private var tvTwoRowsEnabled = false
     private var randomPlayEnabled = false
     private var randomPlayIncludeCollections = false
     private var randomPlayCategories = RandomPlayCategory.entries.toSet()
@@ -698,7 +727,7 @@ object HomeCatalogSettingsRepository {
         discoverImportedRows = emptyList()
         discoverAiRows = emptyList()
         discoverRowCountBeforeOff.clear()
-        hideCatalogUnderline = false
+        hideCatalogUnderline = true
         catalogRowShuffleEnabled = false
         adaptiveHeroEnabled = false
         adaptiveHeroVerticalBias = ADAPTIVE_HERO_VERTICAL_BIAS_DEFAULT
@@ -712,13 +741,17 @@ object HomeCatalogSettingsRepository {
         hoverPreviewAdaptiveEnabled = false
         catalogSeeMoreEnabled = false
         catalogRowNumbersEnabled = false
+        collectionFocusGifsEnabled = true
         collectionGifsOnFocusOnly = true
         catalogProviderTagEnabled = false
         tvRowDotsEnabled = false
         tvRowDotsAnchor = HomeTvRowDotsAnchor.HeroBackdrop
         tvRowTransition = HomeTvRowTransition.Off
         tvFullBackdropEnabled = false
+        adaptiveFullBackdropEnabled = false
+        adaptiveDockedPickerEnabled = true
         tvAmbientBackgroundEnabled = false
+        tvTwoRowsEnabled = false
         resetRandomPlaySettings()
         definitions = emptyList()
         collectionDefinitions = emptyList()
@@ -762,7 +795,7 @@ object HomeCatalogSettingsRepository {
         discoverImportedRows = emptyList()
         discoverAiRows = emptyList()
         discoverRowCountBeforeOff.clear()
-        hideCatalogUnderline = false
+        hideCatalogUnderline = true
         catalogRowShuffleEnabled = false
         adaptiveHeroEnabled = false
         adaptiveHeroVerticalBias = ADAPTIVE_HERO_VERTICAL_BIAS_DEFAULT
@@ -776,13 +809,17 @@ object HomeCatalogSettingsRepository {
         hoverPreviewAdaptiveEnabled = false
         catalogSeeMoreEnabled = false
         catalogRowNumbersEnabled = false
+        collectionFocusGifsEnabled = true
         collectionGifsOnFocusOnly = true
         catalogProviderTagEnabled = false
         tvRowDotsEnabled = false
         tvRowDotsAnchor = HomeTvRowDotsAnchor.HeroBackdrop
         tvRowTransition = HomeTvRowTransition.Off
         tvFullBackdropEnabled = false
+        adaptiveFullBackdropEnabled = false
+        adaptiveDockedPickerEnabled = true
         tvAmbientBackgroundEnabled = false
+        tvTwoRowsEnabled = false
         resetRandomPlaySettings()
         _uiState.value = HomeCatalogSettingsUiState()
     }
@@ -825,7 +862,11 @@ object HomeCatalogSettingsRepository {
         // every catalog from every addon on each return to home.
         val catalogKeys = definitions.map(HomeCatalogDefinition::key) +
             collectionDefinitions.map(CollectionCatalogDefinition::key)
-        val catalogSetChanged = lastSyncedCatalogKeys != catalogKeys
+        // First sync of the session (lastSyncedCatalogKeys == null) is not a user catalog edit:
+        // HomeRepository already revalidates every disk-restored row and fetches any missing row
+        // with force=false, while letting the startup grace window avoid competing with Home's
+        // first draw and launch-overlay fade-out.
+        val catalogSetChanged = lastSyncedCatalogKeys != null && lastSyncedCatalogKeys != catalogKeys
         lastSyncedCatalogKeys = catalogKeys
         lastCatalogSync = Triple(definitions, collectionDefinitions, _uiState.value)
         HomeRepository.refresh(addons.enabledAddons(), force = catalogSetChanged)
@@ -1381,7 +1422,16 @@ object HomeCatalogSettingsRepository {
         persist()
     }
 
-    /** Collection folder GIFs play only on the highlighted card; the rest show their first frame. */
+    /** Master client switch for collection folder focus GIF / hover artwork. */
+    fun setCollectionFocusGifsEnabled(enabled: Boolean) {
+        ensureLoaded()
+        if (collectionFocusGifsEnabled == enabled) return
+        collectionFocusGifsEnabled = enabled
+        publish()
+        persist()
+    }
+
+    /** Collection folder GIFs play only on the highlighted card; the rest show their cover image. */
     fun setCollectionGifsOnFocusOnly(enabled: Boolean) {
         ensureLoaded()
         if (collectionGifsOnFocusOnly == enabled) return
@@ -1421,6 +1471,31 @@ object HomeCatalogSettingsRepository {
     }
 
     /**
+     * Whether Adaptive's backdrop fills the whole window, sharp under the rows, instead of fading
+     * out above them. Stored whatever the mode; drawn only in Adaptive ([adaptiveFullBackdropActive]).
+     */
+    fun setAdaptiveFullBackdropEnabled(enabled: Boolean) {
+        ensureLoaded()
+        if (adaptiveFullBackdropEnabled == enabled) return
+        adaptiveFullBackdropEnabled = enabled
+        publish()
+        persist()
+    }
+
+    /**
+     * Whether Adaptive opens the source picker docked in the hero's backdrop area (as TV Mode does)
+     * rather than as the pop-up. The dock follows the hero height, so it gets tight on small heroes;
+     * this lets people choose. Stored whatever the mode; read only in Adaptive.
+     */
+    fun setAdaptiveDockedPickerEnabled(enabled: Boolean) {
+        ensureLoaded()
+        if (adaptiveDockedPickerEnabled == enabled) return
+        adaptiveDockedPickerEnabled = enabled
+        publish()
+        persist()
+    }
+
+    /**
      * Whether TV Mode paints the Adaptive Ambient wash (blurred backdrop + accent tint) behind the
      * screen, so the shelf sits on a tinted picture instead of black. Stored regardless of the mode
      * being on, same as [setTvFullBackdropEnabled].
@@ -1429,6 +1504,19 @@ object HomeCatalogSettingsRepository {
         ensureLoaded()
         if (tvAmbientBackgroundEnabled == enabled) return
         tvAmbientBackgroundEnabled = enabled
+        publish()
+        persist()
+    }
+
+    /**
+     * Whether TV Mode with landscape cards shows two rows at once: the focused row, and the next one
+     * below it, with the hero's text moved up into the room above. Stored regardless of the mode
+     * being on, same as [setTvFullBackdropEnabled].
+     */
+    fun setTvTwoRowsEnabled(enabled: Boolean) {
+        ensureLoaded()
+        if (tvTwoRowsEnabled == enabled) return
+        tvTwoRowsEnabled = enabled
         publish()
         persist()
     }
@@ -1606,7 +1694,7 @@ object HomeCatalogSettingsRepository {
         discoverImportedRows = emptyList()
         discoverAiRows = emptyList()
         discoverRowCountBeforeOff.clear()
-        hideCatalogUnderline = false
+        hideCatalogUnderline = true
         catalogRowShuffleEnabled = false
         adaptiveHeroEnabled = false
         adaptiveHeroVerticalBias = ADAPTIVE_HERO_VERTICAL_BIAS_DEFAULT
@@ -1620,13 +1708,17 @@ object HomeCatalogSettingsRepository {
         hoverPreviewAdaptiveEnabled = false
         catalogSeeMoreEnabled = false
         catalogRowNumbersEnabled = false
+        collectionFocusGifsEnabled = true
         collectionGifsOnFocusOnly = true
         catalogProviderTagEnabled = false
         tvRowDotsEnabled = false
         tvRowDotsAnchor = HomeTvRowDotsAnchor.HeroBackdrop
         tvRowTransition = HomeTvRowTransition.Off
         tvFullBackdropEnabled = false
+        adaptiveFullBackdropEnabled = false
+        adaptiveDockedPickerEnabled = true
         tvAmbientBackgroundEnabled = false
+        tvTwoRowsEnabled = false
         resetRandomPlaySettings()
         preferences.clear()
         normalizePreferences()
@@ -1755,13 +1847,17 @@ object HomeCatalogSettingsRepository {
             hoverPreviewAdaptiveEnabled = parsedPayload.hoverPreviewAdaptiveEnabled
             catalogSeeMoreEnabled = parsedPayload.catalogSeeMoreEnabled
             catalogRowNumbersEnabled = parsedPayload.catalogRowNumbersEnabled
+            collectionFocusGifsEnabled = parsedPayload.collectionFocusGifsEnabled
             collectionGifsOnFocusOnly = parsedPayload.collectionGifsOnFocusOnly
             catalogProviderTagEnabled = parsedPayload.catalogProviderTagEnabled
             tvRowDotsEnabled = parsedPayload.tvRowDotsEnabled
             tvRowDotsAnchor = parsedPayload.tvRowDotsAnchor
             tvRowTransition = parsedPayload.tvRowTransition
             tvFullBackdropEnabled = parsedPayload.tvFullBackdropEnabled
+            adaptiveFullBackdropEnabled = parsedPayload.adaptiveFullBackdropEnabled
+            adaptiveDockedPickerEnabled = parsedPayload.adaptiveDockedPickerEnabled
             tvAmbientBackgroundEnabled = parsedPayload.tvAmbientBackgroundEnabled
+            tvTwoRowsEnabled = parsedPayload.tvTwoRowsEnabled
             randomPlayEnabled = parsedPayload.randomPlayEnabled
             randomPlayIncludeCollections = parsedPayload.randomPlayIncludeCollections
             randomPlayCategories = parsedPayload.randomPlayCategories
@@ -1945,6 +2041,7 @@ object HomeCatalogSettingsRepository {
             hoverPreviewAdaptiveEnabled = hoverPreviewAdaptiveEnabled,
             catalogSeeMoreEnabled = catalogSeeMoreEnabled,
             catalogRowNumbersEnabled = catalogRowNumbersEnabled,
+            collectionFocusGifsEnabled = collectionFocusGifsEnabled,
             collectionGifsOnFocusOnly = collectionGifsOnFocusOnly,
             catalogProviderTagEnabled = catalogProviderTagEnabled,
             // Reported raw (not && tvModeEnabled) so the settings row keeps showing what the user
@@ -1953,7 +2050,10 @@ object HomeCatalogSettingsRepository {
             tvRowDotsAnchor = tvRowDotsAnchor,
             tvRowTransition = tvRowTransition,
             tvFullBackdropEnabled = tvFullBackdropEnabled,
+            adaptiveFullBackdropEnabled = adaptiveFullBackdropEnabled,
+            adaptiveDockedPickerEnabled = adaptiveDockedPickerEnabled,
             tvAmbientBackgroundEnabled = tvAmbientBackgroundEnabled,
+            tvTwoRowsEnabled = tvTwoRowsEnabled,
             randomPlayEnabled = randomPlayEnabled,
             randomPlayIncludeCollections = randomPlayIncludeCollections,
             randomPlayCategories = randomPlayCategories,
@@ -2066,11 +2166,15 @@ object HomeCatalogSettingsRepository {
                     hoverPreviewAdaptiveEnabled = hoverPreviewAdaptiveEnabled,
                     catalogSeeMoreEnabled = catalogSeeMoreEnabled,
                     catalogRowNumbersEnabled = catalogRowNumbersEnabled,
+                    collectionFocusGifsEnabled = collectionFocusGifsEnabled,
                     collectionGifsOnFocusOnly = collectionGifsOnFocusOnly,
             catalogProviderTagEnabled = catalogProviderTagEnabled,
                     tvRowDotsEnabled = tvRowDotsEnabled,
                     tvFullBackdropEnabled = tvFullBackdropEnabled,
+                    adaptiveFullBackdropEnabled = adaptiveFullBackdropEnabled,
+                    adaptiveDockedPickerEnabled = adaptiveDockedPickerEnabled,
                     tvAmbientBackgroundEnabled = tvAmbientBackgroundEnabled,
+                    tvTwoRowsEnabled = tvTwoRowsEnabled,
                     tvRowDotsAnchor = tvRowDotsAnchor,
                     tvRowTransition = tvRowTransition,
                     randomPlayEnabled = randomPlayEnabled,

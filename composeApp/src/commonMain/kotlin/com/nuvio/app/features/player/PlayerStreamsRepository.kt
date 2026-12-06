@@ -10,6 +10,7 @@ import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.debrid.DebridStreamPresentation
 import com.nuvio.app.features.streams.StreamConnectionFit
+import com.nuvio.app.features.streams.PlaybackSources
 import com.nuvio.app.features.streams.StreamScoreContexts
 import com.nuvio.app.features.streams.StreamScoreRepository
 import com.nuvio.app.features.streams.StreamScoring
@@ -24,6 +25,7 @@ import com.nuvio.app.features.streams.AddonStreamGroup
 import com.nuvio.app.features.streams.InstalledStreamAddonTarget
 import com.nuvio.app.features.streams.StreamAutoPlaySelector
 import com.nuvio.app.features.streams.StreamBadgePresentation
+import com.nuvio.app.features.streams.StreamPresentationTiming
 import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
 import com.nuvio.app.features.streams.AnimeTmdbEpisodeLocator
 import com.nuvio.app.features.streams.AnimeFranchiseEpisodeLocator
@@ -35,6 +37,7 @@ import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamLoadCompletion
 import com.nuvio.app.features.streams.StreamParser
 import com.nuvio.app.features.streams.StreamPrefetchCache
+import com.nuvio.app.features.streams.StreamPrefetchService
 import com.nuvio.app.features.streams.StreamsUiState
 import com.nuvio.app.features.streams.reStampedFor
 import com.nuvio.app.features.streams.runCatchingUnlessCancelled
@@ -363,7 +366,8 @@ object PlayerStreamsRepository {
         val installedAddonOrder = streamAddons.map { it.addonName }
         // The local file rides along as an already-loaded group next to the addon results, so
         // episode switching still offers it even when scrapers are also in play.
-        val initialGroups = listOfNotNull(localGroup) + StreamAutoPlaySelector.orderAddonStreams(streamAddons.map { addon ->
+        // The local file rides along at the local files row's place in Source priority.
+        val initialGroups = PlaybackSources.orderAddonStreams(listOfNotNull(localGroup) + streamAddons.map { addon ->
             AddonStreamGroup(
                 addonName = addon.addonName,
                 addonId = addon.addonId,
@@ -421,11 +425,7 @@ object PlayerStreamsRepository {
                 }
             }
 
-            fun presentStreamGroup(group: AddonStreamGroup): AddonStreamGroup {
-                val badgeGroup = StreamBadgePresentation.apply(
-                    groups = listOf(group),
-                    rules = streamBadgeRules,
-                ).firstOrNull() ?: group
+            fun presentDebrid(badgeGroup: AddonStreamGroup): AddonStreamGroup {
                 return DebridStreamPresentation.apply(
                     groups = listOf(badgeGroup),
                     settings = debridSettings,
@@ -442,9 +442,21 @@ object PlayerStreamsRepository {
                 ).firstOrNull()?.let { presented -> connectionFit?.apply(presented) ?: presented } ?: badgeGroup
             }
 
+            fun presentStreamGroup(group: AddonStreamGroup): AddonStreamGroup {
+                val (badgeGroup, badgeMs) = StreamPresentationTiming.measure {
+                    StreamBadgePresentation.apply(
+                        groups = listOf(group),
+                        rules = streamBadgeRules,
+                    ).firstOrNull() ?: group
+                }
+                val (presented, presentationMs) = StreamPresentationTiming.measure { presentDebrid(badgeGroup) }
+                StreamPresentationTiming.report("player", group, streamBadgeRules, badgeMs, presentationMs)
+                return presented
+            }
+
             fun publishStreamGroup(group: AddonStreamGroup) {
                 stateFlow.update { current ->
-                    val updated = StreamAutoPlaySelector.orderAddonStreams(
+                    val updated = PlaybackSources.orderAddonStreams(
                         groups = current.groups.map { currentGroup ->
                             if (currentGroup.addonId == group.addonId) group else currentGroup
                         },
@@ -482,10 +494,13 @@ object PlayerStreamsRepository {
                 ).firstOrNull() ?: group
 
                 val availabilityJob = launch {
-                    val availabilityGroup = LocalDebridAvailabilityService.annotateCachedAvailability(
-                        groups = listOf(checkingGroup),
-                        eligibleGroupIds = eligibleGroupIds,
-                    ).firstOrNull() ?: checkingGroup
+                    val (availabilityGroup, cacheCheckMs) = StreamPresentationTiming.measure {
+                        LocalDebridAvailabilityService.annotateCachedAvailability(
+                            groups = listOf(checkingGroup),
+                            eligibleGroupIds = eligibleGroupIds,
+                        ).firstOrNull() ?: checkingGroup
+                    }
+                    StreamPresentationTiming.reportCacheCheck("player", group, cacheCheckMs)
                     publishStreamGroup(presentStreamGroup(availabilityGroup))
                 }
                 debridAvailabilityJobs += availabilityJob
@@ -496,11 +511,14 @@ object PlayerStreamsRepository {
             }
             if (searchUsenet) {
                 launch {
-                    publishStreamGroup(
-                        presentStreamGroup(
-                            com.nuvio.app.features.usenet.BuiltInUsenet.group(type, effectiveVideoId, effectiveSeason, effectiveEpisode),
-                        ),
-                    )
+                    com.nuvio.app.features.usenet.BuiltInUsenet.searchProgressive(
+                        type = type,
+                        videoId = effectiveVideoId,
+                        season = effectiveSeason,
+                        episode = effectiveEpisode,
+                    ) { group ->
+                        publishStreamGroup(presentStreamGroup(group))
+                    }
                 }
             }
 
@@ -591,6 +609,7 @@ object PlayerStreamsRepository {
                                 "Provider completed addon=${addon.addonName} id=${com.nuvio.app.core.network.redactAddonId(addon.addonId)} " +
                                     "streams=${streams.size} elapsedMs=${providerStarted.elapsedNow().inWholeMilliseconds}"
                             }
+                            StreamPrefetchService.keepInteractiveAnswer(prefetchContentKey, addon.addonId, streams)
                             AddonStreamGroup(displayName, addon.addonId, streams, isLoading = false)
                         },
                         onFailure = { err ->
@@ -657,16 +676,18 @@ object PlayerStreamsRepository {
                                         "scraper=${scraper.name} streams=${results.size} " +
                                         "elapsedMs=${providerStarted.elapsedNow().inWholeMilliseconds}"
                                 }
+                                val streams = results.map { result ->
+                                    result.toStreamItem(
+                                        scraper = scraper,
+                                        addonName = providerGroup.addonName,
+                                        addonId = providerGroup.addonId,
+                                        includeScraperNameInSubtitle = includeScraperNameInSubtitle,
+                                    )
+                                }
+                                StreamPrefetchService.keepInteractiveAnswer(prefetchContentKey, scraperProviderId, streams)
                                 StreamLoadCompletion.PluginScraper(
                                     addonId = providerGroup.addonId,
-                                    streams = results.map { result ->
-                                        result.toStreamItem(
-                                            scraper = scraper,
-                                            addonName = providerGroup.addonName,
-                                            addonId = providerGroup.addonId,
-                                            includeScraperNameInSubtitle = includeScraperNameInSubtitle,
-                                        )
-                                    },
+                                    streams = streams,
                                     error = null,
                                 )
                             },
@@ -702,7 +723,7 @@ object PlayerStreamsRepository {
                         }
 
                         stateFlow.update { current ->
-                            val updated = StreamAutoPlaySelector.orderAddonStreams(
+                            val updated = PlaybackSources.orderAddonStreams(
                                 groups = current.groups.map { group ->
                                     if (group.addonId != completion.addonId) {
                                         group
@@ -740,15 +761,18 @@ object PlayerStreamsRepository {
                 }
             }
 
-            for (availabilityJob in debridAvailabilityJobs) {
-                availabilityJob.join()
+            val (_, availabilityWaitMs) = StreamPresentationTiming.measure {
+                for (availabilityJob in debridAvailabilityJobs) {
+                    availabilityJob.join()
+                }
             }
             val completedState = stateFlow.value
             log.i {
                 "Fetch completed type=$type id=$effectiveVideoId season=$effectiveSeason episode=$effectiveEpisode " +
                     "providers=${completedState.groups.size} streams=${completedState.groups.sumOf { it.streams.size }} " +
                     "errors=${completedState.groups.count { !it.error.isNullOrBlank() }} " +
-                    "elapsedMs=${fetchStarted.elapsedNow().inWholeMilliseconds}"
+                    "elapsedMs=${fetchStarted.elapsedNow().inWholeMilliseconds} " +
+                    "cacheCheckWaitMs=$availabilityWaitMs"
             }
             launch {
                 DirectDebridStreamPreparer.prepare(

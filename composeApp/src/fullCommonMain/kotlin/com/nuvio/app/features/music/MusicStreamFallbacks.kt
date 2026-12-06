@@ -20,9 +20,9 @@ internal interface MusicStreamFallback {
      * fork:youtube-age-gate - a video stream (video and audio apart, or an HLS manifest) for [videoId], signed
      * in where the account allows, for a video the in-app extractor cannot open: an age-gated one. At most
      * [maxShortSide] pixels on the short side (null: the resolver's own ceiling). Null when this resolver
-     * cannot open it either, or does not do video.
+     * cannot open it either, or does not do video. [ageGated] false: YouTube's bot check refused it instead.
      */
-    suspend fun resolveVideo(videoId: String, maxShortSide: Int?): TrailerPlaybackSource? = null
+    suspend fun resolveVideo(videoId: String, maxShortSide: Int?, ageGated: Boolean = true): TrailerPlaybackSource? = null
 
     /**
      * fork:potoken-first — true while this resolver can do what the in-app extractor cannot (mint PO

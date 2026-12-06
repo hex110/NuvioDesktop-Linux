@@ -110,9 +110,15 @@ internal object TorBoxNodeHop {
      * failed range seek as `Playback loading failed…` / `Playback seek failed…` only when FFmpeg
      * logged no `HTTP error` beforehand. On a TorBox node that means the node never answered
      * (the 60 s read timeout seen on `store-046`), not a bad link or an unplayable file.
+     *
+     * Except when the reason is the file itself: `Playback loading failed: unrecognized file
+     * format` came from every node a broken release was tried on (each answered the hop probe
+     * 206), so treating it as a stall banned three healthy nodes and cost ~5 s before failover.
      */
     fun looksLikeNodeStall(message: String?): Boolean {
         if (message == null || message.contains("http error", ignoreCase = true)) return false
+        // "unrecognized file format" (mpv) / "Failed to recognize file format" (FFmpeg).
+        if (message.contains("file format", ignoreCase = true)) return false
         return message.startsWith("Playback loading failed", ignoreCase = true) ||
             message.startsWith("Playback seek failed", ignoreCase = true)
     }

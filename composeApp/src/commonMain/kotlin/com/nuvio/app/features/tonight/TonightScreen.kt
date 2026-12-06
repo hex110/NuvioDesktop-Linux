@@ -132,8 +132,8 @@ fun TonightHost(
             delay(20_000)
         }
     }
-    // The library usually finishes loading after the app opens: gather again once it has.
-    LaunchedEffect(library.isLoaded) { TonightPool.refresh(System.currentTimeMillis(), force = library.isLoaded) }
+    // The library usually finishes loading after the app opens: gather again once it has (see TonightPool.refresh).
+    LaunchedEffect(library.isLoaded) { TonightPool.refresh(System.currentTimeMillis(), libraryLoaded = library.isLoaded) }
 
     val minutesUntilBed = tonightMinutesUntilBed(clock.minuteOfDay, settings.bedMinuteOfDay)
     // With bedtime (nearly) here, the filter would leave nothing; it simply stops filtering.
@@ -302,9 +302,36 @@ fun TonightHost(
         else RemoteTonight.clear(remoteOwner)
     }
     DisposableEffect(Unit) { onDispose { RemoteTonight.clear(remoteOwner) } }
-    // Out of questions (three asked, or nothing left to split): deal from what is left.
+    // Out of questions (three asked, or nothing left to split): deal from what is left. Not held back by a pool
+    // refresh that is still running: what the answers narrowed is already here. Empty only before the first pool
+    // arrives, and the effect runs again when it does (loading changes).
     LaunchedEffect(view, question, poolState.loading) {
-        if (view == TonightView.Questions && question == null && !poolState.loading && pool.isNotEmpty()) deal(current, reshuffle = false)
+        if (view == TonightView.Questions && question == null && current.isNotEmpty()) deal(current, reshuffle = false)
+    }
+
+    // Keep each launcher tile's backdrop stable while the pool enriches progressively: once a mode
+    // has art for this night/bedtime bucket, later pool updates only fill in modes that were bare.
+    val launcherArtBucket = clock.night to (minutesUntilBed / 30)
+    val stickyLauncherArt = remember(launcherArtBucket) { mutableMapOf<TonightMode, TonightTitle>() }
+    val launcherArt = remember(pool, poolState.titles, launcherArtBucket) {
+        val fresh = tonightTileArt(pool, poolState.titles, taste, clock.night.hashCode().toLong(), minutesUntilBed, System.currentTimeMillis())
+        for ((mode, title) in fresh) {
+            if (mode !in stickyLauncherArt) stickyLauncherArt[mode] = title
+        }
+        stickyLauncherArt.toMap()
+    }
+    // Prefetch the launcher tile backdrops and top mode posters in the background so entering
+    // Three Cards, Coin Toss, Knockout, or The Pile renders images straight from cache.
+    val platformContext = coil3.compose.LocalPlatformContext.current
+    LaunchedEffect(launcherArt, pool) {
+        val urls = buildList {
+            launcherArt.values.mapNotNullTo(this) { it.backdrop }
+            pool.take(12).mapNotNullTo(this) { it.poster ?: it.backdrop }
+        }.distinct()
+        val loader = coil3.SingletonImageLoader.get(platformContext)
+        for (url in urls) {
+            loader.enqueue(coil3.request.ImageRequest.Builder(platformContext).data(url).build())
+        }
     }
 
     Box(
@@ -323,9 +350,7 @@ fun TonightHost(
                 clock = clock,
                 settings = settings,
                 bedtimeFilters = bedtimeFilters,
-                art = remember(pool, poolState.titles, clock.night, minutesUntilBed / 30) {
-                    tonightTileArt(pool, poolState.titles, taste, clock.night.hashCode().toLong(), minutesUntilBed, System.currentTimeMillis())
-                },
+                art = launcherArt,
                 onOpen = ::openMode,
                 onBrowseAll = onClose,
             )
@@ -404,7 +429,8 @@ fun TonightHost(
                 answers = answers.filter { it != "Either" },
                 clock = clock,
                 minutesUntilBed = minutesUntilBed,
-                loading = poolState.loading && poolState.titles.isEmpty(),
+                // With an empty hand, any refresh still running may yet fill it: say so rather than "nothing fits".
+                loading = poolState.loading && (poolState.titles.isEmpty() || hand.isEmpty()),
                 reshuffleLeft = reshuffleLeft,
                 onReshuffle = ::reshuffle,
                 onPlay = { card -> play(card.title.type, card.title.id) },
@@ -413,8 +439,10 @@ fun TonightHost(
             )
         }
     }
-    // A hand dealt before the pool arrived is dealt again once it has.
-    LaunchedEffect(poolState.loadedAtEpochMs) {
+    // An empty hand is dealt again whenever there is something to deal: a hand dealt before the pool arrived, or one
+    // that came out empty any other way. Keyed on the view and the pool too, not only on the pool landing: Three Cards
+    // showed "Nothing fits tonight yet" with a 246-title pool loaded (user, Nov 23).
+    LaunchedEffect(view, hand.isEmpty(), pool.size, poolState.loadedAtEpochMs) {
         if (view == TonightView.Cards && hand.isEmpty() && pool.isNotEmpty()) deal(pool, reshuffle = false)
     }
 }
@@ -793,6 +821,7 @@ private fun ModeTile(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 alpha = if (selected) 1f else 0.82f,
+                onSuccess = { recordBackdropColours(url, it.result.image) },
                 modifier = Modifier.fillMaxSize(),
             )
             Box(
@@ -1290,6 +1319,7 @@ private fun DealtCard(
                             contentDescription = card.title.name,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,
+                            onSuccess = { recordBackdropColours(art, it.result.image) },
                         )
                     }
                     Box(

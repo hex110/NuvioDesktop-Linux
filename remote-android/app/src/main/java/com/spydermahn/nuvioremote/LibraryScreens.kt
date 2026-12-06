@@ -99,7 +99,7 @@ private fun matches(query: String, vararg fields: String?): Boolean {
  * search box. [kicker] is the label ("Your library on NIMILY").
  */
 @Composable
-private fun LibraryHeader(
+internal fun LibraryHeader(
     title: String,
     kicker: String,
     query: String,
@@ -152,7 +152,7 @@ private fun LibraryHeader(
 
 /** A row of glass pills to narrow a list; scrolls when there are many (a library's sections). */
 @Composable
-private fun Chips(labels: List<String>, selected: String, onSelect: (String) -> Unit) {
+internal fun Chips(labels: List<String>, selected: String, onSelect: (String) -> Unit) {
     val g = LocalGlass.current
     LazyRow(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
@@ -176,7 +176,7 @@ private fun Chips(labels: List<String>, selected: String, onSelect: (String) -> 
 
 /** A section label and its count, between the parts of a list ("CONTINUE WATCHING · 3"). */
 @Composable
-private fun SectionRow(label: String, count: String?) {
+internal fun SectionRow(label: String, count: String?) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         GlassLabel(label, Modifier.weight(1f))
         if (count != null) GlassTag(count)

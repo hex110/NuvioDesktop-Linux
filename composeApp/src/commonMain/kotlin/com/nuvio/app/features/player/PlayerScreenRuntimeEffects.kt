@@ -155,6 +155,12 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         }
     }
 
+    DisposableEffect(activeStream, activeStreamTitle, activeStreamSubtitle) {
+        PlayingStreamBadgeText.candidates =
+            PlayingStreamBadgeText.candidatesFor(activeStream, activeStreamTitle, activeStreamSubtitle)
+        onDispose { PlayingStreamBadgeText.candidates = emptyList() }
+    }
+
     LaunchedEffect(activeSourceUrl, activeSourceAudioUrl, activeSourceHeaders, activeSourceResponseHeaders) {
         errorMessage = null
         playbackFailureExitRequested = false
@@ -377,6 +383,12 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         if (playerSettingsUiState.automaticSubtitleSyncEnabled && !isIptvPlayback &&
             (sourceUrl.startsWith("http://", ignoreCase = true) || sourceUrl.startsWith("https://", ignoreCase = true))
         ) {
+            // Not before the first frame: started at mount, its range reads (three per Comet play,
+            // each one a fresh resolve through the addon) ran beside the placeholder probe, the
+            // redirect walk and mpv's own open. Once playing, the desktop reads follow the link
+            // mpv opened rather than the resolver URL. A sync asked for sooner loads it itself.
+            androidx.compose.runtime.snapshotFlow { playerStartedSourceUrl }
+                .first { it == sourceUrl }
             prefetchAutomaticSubtitleSyncIndex(sourceUrl, activeSourceHeaders)
         }
     }
@@ -546,9 +558,11 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         // Speculative stream searching must not compete with the playback it exists to make feel
         // instant, so it stays parked for as long as the player owns the screen.
         StreamPrefetchService.setPlaybackActive(true)
+        com.nuvio.app.features.details.MetaDetailsRepository.setPlaybackActive(true)
         com.nuvio.app.features.music.booklet.FilmPlaying.active.value = true // fork:facts-filler - the filler waits while the player is up
         onDispose {
             StreamPrefetchService.setPlaybackActive(false)
+            com.nuvio.app.features.details.MetaDetailsRepository.setPlaybackActive(false)
             com.nuvio.app.features.music.booklet.FilmPlaying.active.value = false // fork:facts-filler
             PluginRepository.setPlaybackStartupHold(false)
             P2pStreamingEngine.stopStream()
@@ -1731,9 +1745,13 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         initialLoadCompleted,
         playbackSnapshot.isPlaying,
         pausedOverlayVisible,
+        playerSettingsUiState.skipAutoAcceptDelaySeconds,
+        skipIntervalDismissed,
     ) {
         val interval = activeSkipInterval ?: return@LaunchedEffect
         if (isProviderDiagnosticVideoPlayback) return@LaunchedEffect
+        // Dismissing the prompt while an auto-skip waits out its delay cancels that skip.
+        if (skipIntervalDismissed) return@LaunchedEffect
         // Mirrors the gates the prompt itself is shown behind — nothing is skipped silently in a
         // state where the viewer would never have been offered the button.
         if (!initialLoadCompleted || !playbackSnapshot.isPlaying || pausedOverlayVisible) {
@@ -1758,6 +1776,11 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         }
         // A host-only party member follows the host's skips instead of making their own.
         if (isPartyControlLocked) return@LaunchedEffect
+        if (interval.identityKey() in autoAcceptedSkipIntervals) return@LaunchedEffect
+        // The optional delay leaves the prompt up first. Leaving the segment, pausing or dismissing
+        // restarts this effect and so cancels the wait; a pause starts the full wait again on resume.
+        val delaySeconds = playerSettingsUiState.skipAutoAcceptDelaySeconds
+        if (delaySeconds > 0) delay(delaySeconds * 1000L)
         if (!autoAcceptedSkipIntervals.add(interval.identityKey())) return@LaunchedEffect
         acceptSkipInterval(interval)
     }
@@ -1895,8 +1918,6 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
                     trigger = "threshold",
                     handOffWhenReady = playerSettingsUiState.streamAutoPlayNextEpisodeEnabled &&
                         !shouldOpenManualNextEpisodeSelection(
-                            mode = playerSettingsUiState.streamAutoPlayMode,
-                            manualNextEpisodeEnabled = playerSettingsUiState.streamAutoPlayManualNextEpisode,
                             sourceAffinity = sourceAffinity,
                         ),
                 )
@@ -1976,8 +1997,6 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         val metaId = parentMetaId
         val type = contentType ?: parentMetaType
         val warmPredictedPick = !shouldOpenManualNextEpisodeSelection(
-            mode = settings.streamAutoPlayMode,
-            manualNextEpisodeEnabled = settings.streamAutoPlayManualNextEpisode,
             sourceAffinity = affinity,
         )
         StreamPrefetchService.request(
@@ -2070,8 +2089,6 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
                     nextEpisodeAutoPlayCountdown != null ||
                     nextEpisodeAdvanceInProgress ||
                     shouldOpenManualNextEpisodeSelection(
-                        mode = playerSettingsUiState.streamAutoPlayMode,
-                        manualNextEpisodeEnabled = playerSettingsUiState.streamAutoPlayManualNextEpisode,
                         sourceAffinity = sourceAffinity,
                     )
                 )
@@ -2102,8 +2119,6 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
             // of the episode. Let the end-of-file path open it instead.
             val willTrigger = playerSettingsUiState.streamAutoPlayNextEpisodeEnabled &&
                 !shouldOpenManualNextEpisodeSelection(
-                    mode = playerSettingsUiState.streamAutoPlayMode,
-                    manualNextEpisodeEnabled = playerSettingsUiState.streamAutoPlayManualNextEpisode,
                     sourceAffinity = sourceAffinity,
                 ) &&
                 nextEpisodeInfo?.hasAired == true &&
@@ -2153,8 +2168,7 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         showNextEpisodeCard,
         nextEpisodeInfo,
         showSourcesPanel,
-        playerSettingsUiState.streamAutoPlayMode,
-        playerSettingsUiState.streamAutoPlayManualNextEpisode,
+        com.nuvio.app.features.streams.PlaybackPickSettingsRepository.current.nextEpisode,
         sourceAffinity,
     ) {
         val target = nextEpisodeInfo
@@ -2165,8 +2179,6 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
             // The panel is showing the playing item's sources; loading over it would swap the list.
             showSourcesPanel ||
             !shouldOpenManualNextEpisodeSelection(
-                mode = playerSettingsUiState.streamAutoPlayMode,
-                manualNextEpisodeEnabled = playerSettingsUiState.streamAutoPlayManualNextEpisode,
                 sourceAffinity = sourceAffinity,
             )
         ) {
@@ -2230,8 +2242,6 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
             val willTrigger = isStableRealEnd &&
                 hasPlayableNextEpisode &&
                 !shouldOpenManualNextEpisodeSelection(
-                    mode = playerSettingsUiState.streamAutoPlayMode,
-                    manualNextEpisodeEnabled = playerSettingsUiState.streamAutoPlayManualNextEpisode,
                     sourceAffinity = sourceAffinity,
                 ) &&
                 nextEpisodeAutoPlayJob?.isActive != true &&

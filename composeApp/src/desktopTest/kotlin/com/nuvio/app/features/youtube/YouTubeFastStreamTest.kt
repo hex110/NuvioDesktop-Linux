@@ -21,6 +21,8 @@ class YouTubeFastStreamTest {
     private val refuseFrom = AtomicInteger(Int.MAX_VALUE)
     private val ranges = Collections.synchronizedList(mutableListOf<String>())
     private val cookies = Collections.synchronizedList(mutableListOf<String>())
+    /** While set, the first chunk's request sends half and waits for this latch. */
+    private val stallFirstChunk = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch?>(null)
     private val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = java.util.concurrent.Executors.newFixedThreadPool(8)
         createContext("/videoplayback") { exchange ->
@@ -36,6 +38,16 @@ class YouTubeFastStreamTest {
             val end = range.substringAfter('-').toInt().coerceAtMost(file.size - 1)
             exchange.responseHeaders.add("Content-Range", "bytes $start-$end/${file.size}")
             exchange.sendResponseHeaders(206, (end - start + 1).toLong())
+            val hold = stallFirstChunk.get()
+            if (hold != null && start == 0 && end > 0) {
+                // Half the first chunk, then nothing until the test lets the rest go.
+                val half = (end + 1) / 2
+                exchange.responseBody.write(file, 0, half)
+                exchange.responseBody.flush()
+                hold.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                exchange.responseBody.use { it.write(file, half, end + 1 - half) }
+                return@createContext
+            }
             exchange.responseBody.use { it.write(file, start, end - start + 1) }
         }
         start()
@@ -88,6 +100,35 @@ class YouTubeFastStreamTest {
         assertTrue(ranges.all { Regex("bytes=\\d+-\\d+").matches(it) })
         assertEquals(11, ranges.filter { it != "bytes=0-0" }.distinct().size)
         assertTrue(cookies.isEmpty())
+    }
+
+    @Test
+    fun theFirstBytesOfAChunkReachThePlayerBeforeTheChunkIsComplete() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        stallFirstChunk.set(release)
+        try {
+            val download = download()
+            val url = FastStreamServer.urlFor(download)
+            val connection = fetch(url, "bytes=0-999")
+            assertEquals(206, connection.responseCode)
+            // The upstream holds the second half of chunk 0: the first half must arrive anyway.
+            val firstHalf = ByteArray(500)
+            connection.inputStream.let { input ->
+                var read = 0
+                while (read < firstHalf.size) {
+                    val n = input.read(firstHalf, read, firstHalf.size - read)
+                    if (n < 0) break
+                    read += n
+                }
+                assertEquals(500, read)
+            }
+            assertContentEquals(file.copyOfRange(0, 500), firstHalf)
+            release.countDown()
+            assertContentEquals(file.copyOfRange(500, 1000), connection.inputStream.readBytes())
+        } finally {
+            release.countDown()
+            stallFirstChunk.set(null)
+        }
     }
 
     @Test

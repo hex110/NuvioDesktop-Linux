@@ -83,6 +83,13 @@ expect suspend fun httpRequestRaw(
     requestBodyBytes: ByteArray? = null,
     /** Keep the undecoded body in [RawHttpResponse.bodyBytes]. */
     keepResponseBytes: Boolean = false,
+    /**
+     * Refuse to connect to this PC (loopback), link-local addresses (169.254.x.x, which includes
+     * cloud metadata) and the unspecified or multicast addresses, checked when the socket opens,
+     * so redirects and DNS answers are covered too. For third-party code (plugin scrapers), which
+     * could otherwise drive the app's own loopback services and anything else listening locally.
+     */
+    publicNetworkOnly: Boolean = false,
 ): RawHttpResponse
 
 /** True when this body was cut short by the response size cap; see [RAW_HTTP_TRUNCATION_MARKER]. */

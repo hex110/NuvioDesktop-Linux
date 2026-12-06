@@ -66,6 +66,33 @@ class PlaybackMatchTextTest {
     }
 
     @Test
+    fun `a pack that only matches the stream's own text still badges the player`() {
+        // AIOStreams-style packs match invisible markers the addon puts in its descriptions.
+        val marker = "⁣‌‍⁤"
+        val rules = StreamBadgeRules(
+            imports = listOf(
+                StreamBadgeImport(
+                    sourceUrl = "https://a.example/markers.json",
+                    filters = listOf(
+                        StreamBadgeFilter(id = "4k", groupId = "res", name = "4K", pattern = "(?s)^(?=.*$marker)", imageURL = "https://img.example/4k.png"),
+                        StreamBadgeFilter(id = "1080", groupId = "res", name = "1080p", pattern = "\\b1080p\\b", imageURL = "https://img.example/1080.png"),
+                        StreamBadgeFilter(id = "remux", groupId = "src", name = "Remux", pattern = "REMUX", imageURL = "https://img.example/remux.png"),
+                    ),
+                ),
+            ),
+        )
+        val facts = PlayingMediaFacts(width = 1920, height = 1080)
+        assertEquals(emptyList(), playerBadges(PlayingMediaFacts(), rules).map { it.name })
+        // The decoder covers resolution, so the stream text's 4K marker does not add a second one;
+        // the source group it says nothing about comes from the stream text.
+        assertEquals(
+            listOf("1080p", "Remux"),
+            playerBadges(facts, rules, listOf("Movie 2160p REMUX $marker")).map { it.name },
+        )
+        assertEquals(listOf("4K"), playerBadges(PlayingMediaFacts(), rules, listOf("Movie $marker")).map { it.name })
+    }
+
+    @Test
     fun `the player can use another imported pack`() {
         val rules = StreamBadgeRules(
             imports = listOf(

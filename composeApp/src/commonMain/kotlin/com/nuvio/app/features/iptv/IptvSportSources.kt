@@ -223,8 +223,9 @@ internal object IptvEspnTeams {
         fun keys(t: Team) = listOf(t.name, t.short, t.location).map(::teamNameKey).filter { it.isNotBlank() }
         val exact = pool.filter { t -> keys(t).any { it == wanted } || (name.length in 2..4 && name.all { it.isUpperCase() } && t.abbr == name) }
         val loose = if (exact.isNotEmpty()) exact else pool.filter { t -> keys(t).any { SportHttp.wordsStartInOrder(it, wanted) } }
-        // Women's sides from women's leagues, men's from the rest (a club is in both).
-        val sided = loose.filter { it.women == women }.ifEmpty { if (women) loose else emptyList() }
+        // Women's sides from women's leagues, men's from the rest (a club is in both). A side only one league
+        // has (a WNBA team in a title that does not say so) is that league's.
+        val sided = loose.filter { it.women == women }.ifEmpty { loose }
         if (sided.isEmpty()) return null
         if (sport == null && sided.map { it.sport }.distinct().size > 1) return null
         return sided.minByOrNull { it.name.length }!!.logo

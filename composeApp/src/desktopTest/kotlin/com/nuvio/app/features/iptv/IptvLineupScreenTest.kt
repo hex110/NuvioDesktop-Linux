@@ -60,12 +60,14 @@ class IptvLineupScreenTest {
             fun key(name: String) = channels.first { it.name == name }.key
             IptvRepository.setLineupOn(true)
 
+            skipFirstRun(playlist.id)
             runComposeUiTest {
                 setContent {
                     NuvioTheme(darkTheme = true, appTheme = AppTheme.OCEAN) {
                         IptvScreen(onOpenSettings = {})
                     }
                 }
+                openChannelList()
                 fun shown(text: String) = onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
                 fun check(ok: Boolean, what: String) {
                     if (!ok) {

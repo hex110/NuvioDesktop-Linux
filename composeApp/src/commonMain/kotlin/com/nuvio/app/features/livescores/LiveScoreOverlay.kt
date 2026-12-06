@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -173,7 +174,9 @@ private fun ScoreRow(event: ScoreEvent, accent: Color, nameSize: TextUnit, score
         )
         OneLine(
             if (match.homeScore != null && match.awayScore != null) "${match.homeScore} – ${match.awayScore}" else "v",
-            Color.White, scoreSize, weight = FontWeight.ExtraBold, align = TextAlign.Center, modifier = Modifier.width(scoreWidth.dp),
+            // At least this wide, wider for a US score ("128 – 114"); the names give way.
+            Color.White, scoreSize, weight = FontWeight.ExtraBold, align = TextAlign.Center,
+            modifier = Modifier.widthIn(min = scoreWidth.dp).padding(horizontal = 6.dp),
         )
         OneLine(
             match.away.shortName, if (event.forHome == false) accent else Color.White, nameSize,

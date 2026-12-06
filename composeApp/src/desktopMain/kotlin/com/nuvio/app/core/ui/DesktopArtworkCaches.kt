@@ -27,11 +27,11 @@ internal class DesktopArtworkMemoryCache(
      * Keys of the large (hero-size) bitmaps currently cached, least recently used first.
      *
      * A full hero backdrop is 18–33 MB; a few of them fill the whole budget and evict hundreds of
-     * posters (Docs/plans/image-memory-plan.md, option 2). Balanced keeps six: the focused hero, the
-     * four cards one key press away that HeroBackdropPrefetcher decodes ahead (the one just left is
-     * among them), and one spare so a seventh request does not evict a neighbour. Lean keeps 4,
-     * Generous 10 ([MemoryUse.largeArtworkEntries]). Re-showing an evicted backdrop costs a
-     * ~110 ms decode from the disk cache.
+     * posters (Docs/plans/image-memory-plan.md, option 2). Lean keeps 2, Balanced 3, Generous 6
+     * ([MemoryUse.largeArtworkEntries]; 4/6/10 until 2026-11-28): the focused hero, one spare, and
+     * the rest for the neighbours HeroBackdropPrefetcher decodes ahead, which it trims to fit
+     * (HeroBackdropPrefetcher.neighbourBudget: none on Lean, the next card on Balanced, all four on
+     * Generous). Re-showing an evicted backdrop costs a ~110 ms decode from the disk cache.
      */
     private val largeKeys = LinkedHashSet<MemoryCache.Key>()
 
@@ -93,8 +93,12 @@ internal class DesktopArtworkMemoryCache(
     }
 
     internal companion object {
-        /** Hero-size: a 1536x1382 ARGB bitmap is ~8 MB; posters, logos and hero previews sit far below. */
-        const val LargeEntryBytes = 8L * 1024 * 1024
+        /**
+         * Hero-size: a 1920x1080 ARGB bitmap is 8,294,400 bytes (~7.91 MiB), which slipped under
+         * the previous 8 MiB (8,388,608 B) cutoff and bypassed the hero-entry cap completely.
+         * 4 MiB catches every 720p+/1080p+/4K hero backdrop while staying well above posters/logos.
+         */
+        const val LargeEntryBytes = 4L * 1024 * 1024
         /** `MemoryCacheService.EXTRA_DISK_CACHE_KEY`: Coil records it on every value it writes. */
         const val CoilDiskCacheKeyExtra = "coil#disk_cache_key"
         const val BodyVersionExtra = "nuvio#body_version"

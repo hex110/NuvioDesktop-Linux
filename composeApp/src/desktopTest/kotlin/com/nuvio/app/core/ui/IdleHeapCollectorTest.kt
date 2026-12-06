@@ -15,9 +15,11 @@ class IdleHeapCollectorTest {
         playbackActive: Boolean = false,
         grownBytes: Long = 200 * mb,
         sinceLastFullMs: Long = 30_000,
+        decodedArtworkBytes: Long = 0L,
     ) = IdleHeapCollector.shouldCollect(
         memoryUse.idleGrowthMb * mb, memoryUse.idleSlowGrowthMb * mb,
         sinceLastRunMs, sinceInputMs, motionQuietMs, playbackActive, grownBytes, sinceLastFullMs,
+        decodedArtworkBytes = decodedArtworkBytes,
     )
 
     @Test
@@ -28,10 +30,13 @@ class IdleHeapCollectorTest {
     @Test
     fun `waits out input, animation, playback, small growth and recent runs`() {
         assertFalse(collect(sinceInputMs = 1_000))
+        // Not even the fast artwork rule runs within 2.5 s of a key press.
+        assertFalse(collect(sinceInputMs = 2_000, sinceLastRunMs = 11_000, sinceLastFullMs = 11_000, decodedArtworkBytes = 140 * mb))
         assertFalse(collect(motionQuietMs = 0))
         assertFalse(collect(playbackActive = true))
         assertFalse(collect(grownBytes = 32 * mb))
         assertFalse(collect(sinceLastRunMs = 10_000))
+        assertFalse(collect(sinceLastFullMs = 5_000))
     }
 
     @Test
@@ -40,6 +45,16 @@ class IdleHeapCollectorTest {
         assertTrue(collect(grownBytes = 20 * mb, sinceLastFullMs = 61_000))
         // Nothing worth collecting, however long it has been.
         assertFalse(collect(grownBytes = 8 * mb, sinceLastFullMs = 600_000))
+    }
+
+    @Test
+    fun `slow rule runs after heavy artwork decoding even with zero old-gen growth`() {
+        assertFalse(collect(grownBytes = 0, sinceLastFullMs = 61_000, decodedArtworkBytes = 32 * mb))
+        assertTrue(collect(grownBytes = 0, sinceLastFullMs = 61_000, decodedArtworkBytes = 70 * mb))
+        assertFalse(collect(grownBytes = 0, sinceLastFullMs = 30_000, decodedArtworkBytes = 80 * mb))
+        // Heavy native artwork backlog (128 MB+ decoded) triggers on the fast 10 s idle rule.
+        assertFalse(collect(grownBytes = 0, sinceLastRunMs = 5_000, sinceLastFullMs = 5_000, decodedArtworkBytes = 140 * mb))
+        assertTrue(collect(grownBytes = 0, sinceLastRunMs = 11_000, sinceLastFullMs = 11_000, decodedArtworkBytes = 140 * mb))
     }
 
     @Test

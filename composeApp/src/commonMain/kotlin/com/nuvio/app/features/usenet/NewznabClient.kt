@@ -5,6 +5,7 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.security.MessageDigest
 import java.time.Duration
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -13,10 +14,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 
 /*
  * NuvioTV's NewznabClient (BuiltInUsenetService.kt), ported: the same paging, season-search reuse
@@ -26,6 +33,17 @@ import kotlinx.coroutines.withContext
  */
 
 class IndexerCooldownException(val until: Long) : IllegalStateException("Indexer limit reached")
+
+/** The indexer answered with an HTTP error status and no Newznab error that says more. */
+class IndexerHttpException(val code: Int) : IllegalStateException("Indexer HTTP $code")
+
+/**
+ * True when the indexer refused the search itself (Newznab 200-203, or an HTTP 4xx), which asking
+ * again would not change. Not a timeout, an unreachable indexer, a server error or a cooldown, which
+ * may pass; nor an authentication failure, 408 or 429.
+ */
+internal fun isSearchRejection(e: Exception): Boolean = e is NewznabUnsupportedSearchException ||
+    (e is IndexerHttpException && e.code in 400..499 && e.code !in setOf(401, 403, 408, 429))
 
 /** Why the last request to an indexer failed. Categories only: raw errors could echo keys. */
 enum class IndexerProblem { AUTH, UNREACHABLE, RESPONSE }
@@ -48,6 +66,12 @@ private data class IndexerState(
     val leftAt: Long = 0,
 )
 
+@Serializable
+private data class CachedCaps(
+    val caps: NewznabCapabilities,
+    val fetchedAt: Long,
+)
+
 class NewznabClient(
     /** The User-Agent of the next request, null for the JDK's own; settings can change it at any time. */
     private val agent: () -> String? = { null },
@@ -57,11 +81,21 @@ class NewznabClient(
         .connectTimeout(Duration.ofSeconds(10))
         .followRedirects(HttpClient.Redirect.NORMAL)
         .build()
+    private val capsJson = Json { ignoreUnknownKeys = true; encodeDefaults = false }
+    private val capsSerializer = MapSerializer(String.serializer(), CachedCaps.serializer())
     private val states = ConcurrentHashMap<String, IndexerState>()
+    private val persistedCaps = ConcurrentHashMap<String, CachedCaps>()
+    @Volatile
+    private var capsLoadedFromDisk = false
     private val revision = MutableStateFlow(0)
     private val seasons = object : LinkedHashMap<String, Pair<Long, List<UsenetRelease>>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<UsenetRelease>>>) =
             size > MAX_SEASONS
+    }
+    /** Short-lived in-memory cache of finished title searches so reopening a picker or player Sources does not re-hit indexers. */
+    private val searchCache = object : LinkedHashMap<String, Pair<Long, List<UsenetRelease>>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<UsenetRelease>>>) =
+            size > MAX_SEARCH_CACHE
     }
 
     /** Increments whenever an indexer status may have changed. */
@@ -70,6 +104,57 @@ class NewznabClient(
     /** States are keyed by the endpoint and key, which identify the account behind the indexer. */
     private fun key(indexer: UsenetIndexer) = indexer.endpoint + "|" + indexer.apiKey
 
+    internal fun searchCacheKey(indexer: UsenetIndexer, request: UsenetSearchRequest, results: Int): String =
+        "${key(indexer)}|${indexer.searchMode}|$results|${request.searchIdentity()}"
+
+    /** Returns cached releases for this indexer and title if fresh, or null when a live search is needed. */
+    internal fun cachedSearch(
+        indexer: UsenetIndexer,
+        request: UsenetSearchRequest,
+        results: Int = UsenetSourceConfiguration.DEFAULT_INDEXER_RESULTS,
+    ): List<UsenetRelease>? {
+        val hit = synchronized(searchCache) { searchCache[searchCacheKey(indexer, request, results)] }
+            ?.takeIf { now() - it.first < SEARCH_CACHE_TTL_MS }
+            ?: return null
+        return hit.second.map { it.copy(indexerId = indexer.id, indexerName = indexer.name) }
+    }
+
+    internal fun cacheSearch(
+        indexer: UsenetIndexer,
+        request: UsenetSearchRequest,
+        results: Int,
+        releases: List<UsenetRelease>,
+    ) {
+        // An empty answer is not kept: a release posted a minute later must show on the next look.
+        if (releases.isEmpty()) return
+        synchronized(searchCache) { searchCache[searchCacheKey(indexer, request, results)] = now() to releases }
+    }
+
+    private fun ensureCapsLoaded() {
+        if (capsLoadedFromDisk) return
+        synchronized(persistedCaps) {
+            if (capsLoadedFromDisk) return
+            capsLoadedFromDisk = true
+            runCatching {
+                UsenetStorage.loadCaps()?.let { raw ->
+                    capsJson.decodeFromString(capsSerializer, raw)
+                }
+            }.getOrNull()?.let { loaded ->
+                val cutoff = now() - CAPS_TTL_MS
+                loaded.forEach { (endpoint, entry) ->
+                    if (entry.fetchedAt >= cutoff) persistedCaps[endpoint] = entry
+                }
+            }
+        }
+    }
+
+    private fun savePersistedCaps() {
+        runCatching {
+            val snapshot = synchronized(persistedCaps) { persistedCaps.toMap() }
+            UsenetStorage.saveCaps(capsJson.encodeToString(capsSerializer, snapshot))
+        }
+    }
+
     private fun update(indexer: UsenetIndexer, change: (IndexerState) -> IndexerState) {
         states.compute(key(indexer)) { _, old -> change(old ?: IndexerState()) }
         revision.value += 1
@@ -77,17 +162,28 @@ class NewznabClient(
 
     /** Caps cost an API hit on most indexers and rarely change; [live] skips the cache and any cooldown. */
     suspend fun capabilities(indexer: UsenetIndexer, live: Boolean = false): NewznabCapabilities {
+        ensureCapsLoaded()
         val cached = states[key(indexer)]?.takeIf { it.caps != null }
         if (!live && cached != null && now() - cached.capsFetchedAt < CAPS_TTL_MS) return cached.caps!!
+        val diskCached = persistedCaps[indexer.endpoint]
+        if (!live && diskCached != null && now() - diskCached.fetchedAt < CAPS_TTL_MS) {
+            update(indexer) { it.copy(caps = diskCached.caps, capsFetchedAt = diskCached.fetchedAt) }
+            return diskCached.caps
+        }
         val caps = try {
             request(indexer, NewznabProtocol.apiUrl(indexer, "caps").build(), live, parse = NewznabProtocol::capabilities)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // An expired copy still describes the indexer better than failing the search.
-            if (!live && cached != null) return cached.caps!! else throw e
+            if (!live && cached != null) return cached.caps!!
+            if (!live && diskCached != null) return diskCached.caps
+            throw e
         }
-        update(indexer) { it.copy(caps = caps, capsFetchedAt = now()) }
+        val fetchedAt = now()
+        update(indexer) { it.copy(caps = caps, capsFetchedAt = fetchedAt) }
+        persistedCaps[indexer.endpoint] = CachedCaps(caps, fetchedAt)
+        savePersistedCaps()
         return caps
     }
 
@@ -119,10 +215,16 @@ class NewznabClient(
                 if (answers.all { it.isFailure }) answers.first().getOrThrow()
                 answers.flatMap { it.getOrDefault(emptyList()) }.distinctBy { it.nzbUrl }
             }
-            // AUTO: by ID, and by title when the ID search found nothing (an indexer that files the
-            // title without its IDs, or under other ones).
-            else -> searchBy(indexer, request, caps, results, byTitle = false).ifEmpty {
-                if (request.title.isNullOrBlank()) emptyList() else searchByTitles(indexer, request, caps, results)
+            // AUTO: by ID, and by title when the ID search found nothing usable for the full request
+            // (an indexer that files the title without its IDs, or returned only a namesake under the ID).
+            else -> {
+                val byId = searchBy(indexer, request, caps, results, byTitle = false)
+                val usableById = if (request.series) NewznabProtocol.seriesResultsOf(request, byId) else byId
+                if (usableById.isNotEmpty() || request.title.isNullOrBlank()) {
+                    byId
+                } else {
+                    (byId + searchByTitles(indexer, request, caps, results)).distinctBy { it.nzbUrl }
+                }
             }
         }
     }
@@ -186,8 +288,12 @@ class NewznabClient(
                 Result.failure(e)
             }
         }
+        // Judged by the search's identity only, so the answer cached under it is the same whichever
+        // TMDB lookups this run's request happened to get; the full judgement runs when it is shown.
+        fun checked(found: List<UsenetRelease>): List<UsenetRelease> =
+            if (request.series) NewznabProtocol.seriesResultsOf(request.searchIdentity(), found) else found
         val url = NewznabProtocol.searchUrl(indexer, request, caps, byTitle = byTitle)
-            ?: return@coroutineScope season.await().getOrThrow()
+            ?: return@coroutineScope checked(season.await().getOrThrow())
         val episode = try {
             pages(indexer, url, request, caps, results, byTitle = byTitle)
                 .filter { NewznabProtocol.matches(it, request, NewznabProtocol.isIdSearch(url)) }
@@ -195,9 +301,9 @@ class NewznabClient(
             throw e
         } catch (e: Exception) {
             // When the season answered, a failed or paused episode search still shows its releases.
-            return@coroutineScope season.await().getOrNull()?.takeIf { it.isNotEmpty() } ?: throw e
+            return@coroutineScope season.await().getOrNull()?.let(::checked)?.takeIf { it.isNotEmpty() } ?: throw e
         }
-        (episode + season.await().getOrDefault(emptyList())).distinctBy { it.nzbUrl }
+        checked((episode + season.await().getOrDefault(emptyList())).distinctBy { it.nzbUrl })
     }
 
     /** Checks the endpoint and the key: caps alone prove nothing, a one-result search uses the key. */
@@ -233,17 +339,20 @@ class NewznabClient(
             pages(indexer, url, request, caps, results, wholeSeason = true, byTitle = byTitle)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: IndexerCooldownException) {
-            throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // Some indexers reject season-only searches; remember it so each episode does not retry.
-            emptyList()
+            // Any other failure may pass, so it is not remembered: the next episode asks again.
+            if (isSearchRejection(e)) emptyList() else throw e
         }
         synchronized(seasons) { seasons[cacheKey] = now() to releases }
         return releases
     }
 
-    /** Bounds API use and memory to [results]; never downloads NZBs during a search. */
+    /**
+     * Bounds fetching to [results] items, or reads every page when zero; never downloads NZBs.
+     * Indexers leave items out of a page while more follow, so the total they report says whether
+     * to ask for the next; without one, a full page does. An empty or repeated page ends the search.
+     */
     private suspend fun pages(
         indexer: UsenetIndexer,
         url: UsenetUrl,
@@ -253,22 +362,43 @@ class NewznabClient(
         wholeSeason: Boolean = false,
         byTitle: Boolean = false,
     ): List<UsenetRelease> {
+        require(results >= 0) { "Invalid fetch limit" }
         val limit = caps.limit.coerceIn(1, 100)
-        var page = request(indexer, url) { NewznabProtocol.releases(it, indexer) }
-        val releases = page.releases.toMutableList()
-        var offset = limit
-        while (offset < results && page.items > 0 && (page.total?.let { offset < it } ?: (page.items >= limit))) {
-            page = try {
-                NewznabProtocol.searchUrl(indexer, request, caps, offset, wholeSeason, byTitle)?.let { next ->
-                    request(indexer, next) { NewznabProtocol.releases(it, indexer) }
+        val releases = mutableListOf<UsenetRelease>()
+        val seenUrls = hashSetOf<String>()
+        val seenPages = hashSetOf<List<Byte>>()
+        var offset = 0
+        var pagesRead = 0
+        while (results == 0 || offset < results) {
+            currentCoroutineContext().ensureActive()
+            // "All" still stops somewhere: each page is an API hit, and an indexer (or NZBHydra)
+            // reporting thousands of matches for a title search would spend a day's allowance.
+            if (results == 0 && pagesRead >= MAX_UNLIMITED_PAGES) break
+            pagesRead++
+            val pageSize = if (results == 0) limit else minOf(limit, results - offset)
+            val next = (if (offset == 0) url else
+                NewznabProtocol.searchUrl(indexer, request, caps, offset, wholeSeason, byTitle) ?: break)
+                .newBuilder().setQueryParameter("limit", pageSize.toString()).build()
+            val answer = try {
+                request(indexer, next) { xml ->
+                    NewznabProtocol.releases(xml, indexer) to
+                        MessageDigest.getInstance("SHA-256").digest(xml.toByteArray()).toList()
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                null // The pages read so far still answer the search.
-            } ?: break
-            releases += page.releases
-            offset += limit
+            } catch (e: Exception) {
+                // A failed first page is still an error; later failures retain the pages already read.
+                if (offset == 0) throw e else break
+            }
+            val (page, fingerprint) = answer
+            if (page.items == 0 || !seenPages.add(fingerprint)) break
+            val fresh = page.releases.filter { seenUrls.add(it.nzbUrl) }
+            // Some indexers ignore offsets or cycle through the same pages with changing metadata.
+            if (page.releases.isNotEmpty() && fresh.isEmpty()) break
+            releases += if (results == 0) fresh else fresh.take(pageSize)
+            if (offset > Int.MAX_VALUE - pageSize) break
+            offset += pageSize
+            if (page.total?.let { offset >= it } ?: (page.items < pageSize)) break
         }
         return releases
     }
@@ -307,7 +437,7 @@ class NewznabClient(
             if (response.statusCode() !in 200..299) {
                 NewznabProtocol.throwIfKnownError(body)
                 if (response.statusCode() == 401 || response.statusCode() == 403) throw NewznabAuthException()
-                error("Indexer HTTP ${response.statusCode()}")
+                throw IndexerHttpException(response.statusCode())
             }
             parse(body).also {
                 val apiHitsLeft = left(response, API_LEFT_HEADERS)
@@ -381,7 +511,11 @@ class NewznabClient(
         const val QUOTA_MS = 30 * 60_000L
         const val EXHAUSTED_MS = 15 * 60_000L
         const val SEASON_TTL_MS = 2 * 3600_000L
+        /** Pages an unlimited ("All") fetch reads at most: 3,000 releases at 100 a page. */
+        const val MAX_UNLIMITED_PAGES = 30
         const val MAX_SEASONS = 50
+        const val SEARCH_CACHE_TTL_MS = 10 * 60_000L
+        const val MAX_SEARCH_CACHE = 64
         const val LEFT_TTL_MS = 24 * 3600_000L
         val API_LEFT_HEADERS = listOf("X-RateLimit-Daily-Remaining", "x-api-remaining")
         val GRABS_LEFT_HEADERS = listOf("X-DNZBLimit-Daily-Remaining", "x-grab-remaining")

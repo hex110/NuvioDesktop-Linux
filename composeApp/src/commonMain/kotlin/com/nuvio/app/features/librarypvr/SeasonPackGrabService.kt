@@ -16,6 +16,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -51,8 +53,33 @@ internal object SeasonPackGrabService {
     )
 
     /**
+     * Season searches in flight, by [searchKey]. A search runs for half a minute or more with
+     * nothing on screen but its progress toast, so a second click on the same season used to start
+     * a second search beside it: both queried the addon for every episode and each ended in its own
+     * toast, which made it impossible to tell what had been queued by what.
+     */
+    private val running = MutableStateFlow<Set<String>>(emptySet())
+
+    fun searchKey(contentId: String, season: Int?): String = "$contentId:${season ?: "-"}"
+
+    /** Claims [key]; false when a search of that season is already running. */
+    fun tryBeginSearch(key: String): Boolean {
+        while (true) {
+            val current = running.value
+            if (key in current) return false
+            if (running.compareAndSet(current, current + key)) return true
+        }
+    }
+
+    fun endSearch(key: String) {
+        running.update { it - key }
+    }
+
+    /**
      * Finds the same release for every episode in [season]. Only the clicked addon is queried; the
      * current episode reuses [stream], and remaining requests are paced rather than fanned out.
+     *
+     * @param onProgress called before each episode is checked, with its place in the season.
      */
     suspend fun inspect(
         stream: StreamItem,
@@ -60,11 +87,17 @@ internal object SeasonPackGrabService {
         season: Int?,
         currentEpisode: Int?,
         target: Target,
+        onProgress: suspend (checked: Int, total: Int) -> Unit = { _, _ -> },
     ): SeasonPackInspectResult {
-        val requestedSeason = season ?: return SeasonPackInspectResult.InvalidLink
+        fun refuse(reason: String): SeasonPackInspectResult {
+            log.w { "season search refused: $reason; ${stream.packIdentityDiagnostics()}" }
+            return SeasonPackInspectResult.InvalidLink
+        }
+        val requestedSeason = season ?: return refuse("no season number")
         val identity = stream.seasonReleaseIdentity()
-            ?: return SeasonPackInspectResult.InvalidLink
-        if (stream.playableDirectUrl == null) return SeasonPackInspectResult.InvalidLink
+            ?: return refuse("no release identity (no torrent hash, release key or NZB)")
+        if (stream.playableDirectUrl == null) return refuse("no direct link on the row")
+        log.i { "season search S$requestedSeason by ${identity.keys.map { it.substringBefore(':') }} via ${stream.addonName}" }
 
         val meta = MetaDetailsRepository.fetch(target.contentType, target.contentId)
             ?: return SeasonPackInspectResult.Failed(null)
@@ -75,10 +108,17 @@ internal object SeasonPackGrabService {
         if (episodes.isEmpty()) return SeasonPackInspectResult.NoVideoFiles
 
         val rows = mutableListOf<SeasonPackEpisode>()
+        val alreadyPresent = mutableListOf<Int>()
+        val notFound = mutableListOf<Int>()
+        var otherEpisodesFound = 0
         var queried = false
-        for (video in episodes) {
+        for ((index, video) in episodes.withIndex()) {
             val episode = video.episode ?: continue
-            if (episodeAlreadyPresent(target.contentId, folder, requestedSeason, episode)) continue
+            if (episodeAlreadyPresent(target.contentId, folder, requestedSeason, episode)) {
+                alreadyPresent += episode
+                continue
+            }
+            onProgress(index + 1, episodes.size)
 
             val matchingStream = if (episode == currentEpisode) {
                 stream
@@ -100,15 +140,104 @@ internal object SeasonPackGrabService {
 
             if (matchingStream != null) {
                 rows += SeasonPackEpisode(video = video, stream = matchingStream)
+                if (episode != currentEpisode) otherEpisodesFound++
             } else {
+                notFound += episode
                 log.w { "same release not found for S${requestedSeason}E$episode via ${stream.addonName}" }
             }
         }
 
-        return if (rows.isEmpty()) {
-            SeasonPackInspectResult.NoVideoFiles
+        val summary = SeasonSearchSummary(
+            totalEpisodes = episodes.size,
+            alreadyPresent = alreadyPresent,
+            notFound = notFound,
+            // Every other episode was looked for and none came from this release: the row is one
+            // episode's torrent, not a pack, whatever its name suggested.
+            singleEpisodeRelease = queried && otherEpisodesFound == 0,
+        )
+        log.i {
+            "season search S$requestedSeason done via ${stream.addonName}: found ${rows.size} of ${episodes.size}" +
+                " (already present ${episodeList(alreadyPresent).ifEmpty { "none" }}," +
+                " not found ${episodeList(notFound).ifEmpty { "none" }}" +
+                (if (summary.singleEpisodeRelease) ", single-episode release" else "") + ")"
+        }
+        return SeasonPackInspectResult.Success(SeasonPackSession(rows, summary))
+    }
+
+    /**
+     * The season's episodes from one Usenet pack. Its NZB already holds every episode, so nothing
+     * is searched: each episode is queued with the same release, and the Usenet engine picks that
+     * episode's file from it when the download starts (by its SxxEyy name; an episode the pack
+     * does not have fails on its own row rather than taking another file).
+     */
+    suspend fun usenetPack(
+        stream: StreamItem,
+        folder: LocalFolder,
+        season: Int?,
+        currentEpisode: Int?,
+        target: Target,
+    ): SeasonPackInspectResult {
+        val requestedSeason = season ?: return SeasonPackInspectResult.InvalidLink
+        if (!stream.needsUsenetPreparation) return SeasonPackInspectResult.InvalidLink
+        val meta = MetaDetailsRepository.fetch(target.contentType, target.contentId)
+            ?: return SeasonPackInspectResult.Failed(null)
+        val episodes = meta.videos
+            .filter { it.season == requestedSeason && it.episode != null }
+            .distinctBy { it.season to it.episode }
+            .sortedBy { it.episode }
+        if (episodes.isEmpty()) return SeasonPackInspectResult.NoVideoFiles
+        val (present, missing) = episodes.partition {
+            episodeAlreadyPresent(target.contentId, folder, requestedSeason, it.episode!!)
+        }
+        val rows = missing.map { video ->
+            SeasonPackEpisode(video = video, stream = stream.forPackEpisode(currentEpisode, video.episode!!))
+        }
+        val summary = SeasonSearchSummary(
+            totalEpisodes = episodes.size,
+            alreadyPresent = present.mapNotNull { it.episode },
+        )
+        return SeasonPackInspectResult.Success(SeasonPackSession(rows, summary))
+    }
+
+    /** "E1–E4, E7": the episodes of [episodes], with runs collapsed. */
+    fun episodeList(episodes: List<Int>): String {
+        if (episodes.isEmpty()) return ""
+        val sorted = episodes.distinct().sorted()
+        val parts = mutableListOf<String>()
+        var start = sorted.first()
+        var previous = start
+        fun close() {
+            parts += when (previous - start) {
+                0 -> "E$start"
+                1 -> "E$start, E$previous"
+                else -> "E$start–E$previous"
+            }
+        }
+        for (episode in sorted.drop(1)) {
+            if (episode == previous + 1) {
+                previous = episode
+            } else {
+                close()
+                start = episode
+                previous = episode
+            }
+        }
+        close()
+        return parts.joinToString(", ")
+    }
+
+    /**
+     * The pack row for another of its episodes. A row searched by other numbering than the
+     * episode's own (an anime entry) carries that numbering for the clicked episode; the others
+     * sit the same distance from it.
+     */
+    internal fun StreamItem.forPackEpisode(currentEpisode: Int?, episode: Int): StreamItem {
+        val searchedSeason = usenetSeason
+        val searchedEpisode = usenetEpisode
+        return if (searchedSeason != null && searchedEpisode != null && currentEpisode != null) {
+            copy(usenetSeason = searchedSeason, usenetEpisode = searchedEpisode + (episode - currentEpisode))
         } else {
-            SeasonPackInspectResult.Success(SeasonPackSession(rows))
+            copy(usenetSeason = null, usenetEpisode = null)
         }
     }
 
@@ -303,7 +432,11 @@ internal data class SeasonReleaseIdentity(
 /** Stable identifiers that survive AIOStreams' per-episode URL generation. */
 internal fun StreamItem.seasonReleaseIdentity(): SeasonReleaseIdentity? {
     val keys = buildSet {
-        p2pInfoHash?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        // resolvedSourceInfoHash, not p2pInfoHash: an addon that already turned the torrent into a
+        // debrid link (AIOStreams' torz links) often leaves the hash only in the link's path, and the
+        // whole season's links share it. Reading only the structured fields refused those rows with
+        // "did not provide a stable season-pack identity" (reported 2026-12-05).
+        resolvedSourceInfoHash?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
             ?.let { add("torrent:$it") }
         streamData?.nzbUrl?.trim()?.takeIf { it.isNotBlank() }
             ?.let { add("nzb:$it") }
@@ -315,6 +448,23 @@ internal fun StreamItem.seasonReleaseIdentity(): SeasonReleaseIdentity? {
         keys = keys,
         serviceId = streamData?.serviceId?.trim()?.lowercase()?.takeIf { it.isNotBlank() },
     )
+}
+
+/**
+ * Which identity fields a row carries, for the log when a season grab refuses it. Presence only:
+ * the links themselves can hold API keys.
+ */
+internal fun StreamItem.packIdentityDiagnostics(): String = buildString {
+    append("addon=").append(addonName)
+    append(" infoHash=").append(!infoHash.isNullOrBlank())
+    append(" clientResolveHash=").append(!clientResolve?.infoHash.isNullOrBlank())
+    append(" streamDataHash=").append(!streamData?.torrent?.infoHash.isNullOrBlank())
+    append(" magnet=").append(torrentMagnetUri != null)
+    append(" urlPathHash=").append(p2pInfoHash == null && resolvedSourceInfoHash != null)
+    append(" releaseKey=").append(!streamData?.releaseKey.isNullOrBlank())
+    append(" nzb=").append(!streamData?.nzbUrl.isNullOrBlank() || nzbUrl != null)
+    append(" directUrl=").append(playableDirectUrl != null)
+    append(" localResolve=").append(needsLocalDebridResolve)
 }
 
 internal fun StreamItem.matchesSeasonRelease(identity: SeasonReleaseIdentity): Boolean {
@@ -330,6 +480,18 @@ internal data class SeasonPackEpisode(
 
 internal data class SeasonPackSession(
     val rows: List<SeasonPackEpisode>,
+    val summary: SeasonSearchSummary = SeasonSearchSummary(),
+)
+
+/** What a season search found beyond the episodes it can queue, for the result toast. */
+internal data class SeasonSearchSummary(
+    val totalEpisodes: Int = 0,
+    /** Episodes skipped because they are already queued, downloading or in the library. */
+    val alreadyPresent: List<Int> = emptyList(),
+    /** Episodes the addon returned no row of the same release for. */
+    val notFound: List<Int> = emptyList(),
+    /** The other episodes were searched and none came from this release. */
+    val singleEpisodeRelease: Boolean = false,
 )
 
 internal sealed interface SeasonPackInspectResult {

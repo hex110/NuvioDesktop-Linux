@@ -137,6 +137,8 @@ class IptvAskAnswer(
     val others: Int,
     /** fork:live-tv-stage - the reasons as heading and detail lines, for the Why this panel. */
     val reasons: List<Pair<String, String>> = emptyList(),
+    /** Next best matches after [programme], for quick swapping on Just ask. */
+    val runnerUps: List<IptvWallProgramme> = emptyList(),
 )
 
 object IptvAsk {
@@ -261,7 +263,7 @@ object IptvAsk {
                 .thenByDescending { it.channel.primary.key in usualKeys }
                 .thenBy { kotlin.math.abs(((it.entry.endMs - maxOf(now, it.entry.startMs)) / 60_000L) - (q.minutes ?: 0)) }
                 .thenBy { it.entry.startMs },
-        )
+        ).distinctBy { IptvDecide.normalise(it.entry.title) }
         val pick = ranked[skips.mod(ranked.size)]
         val left = (pick.entry.endMs - maxOf(now, pick.entry.startMs)) / 60_000L
         val timing = if (pick.onNow(now)) "On now, $left min left" else "Starts in ${(pick.entry.startMs - now) / 60_000L} min, $left min long"
@@ -295,7 +297,12 @@ object IptvAsk {
             if (live(pick, now)) add("Live" to "Dip in for as long as you like")
             relaxed?.let { add("The closest there is" to it) }
         }
-        return IptvAskAnswer(pick, why, ranked.size - 1, reasons)
+        val runnerUps = if (ranked.size <= 1) {
+            emptyList()
+        } else {
+            (1..minOf(3, ranked.size - 1)).map { offset -> ranked[(skips + offset).mod(ranked.size)] }
+        }
+        return IptvAskAnswer(pick, why, ranked.size - 1, reasons, runnerUps)
     }
 }
 

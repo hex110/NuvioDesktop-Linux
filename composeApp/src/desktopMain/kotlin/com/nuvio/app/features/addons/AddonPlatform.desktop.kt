@@ -104,8 +104,9 @@ actual suspend fun httpRequestRaw(
     connectTimeoutMs: Long,
     requestBodyBytes: ByteArray?,
     keepResponseBytes: Boolean,
+    publicNetworkOnly: Boolean,
 ): RawHttpResponse = withContext(Dispatchers.IO) {
-    val needsOwnClient = !followRedirects || callTimeoutMs > 0 || connectTimeoutMs > 0
+    val needsOwnClient = !followRedirects || callTimeoutMs > 0 || connectTimeoutMs > 0 || publicNetworkOnly
     val client = if (!needsOwnClient) {
         desktopHttpClient
     } else {
@@ -119,6 +120,9 @@ actual suspend fun httpRequestRaw(
                 // traffic, so it is the only one of these that bounds a call that never finishes.
                 if (callTimeoutMs > 0) callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
                 if (connectTimeoutMs > 0) connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+                // A different socket factory also keeps OkHttp from reusing a pooled loopback
+                // connection the app opened itself: the pool matches on it.
+                if (publicNetworkOnly) socketFactory(com.nuvio.app.core.network.PublicNetworkSocketFactory)
             }
             .build()
     }

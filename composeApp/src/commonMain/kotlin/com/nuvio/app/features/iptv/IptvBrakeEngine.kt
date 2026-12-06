@@ -51,7 +51,7 @@ object IptvBrakeEngine {
         if (IptvBrakeRules.overBudget(zaps, settings.brakeOffered, night(now)) && pending == null) {
             IptvRepository.brakeOffered(night(now))
             zaps = emptyList()
-            card(Kind.ZapBudget, "That's a lot of flicking", "Nothing has held you for a while.", IptvBrakeRules.zapOptions(settings.stage), 0)
+            card(Kind.ZapBudget, "That's a lot of flicking", "Nothing has held you for a while.", IptvBrakeRules.zapOptions(stageOn = true), 0)
         }
     }
 

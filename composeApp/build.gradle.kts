@@ -64,6 +64,10 @@ abstract class GenerateRuntimeConfigsTask : DefaultTask() {
         // With no local.properties (or blank values) fall back to the official Nuvio backend. The
         // key is the public "anon" key the server itself publishes at
         // https://api.nuvio.tv/.well-known/nuvio; it is meant to ship inside every client.
+        // Settings > Supporters' Donate button: Nuvio's own support page unless local.properties names
+        // another (the old donations page was discontinued).
+        val donateUrl = props.getProperty("DONATIONS_DONATE_URL").orEmpty().trim()
+            .ifBlank { "https://nuvio.tv/support" }
         val supabaseUrl = props.getProperty("SUPABASE_URL").orEmpty().trim()
             .ifBlank { "https://api.nuvio.tv" }
         val supabaseAnonKey = props.getProperty("SUPABASE_ANON_KEY").orEmpty().trim()
@@ -167,7 +171,7 @@ abstract class GenerateRuntimeConfigsTask : DefaultTask() {
                 |object CommunityConfig {
                 |    const val CONTRIBUTIONS_URL = "${props.getProperty("CONTRIBUTIONS_URL", "")}" 
                 |    const val DONATIONS_BASE_URL = "${props.getProperty("DONATIONS_BASE_URL", "")}" 
-                |    const val DONATIONS_DONATE_URL = "${props.getProperty("DONATIONS_DONATE_URL", "")}" 
+                |    const val DONATIONS_DONATE_URL = "$donateUrl"
                 |}
                 """.trimMargin()
             )
@@ -1000,13 +1004,13 @@ val buildWindowsWhisper = tasks.register("buildWindowsWhisper") {
 val usenetSourceDir = providers.gradleProperty("nuvio.usenet.sourceDir").orNull
     ?.takeIf { it.isNotBlank() }
     ?.let(::File)
-    ?: rootProject.projectDir.resolve("../nuvio-usenet-engine")
-val usenetExpectedCommit = "e4b0717ae5bfe44e76ca8c7662022bff326f3806"
+    ?: projectDir.resolve("src/desktopMain/native/nuvio-usenet-engine")
+val usenetExpectedCommit = "1f64198502f8455da0a2f885f1b58e43b5c3a3da"
 val usenetGoRoot = nuvioEngineMsys2Root.resolve("lib/go")
 val usenetOutput = layout.buildDirectory.file("native/windows/nuvio-usenet.exe")
 
 fun missingUsenetInputs(): List<String> = listOfNotNull(
-    "nuvio-usenet-engine checkout ${usenetSourceDir.absolutePath} (git clone https://github.com/NuvioMedia/nuvio-usenet-engine beside NuvioDesktop and check out $usenetExpectedCommit, or pass -Pnuvio.usenet.sourceDir)"
+    "nuvio-usenet-engine sources under ${usenetSourceDir.absolutePath} (or pass -Pnuvio.usenet.sourceDir)"
         .takeUnless { usenetSourceDir.resolve("cmd/nuvio-usenet").isDirectory },
     "Go under ${usenetGoRoot.absolutePath} (MSYS2: pacman -S mingw-w64-ucrt-x86_64-go)"
         .takeUnless { usenetGoRoot.resolve("bin/go.exe").isFile },
@@ -1022,6 +1026,7 @@ val buildWindowsUsenetEngine = tasks.register("buildWindowsUsenetEngine") {
         inputs.dir(usenetSourceDir.resolve("cmd"))
         inputs.dir(usenetSourceDir.resolve("third_party"))
         inputs.file(usenetSourceDir.resolve("go.mod"))
+        inputs.file(usenetSourceDir.resolve("go.sum"))
     }
     outputs.file(usenetOutput)
     doLast {
@@ -1033,12 +1038,14 @@ val buildWindowsUsenetEngine = tasks.register("buildWindowsUsenetEngine") {
             return@doLast
         }
         try {
-            val head = runCatching {
-                ProcessBuilder("git", "-C", usenetSourceDir.absolutePath, "rev-parse", "HEAD")
-                    .redirectErrorStream(true).start().let { it.inputStream.bufferedReader().readText().trim() }
-            }.getOrDefault("")
-            if (head.isNotEmpty() && head != usenetExpectedCommit) {
-                logger.warn("nuvio-usenet-engine is at $head, not the tested $usenetExpectedCommit")
+            if (usenetSourceDir.resolve(".git").exists()) {
+                val head = runCatching {
+                    ProcessBuilder("git", "-C", usenetSourceDir.absolutePath, "rev-parse", "HEAD")
+                        .redirectErrorStream(true).start().let { it.inputStream.bufferedReader().readText().trim() }
+                }.getOrDefault("")
+                if (head.isNotEmpty() && head != usenetExpectedCommit) {
+                    logger.warn("nuvio-usenet-engine is at $head, not the tested $usenetExpectedCommit")
+                }
             }
             val work = layout.buildDirectory.dir("native/usenet").get().asFile.apply { mkdirs() }
             output.parentFile.mkdirs()
@@ -2704,16 +2711,29 @@ val nativeCompile = tasks.register<Exec>("nativeCompile") {
             add("-H:NativeLinkerOption=/ENTRY:mainCRTStartup")
             add("-H:NativeLinkerOption=${slashes(resFile)}")
             // The JVM build's -Xmx1g equivalent. MaxNewSize 512m was tried (2026-10-16): peak
-            // private memory 1.5 -> 2.2 GB and no fewer stalls of 200 ms or more, so 192m.
+            // private memory 1.5 -> 2.2 GB and no fewer stalls of 200 ms or more, so 192m. Cut to
+            // 96m (with MinHeapSize 256m) on 2026-11-28 to lower resident memory and put back on
+            // 2026-11-29: natural full GCs went from 0-1 a session (11-26..27, ~150 ms each) to
+            // 1-8 (avg ~2.6, 165-280 ms each), and they made up most of the worst UiStalls.
             // -H:-RemoveLoopSafepoints was tried too and made no difference.
             add("-R:MaxHeapSize=1g")
             add("-R:MaxNewSize=192m")
-            // Heap floor for the old generation. Serial GC's default policy (Adaptive2) kept the old
-            // generation sized just above the ~200-280 MB live set, so ordinary browsing promoted
-            // it full every 20-40 s: a natural 250-316 ms stop-the-world full GC each time, every
-            // (UiStall) of 250 ms or more in the 2026-10-19 session, and back-to-back pairs ~400 ms
-            // apart. 512m leaves ~320 MB of old generation, so most growth is collected by
-            // IdleHeapCollector while the user is not interacting.
+            // Serial GC policy + heap floor. GraalVM 25's default policy (Adaptive2) hardcodes
+            // MIN_HEAP_FREE_RATIO=0 and, once 5 full GCs have occurred (majorCount >= 5), shrinks
+            // oldSize down to liveOld + paddedAveragePromoted (~15-20 MB headroom), ignoring
+            // -R:MinHeapSize. In the 2026-11-25 baseline that caused 8 back-to-back natural full
+            // GCs in 11 s (2.82 s STW) when Live TV loaded after ~15 min of uptime.
+            //
+            // Proportionate (ProportionateSpacesPolicy) keeps 40-70% free headroom in the old
+            // generation across the whole session (oldSize >= liveOld / 0.60, shrinking in steps
+            // when >70% free) so promotion bursts like Live TV do not cascade into back-to-back
+            // full GCs, and unused chunks still return to the OS after leaving Live TV.
+            // With the compact image disk cache (-77 MB), lazy plugin JS, idle DesktopStorage
+            // eviction, and MDBList/AnimeIdMapping compaction, baseline live heap is ~70-90 MB
+            // (and ~180-200 MB with Live TV), so a 512m floor left generous headroom without
+            // pinning 768m up front. Lowered to 256m on 2026-11-28 and restored on 2026-11-29 with
+            // MaxNewSize (see above): the lower floor tripled natural full GCs.
+            add("-R:InitialCollectionPolicy=Proportionate")
             add("-R:MinHeapSize=512m")
             // Objects are promoted after surviving 3 young collections instead of up to 15 (the
             // serial GC's default). Startup builds ~60 MB of long-lived data (caches, catalogs, meta)

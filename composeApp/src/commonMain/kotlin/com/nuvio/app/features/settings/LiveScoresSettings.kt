@@ -152,6 +152,7 @@ private fun CompetitionsGroup(isTablet: Boolean, followed: Set<String>) {
         "Football" to listOf(LiveSport.Football),
         "Rugby" to listOf(LiveSport.Rugby, LiveSport.RugbyLeague),
         "Fight nights" to listOf(LiveSport.Mma, LiveSport.Boxing),
+        "US sports" to listOf(LiveSport.AmericanFootball, LiveSport.Basketball, LiveSport.IceHockey, LiveSport.Baseball),
     )
     SettingsGroup(isTablet = isTablet) {
         groups.forEachIndexed { index, (label, sports) ->
@@ -161,6 +162,8 @@ private fun CompetitionsGroup(isTablet: Boolean, followed: Set<String>) {
                 title = "Follow: $label",
                 description = when (label) {
                     "Fight nights" -> "A card when the card starts and with the main event's result."
+                    "US sports" -> "A card when each game starts and with the final score. Scores in between " +
+                        "change too often to pop up."
                     else -> "Every match in these competitions pops up, not only your favourites'."
                 },
                 options = options.map { SettingsChoiceOption(it.key, it.name) },

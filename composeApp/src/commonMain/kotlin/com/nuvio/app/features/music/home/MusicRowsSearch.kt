@@ -690,7 +690,8 @@ internal fun MusicRowsSearch(
                 }
                 androidx.compose.foundation.lazy.LazyColumn(state = adaptiveListState, modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when {
-                        query.isBlank() -> if (ownField && history.isNotEmpty()) {
+                        // What was searched, not the box: the app bar's box empties itself once Enter sends the search.
+                        searched.isBlank() -> if (ownField && history.isNotEmpty()) {
                             item(key = "music-search-recent") {
                                 RecentSearches(history, sectionPadding, onPick = ::setQuery, onClear = MusicSearchHistory::clear)
                             }
@@ -727,7 +728,8 @@ internal fun MusicRowsSearch(
             }
 
             when {
-                query.isBlank() -> if (ownField && history.isNotEmpty()) {
+                // What was searched, not the box: the app bar's box empties itself once Enter sends the search.
+                searched.isBlank() -> if (ownField && history.isNotEmpty()) {
                     item(key = "music-search-recent") {
                         RecentSearches(history, sectionPadding, onPick = ::setQuery, onClear = MusicSearchHistory::clear)
                     }

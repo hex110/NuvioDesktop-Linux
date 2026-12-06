@@ -22,6 +22,44 @@ class LiveScoreRulesTest {
         MatchIncident(incidentKey(kind, clock, teamId, player), kind, teamId, clock, player, "Goal")
 
     @Test
+    fun usSportsPopTheStartAndTheFinalOnly() {
+        val lions = LiveTeam(LiveSport.AmericanFootball, "8", "Detroit Lions", "Lions")
+        val falcons = LiveTeam(LiveSport.AmericanFootball, "1", "Atlanta Falcons", "Falcons")
+        fun game(home: Int?, away: Int?, phase: MatchPhase, clock: String? = null) =
+            LiveMatch(LiveFeed.Espn, "n1", LiveSport.AmericanFootball, "nfl", "NFL", falcons, lions, home, away, phase, "S", clock, 0L)
+        val before = game(null, null, MatchPhase.Before)
+        var seen = detectScoreEvents(null, before, true, emptySet()).seen
+        val start = detectScoreEvents(before, game(0, 0, MatchPhase.Live, "15:00 - 1st"), true, seen)
+        assertEquals(listOf(ScoreEventKind.GameStart), start.events.map { it.kind })
+        seen = start.seen
+        val scored = detectScoreEvents(game(0, 0, MatchPhase.Live), game(7, 0, MatchPhase.Live, "9:12 - 1st"), true, seen)
+        assertTrue(scored.events.isEmpty(), "a touchdown does not pop")
+        val half = detectScoreEvents(game(7, 0, MatchPhase.Live), game(7, 3, MatchPhase.HalfTime), true, scored.seen)
+        assertTrue(half.events.isEmpty())
+        val final = detectScoreEvents(game(24, 17, MatchPhase.Live), game(24, 17, MatchPhase.Finished, "Final"), true, half.seen)
+        assertEquals(listOf(ScoreEventKind.Final), final.events.map { it.kind })
+        assertEquals("Falcons 24 – 17 Lions", scoreLine(final.events.single().match))
+        // Opened mid-game: no start, but the final still pops.
+        val midGame = detectScoreEvents(null, game(3, 0, MatchPhase.Live), true, emptySet())
+        assertTrue(midGame.events.isEmpty())
+        val ended = detectScoreEvents(game(3, 0, MatchPhase.Live), game(3, 0, MatchPhase.Finished), true, midGame.seen)
+        assertEquals(listOf(ScoreEventKind.Final), ended.events.map { it.kind })
+    }
+
+    @Test
+    fun usScoreboardsShowThePeriodAndFindTheirLeague() {
+        val text = """{"leagues":[{"id":"46","name":"National Basketball Association"}],"events":[{"id":"401","uid":"s:40~l:46~e:401",
+            "date":"2026-12-06T00:00Z","competitions":[{"status":{"displayClock":"6:10","type":{"name":"STATUS_IN_PROGRESS","state":"in","shortDetail":"6:10 - 2nd"}},
+            "competitors":[{"homeAway":"home","score":"50","team":{"id":"8","displayName":"Detroit Pistons","shortDisplayName":"Pistons"}},
+            {"homeAway":"away","score":"48","team":{"id":"2","displayName":"Boston Celtics","shortDisplayName":"Celtics"}}]}]}]}"""
+        val match = parseEspnScoreboard(text, LiveSport.Basketball).single()
+        assertEquals("6:10 - 2nd", match.clock)
+        assertEquals("nba", match.competitionKey)
+        assertEquals("NBA", match.competitionName)
+        assertEquals(MatchPhase.Live, match.phase)
+    }
+
+    @Test
     fun theFirstLookPopsNothing() {
         val now = football(1, 0, MatchPhase.Live, listOf(goal("12'", "360", "Bruno Fernandes")))
         val result = detectScoreEvents(null, now, favourite = true, seen = emptySet())
@@ -258,5 +296,23 @@ class LiveScoreRulesTest {
     fun notificationText() {
         val event = ScoreEvent(ScoreEventKind.Goal, football(2, 1, MatchPhase.Live), true, "Bruno Fernandes · pen", "67'", true, "k")
         assertEquals("GOAL · Man United 2 – 1 Liverpool" to "Bruno Fernandes · pen · 67' · Premier League", scoreNotificationText(event))
+    }
+
+    @Test
+    fun `a delayed game is still on`() {
+        assertEquals(MatchPhase.Live, espnPhase("in", "STATUS_RAIN_DELAY"))
+        assertEquals(MatchPhase.Live, espnPhase("in", "STATUS_DELAYED"))
+        assertEquals(MatchPhase.Before, espnPhase("pre", "STATUS_DELAYED"))
+        assertEquals(MatchPhase.Postponed, espnPhase("post", "STATUS_POSTPONED"))
+    }
+
+    @Test
+    fun `WNBA teams keep apart from the NBA's same numbers`() {
+        val body = """{"sports":[{"leagues":[{"teams":[{"team":{"id":"9","displayName":"New York Liberty","shortDisplayName":"Liberty"}}]}]}]}"""
+        val liberty = parseEspnTeams(body, LiveSport.Basketball, "wnba").single()
+        assertEquals("wnba:9", liberty.id)
+        val warriors = LiveTeam(LiveSport.Basketball, "9", "Golden State Warriors", "Warriors")
+        assertTrue(!isFavouriteTeam(liberty, listOf(warriors)))
+        assertEquals("9", parseEspnTeams(body, LiveSport.Basketball, "nba").single().id)
     }
 }

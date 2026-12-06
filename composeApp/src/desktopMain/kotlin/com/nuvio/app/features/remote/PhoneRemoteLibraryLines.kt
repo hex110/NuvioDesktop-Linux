@@ -22,6 +22,17 @@ package com.nuvio.app.features.remote
  *
  * The Android side reads these in the remote app's `RemoteClient.kt` (`LibraryLines`); change both together.
  */
+/** A YouTube video item from the signed-in account feed or search, as the phone lists it. */
+internal data class RemoteYouTubeVideo(
+    val videoId: String,
+    val title: String,
+    val channel: String?,
+    val details: String?,
+    val duration: String?,
+    val thumbnailUrl: String?,
+    val watchedPercent: Int? = null,
+)
+
 internal data class RemoteTitle(
     /** The library row it sits in ("Movies", "Shows", a Trakt list, a local catalog). */
     val section: String,
@@ -145,6 +156,9 @@ internal object RemoteMenuCode {
 internal object PhoneRemoteLibraryLines {
     const val VIDEO = "video"
     const val MUSIC = "music"
+    const val YOUTUBE_HOME = "home"
+    const val YOUTUBE_SUBSCRIPTIONS = "subscriptions"
+    const val YOUTUBE_HISTORY = "history"
 
     /** Posters and covers longer than this are dropped rather than sent: a data: URL, say. */
     private const val MAX_URL_CHARS = 1500
@@ -168,6 +182,44 @@ internal object PhoneRemoteLibraryLines {
             listOf(
                 text(title.section), text(title.type), text(title.id), text(title.name), text(title.year),
                 url(title.poster), url(title.posterFallback), flag(title.watched),
+            )
+        }
+
+    /**
+     * `YOUTUBE <feed> <ready 0|1> <error or -> <videos>`: the signed-in YouTube account feed
+     * (`home`, `subscriptions`, or `history`) from [YouTubeFeedRepository]. Each video is
+     * `videoId,title,channel,details,duration,thumbnailUrl,watchedPercent`.
+     */
+    fun youtubeFeedLine(
+        feed: String,
+        ready: Boolean,
+        videos: List<RemoteYouTubeVideo>,
+        error: String? = null,
+    ): String =
+        "YOUTUBE $feed ${flag(ready)} ${text(error)} " + youtubeRecords(videos)
+
+    /**
+     * `YT_SEARCH_RESULTS <loading 0|1> <query> <error or -> <videos>`: YouTube search results
+     * for `YT_SEARCH <query>`, using the same signed-in session and video record layout as `YOUTUBE`.
+     */
+    fun youtubeSearchLine(
+        query: String,
+        loading: Boolean,
+        videos: List<RemoteYouTubeVideo>,
+        error: String? = null,
+    ): String =
+        "YT_SEARCH_RESULTS ${flag(loading)} ${text(query)} ${text(error)} " + youtubeRecords(videos)
+
+    private fun youtubeRecords(videos: List<RemoteYouTubeVideo>): String =
+        records(videos) { video ->
+            listOf(
+                text(video.videoId),
+                text(video.title),
+                text(video.channel),
+                text(video.details),
+                text(video.duration),
+                url(video.thumbnailUrl),
+                video.watchedPercent?.coerceIn(0, 100)?.toString() ?: "-",
             )
         }
 

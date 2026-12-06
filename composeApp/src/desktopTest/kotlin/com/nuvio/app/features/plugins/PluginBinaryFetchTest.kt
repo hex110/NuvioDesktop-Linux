@@ -30,9 +30,12 @@ class PluginBinaryFetchTest {
             exchange.responseBody.use { it.write(body) }
         }
         server.start()
+        // A local test server: lift the plugin loopback guard for the duration.
+        PluginNetworkPolicy.publicNetworkOnly = false
         return try {
             block("http://127.0.0.1:${server.address.port}", received)
         } finally {
+            PluginNetworkPolicy.publicNetworkOnly = true
             server.stop(0)
         }
     }

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_discover_ai_provider_groq">Groq</string>
+    <string name="settings_ai_trivia_enabled">放映前冷知识</string>
+    <string name="settings_ai_trivia_enabled_description">在电影开始前显示冷知识幻灯片。如果上方已设置 AI 提供商，它会撰写幻灯片和简短的问答（按下播放时每部电影一次请求；每个结果都会保留，重播时无需再请求）。如果没有设置或不可用，幻灯片会取自该电影的维基百科条目。</string>
+    <string name="preshow_starting">正在启动你的放映前内容…</string>
+    <string name="preshow_starting_hint">按 Esc 跳过</string>
+    <string name="trivia_skip">跳过</string>
+    <string name="trivia_hint_question">上 / 下选择 · Enter 作答 · Esc 跳过放映前内容</string>
+    <string name="trivia_held">已暂停 · 按上 / 下继续</string>
+    <string name="trivia_not_right">不对吗？</string>
+    <string name="trivia_origin_ai">由 AI 撰写</string>
+    <string name="trivia_origin_wikipedia">来自维基百科</string>
+    <string name="trivia_origin_metadata">来自电影详情</string>
+    <string name="trivia_question_progress">第 %1$d 题，共 %2$d 题</string>
+    <string name="trivia_correct">正确</string>
+    <string name="trivia_incorrect">不太对</string>
+    <string name="trivia_category_production">制作</string>
+    <string name="trivia_category_cast">演员</string>
+    <string name="trivia_category_legacy">影响</string>
+    <string name="trivia_category_awards">奖项</string>
+    <string name="trivia_category_trivia">冷知识</string>
+    <string name="settings_preroll_trailers">放映前预告片</string>
+    <string name="settings_preroll_trailers_description">在电影开始前播放类似标题的预告片（来自“更多类似内容”）。按 Esc 可全部跳过。</string>
+    <string name="settings_preroll_trailers_off">关闭</string>
+    <string name="settings_preshow_keep_audio_alive">保持音频输出唤醒</string>
+    <string name="settings_preshow_keep_audio_alive_description">在放映前内容期间播放一段听不见的信号，使 HDMI 功放不会在预告片之间断开输入，否则每段预告片开头可能出现音量骤降和杜比标识闪现。</string>
+    <string name="settings_music_keep_audio_alive">播放音乐时保持音频输出唤醒</string>
+    <string name="settings_music_keep_audio_alive_description">在播放音乐时播放一段听不见的信号，使 HDMI 功放不会在曲目之间断开输入。如果切换曲目时听到音量骤降或看到格式指示灯闪烁，可以试试。</string>
+    <string name="compose_settings_page_preshow">放映前</string>
+    <string name="settings_preshow_description">电影开始前播放的内容、剧集开始前的回顾，以及片尾字幕之后的卡片。</string>
+    <string name="settings_preshow_section_trailers">预告片</string>
+    <string name="settings_preshow_section_trivia">冷知识</string>
+    <string name="settings_preshow_trivia_needs_ai">尚未设置 AI 提供商，因此冷知识取自维基百科，且没有问答。若想获得 AI 撰写的冷知识，请在“发现”下的 AI 中设置提供商（OpenAI、Groq、Anthropic 等）、模型和密钥。</string>
+    <string name="settings_theme_song_section">主题曲</string>
+    <string name="settings_theme_song_trivia">冷知识期间播放主题曲</string>
+    <string name="settings_theme_song_trivia_description">在冷知识卡片显示期间，轻声播放电影或剧集的主题曲。它是在 YouTube 上找到的，不一定每个标题都有。</string>
+    <string name="settings_theme_song_details">详情页播放主题曲</string>
+    <string name="settings_theme_song_details_description">在电影或剧集的详情页背景中播放主题曲。顶部预告片开启声音时，它会保持静音。</string>
+    <string name="settings_theme_song_volume">主题曲音量</string>
+</resources>

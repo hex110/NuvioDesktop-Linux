@@ -28,6 +28,24 @@ class IptvTeamsTest {
     }
 
     @Test
+    fun `US guides write away at home, and the sides come back home first`() {
+        assertEquals(listOf("Atlanta Falcons", "Detroit Lions"), IptvTeamRules.teamsIn("NFL Football: Detroit Lions at Atlanta Falcons", IptvProgrammeKind.SPORT))
+        assertEquals(listOf("Celtics", "Lakers"), IptvTeamRules.teamsIn("Lakers @ Celtics", null))
+        assertEquals(listOf("DET", "BOS"), IptvTeamRules.teamsIn("BOS @ DET", null))
+        assertTrue(IptvTeamRules.teamsIn("BOS at DET", null).isEmpty(), "codes only count around an @")
+        // Sky Sports' listing, Dec 6 2026.
+        assertEquals(listOf("Saints", "Packers"), IptvTeamRules.teamsIn("Live NFL Packers @ Saints", IptvProgrammeKind.SPORT))
+        // No sport named, but both sides end in a US team's nickname.
+        assertEquals(listOf("Boston Bruins", "Detroit Red Wings"), IptvTeamRules.teamsIn("Detroit Red Wings at Boston Bruins", null))
+        assertEquals(listOf("Georgia", "Texas"), IptvTeamRules.teamsIn("College Football: Texas at Georgia (Live)", IptvProgrammeKind.SPORT))
+        // A part of a title is judged with the whole title around it.
+        assertEquals(listOf("Yankees", "Red Sox"), IptvTeamRules.teamsIn("Red Sox at Yankees", null, context = "MLB Baseball: Red Sox at Yankees"))
+        assertTrue(IptvTeamRules.teamsIn("Live at the Apollo", IptvProgrammeKind.SPORT).isEmpty())
+        assertTrue(IptvTeamRules.teamsIn("Tennis at Wimbledon", IptvProgrammeKind.SPORT).isEmpty())
+        assertTrue(IptvTeamRules.teamsIn("Premier League: Live at the Etihad", IptvProgrammeKind.SPORT).isEmpty())
+    }
+
+    @Test
     fun `every spelling of a team counts as one, and it is offered once watched enough`() {
         var stats = emptyMap<String, IptvTeamStat>()
         listOf("Man Utd v Chelsea", "Brighton v Manchester United", "Live: Man United v Spurs").forEachIndexed { i, title ->

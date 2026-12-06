@@ -4,6 +4,7 @@ import java.awt.Color
 import java.awt.KeyboardFocusManager
 import javax.swing.JColorChooser
 import javax.swing.SwingUtilities
+import javax.swing.UIManager
 
 /**
  * Native hex colour picker. Uses Swing's [JColorChooser] on every platform — it ships with the
@@ -16,6 +17,10 @@ internal actual fun pickHexColor(initialHex: String, title: String): String? {
     val initialColor = initialHex.toAwtColor() ?: Color(0xFF, 0xD7, 0x00)
     var selectedColor: Color? = null
     val showDialog = {
+        // The Windows look and feel, as the app's file pickers set it: the native image only
+        // carries its UI classes, and under the default (Metal) one the dialog threw "no
+        // ComponentUI class" and nothing opened.
+        runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
         // Parented to the active window so the dialog is modal to it and stays above a
         // borderless-fullscreen main window instead of opening behind it.
         val owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow

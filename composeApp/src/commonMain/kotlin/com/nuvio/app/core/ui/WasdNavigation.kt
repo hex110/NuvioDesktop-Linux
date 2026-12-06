@@ -24,9 +24,9 @@ fun KeyEvent.navigationKey(): Key {
     val actionKey = when {
         appShortcutMatches(AppShortcutAction.SelectFocused, this) -> Key.Enter
         appShortcutMatches(AppShortcutAction.GoBack, this) -> Key.Backspace
-        appShortcutMatches(AppShortcutAction.DismissOverlay, this) -> Key.Escape
-        // Once rebound, the historical defaults must stop acting as hidden alternates.
-        key == Key.Enter || key == Key.NumPadEnter || key == Key.Backspace || key == Key.Escape -> Key.Unknown
+        // Once rebound, the historical defaults must stop acting as hidden alternates. Not Escape: a rebound Dismiss
+        // key reaches Compose already turned into Escape (DismissKeyRemap), and nothing else can be bound to Escape.
+        key == Key.Enter || key == Key.NumPadEnter || key == Key.Backspace -> Key.Unknown
         else -> key
     }
     if (!WasdNavigation.enabled) return actionKey

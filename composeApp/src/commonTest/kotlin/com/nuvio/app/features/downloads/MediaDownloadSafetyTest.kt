@@ -16,6 +16,25 @@ class MediaDownloadSafetyTest {
     }
 
     @Test
+    fun percentEncodedLettersCannotHideAnExtension() {
+        assertTrue("https://example.test/movie.mp4/setup.%65xe".hasExecutableDownloadExtension())
+        assertTrue("https://example.test/movie.mp4/setup.ex%65".hasExecutableDownloadExtension())
+        assertTrue("https://example.test/movie.mp4/setup.%2565xe".hasExecutableDownloadExtension())
+        assertFalse("https://example.test/movie.mp4/setup.%65xe".isSafeVideoDownloadReference())
+        assertTrue("https://example.test/My%20Movie%20(2020).mkv".isSafeVideoDownloadReference())
+    }
+
+    @Test
+    fun windowsShellAndDiskImageTypesAreExecutable() {
+        for (name in listOf("x.url", "x.website", "x.appref-ms", "x.application", "x.search-ms", "x.library-ms",
+            "x.settingcontent-ms", "x.diagcab", "x.msc", "x.vhdx", "x.vhd", "x.img", "x.xll", "x.pyw")) {
+            assertTrue("https://example.test/movie.mkv/$name".hasExecutableDownloadExtension(), name)
+        }
+        // A hyphen after a real extension does not hide it.
+        assertTrue("https://example.test/Movie.mkv-1080p".isSafeVideoDownloadReference())
+    }
+
+    @Test
     fun hostNamesAreNotFileNames() {
         assertFalse(
             "https://submaker.elfhosted.com/addon/abc/v1.4.94/subtitle/8095426/eng.srt"
@@ -30,6 +49,20 @@ class MediaDownloadSafetyTest {
         assertTrue("https://example.test/movie.mp4?token=abc".isSafeVideoDownloadReference())
         assertFalse("https://example.test/download?id=42".isSafeVideoDownloadReference())
         assertFalse("https://example.test/movie.mkv.exe".isSafeVideoDownloadReference())
+    }
+
+    @Test
+    fun releaseFolderTagsAreNotReadAsExtensions() {
+        // `.WS` (widescreen) and `.IMG` end release folder names; only a file is ever run.
+        assertTrue("https://dl.example.test/Movie.1999.DVDRip.WS/movie.mkv".isSafeVideoDownloadReference())
+        assertFalse("https://dl.example.test/Movie.1999.DVDRip.WS/movie.mkv".hasExecutableDownloadExtension())
+        assertFalse("https://dl.example.test/Show.S01.IMG\\ep1.mkv".hasExecutableDownloadExtension())
+        // As the file itself, or in the query, they are still refused.
+        assertTrue("https://dl.example.test/Movie/setup.ws".hasExecutableDownloadExtension())
+        assertTrue("https://dl.example.test/Movie/disk.img".hasExecutableDownloadExtension())
+        assertTrue("https://dl.example.test/get?file=disk.img".hasExecutableDownloadExtension())
+        // Other executable folder names stay refused: the exception is only for those tags.
+        assertTrue("https://dl.example.test/tool.exe/movie.mkv".hasExecutableDownloadExtension())
     }
 
     @Test

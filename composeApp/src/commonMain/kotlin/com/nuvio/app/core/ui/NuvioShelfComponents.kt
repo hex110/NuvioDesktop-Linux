@@ -288,7 +288,15 @@ fun <T> NuvioShelfSection(
                     NuvioShelfItemSlot(
                         focused = index == focusedItemIndex,
                         onHover = onHoverItem?.let { { it(index) } },
-                        modifier = Modifier.animateItem(placementSpec = ShuffleDealPlacementSpec),
+                        // Placement-only: Compose's default fadeInSpec/fadeOutSpec wraps entering
+                        // items in a translucent GraphicsLayer sized to the unscaled card bounds,
+                        // which clips the focused poster's scale-up (top corners and badge) for
+                        // several frames whenever a catalog swaps in Discover.
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = null,
+                            placementSpec = ShuffleDealPlacementSpec,
+                            fadeOutSpec = null,
+                        ),
                         // Only keyed rows animate the deal: without stable keys a reorder tears the
                         // items down and rebuilds them, so there is nothing for the cards to slide
                         // between and the stagger would fire on unrelated content changes.
@@ -488,7 +496,14 @@ internal fun NuvioShelfItemSlot(
             .onPointerEvent(PointerEventType.Exit) { pressed = false }
             .then(
                 if (onHover != null) {
-                    Modifier.onPointerEvent(PointerEventType.Enter) { onHover() }
+                    // Move as well as Enter: after the keyboard (or a wheel step) took focus elsewhere, the card already
+                    // under the cursor is picked as soon as the mouse moves, not only after leaving it and coming back
+                    // (user, Nov 23). Only while the mouse is in charge: KeyboardInputMode clears on a real mouse move, click
+                    // or wheel, never on the moves Compose makes up when content scrolls under a still cursor, which would
+                    // otherwise pull focus back to the card under it on every keyboard step.
+                    Modifier
+                        .onPointerEvent(PointerEventType.Enter) { onHover() }
+                        .onPointerEvent(PointerEventType.Move) { if (!KeyboardInputMode.active) onHover() }
                 } else {
                     Modifier
                 },
@@ -911,28 +926,29 @@ private fun NuvioShelfSectionHeader(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                if (titleContent != null) {
-                    // A caller-drawn header (Discover's filter bar) may be told how far it can reach
-                    // before the trailing content instead — see LocalNuvioShelfTitleContentMaxWidth.
-                    val titleCap = LocalNuvioShelfTitleContentMaxWidth.current?.invoke(maxWidth)
-                        ?.coerceAtLeast(maxWidth * HeaderTitleMaxWidthFraction)
-                        ?: (maxWidth * HeaderTitleMaxWidthFraction)
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .widthIn(max = titleCap),
-                    ) {
-                        titleContent()
+                // The underline rides with the title here, not under the whole box: the box is as tall as
+                // its tallest piece (the row dots, the view-all pill), so an underline below it sat well
+                // below a shorter title, most visibly on the Games screen (2026-11-24).
+                val headerMaxWidth = maxWidth
+                Column(modifier = Modifier.align(Alignment.CenterStart)) {
+                    if (titleContent != null) {
+                        // A caller-drawn header (Discover's filter bar) may be told how far it can reach
+                        // before the trailing content instead — see LocalNuvioShelfTitleContentMaxWidth.
+                        val titleCap = LocalNuvioShelfTitleContentMaxWidth.current?.invoke(headerMaxWidth)
+                            ?.coerceAtLeast(headerMaxWidth * HeaderTitleMaxWidthFraction)
+                            ?: (headerMaxWidth * HeaderTitleMaxWidthFraction)
+                        Box(modifier = Modifier.widthIn(max = titleCap)) {
+                            titleContent()
+                        }
+                    } else {
+                        NuvioShelfTitleWithTag(
+                            title = title,
+                            tag = titleTag,
+                            modifier = Modifier.widthIn(max = headerMaxWidth * HeaderTitleMaxWidthFraction),
+                            titleModifier = titleShuffleModifier,
+                        )
                     }
-                } else {
-                    NuvioShelfTitleWithTag(
-                        title = title,
-                        tag = titleTag,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .widthIn(max = maxWidth * HeaderTitleMaxWidthFraction),
-                        titleModifier = titleShuffleModifier,
-                    )
+                    if (showAccent) NuvioShelfHeaderAccent()
                 }
                 trailingContent()
                 NuvioViewAllPill(
@@ -942,19 +958,24 @@ private fun NuvioShelfSectionHeader(
                 )
             }
         }
-        if (showAccent) {
-            Box(
-                modifier = Modifier
-                    .padding(top = NuvioTokens.Space.s6)
-                    .width(NuvioTokens.Space.s64 - NuvioTokens.Space.s4)
-                    .height(NuvioTokens.Space.s4)
-                    .background(
-                        brush = tokens.colors.accentFill,
-                        shape = tokens.shapes.chip,
-                    ),
-            )
-        }
+        if (showAccent && trailingContent == null) NuvioShelfHeaderAccent()
     }
+}
+
+/** The short accent underline under a shelf's title. */
+@Composable
+private fun NuvioShelfHeaderAccent() {
+    val tokens = MaterialTheme.nuvio
+    Box(
+        modifier = Modifier
+            .padding(top = NuvioTokens.Space.s6)
+            .width(NuvioTokens.Space.s64 - NuvioTokens.Space.s4)
+            .height(NuvioTokens.Space.s4)
+            .background(
+                brush = tokens.colors.accentFill,
+                shape = tokens.shapes.chip,
+            ),
+    )
 }
 
 /**

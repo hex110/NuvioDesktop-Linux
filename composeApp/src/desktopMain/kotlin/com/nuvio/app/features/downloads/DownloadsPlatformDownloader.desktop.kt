@@ -923,6 +923,8 @@ internal fun File.hasRecognizedVideoSignature(): Boolean {
     val header = ByteArray(1024)
     val count = FileInputStream(this).use { it.read(header) }
     if (count < 4) return false
+    // An exe whose bytes 4-7 read "free" or "ftyp" would otherwise pass as an MP4.
+    if (header.copyOf(count).hasExecutableFileSignature()) return false
 
     fun matches(offset: Int, vararg bytes: Int): Boolean =
         offset >= 0 &&

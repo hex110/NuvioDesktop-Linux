@@ -619,6 +619,20 @@ object DemoTv {
         }
     }
 
+    /** Pretend YouTube videos after [head] (`YOUTUBE <feed> <ready> <error>` or the search one); none while [topic] is null. */
+    private fun youtubeLine(head: String, topic: String?): String {
+        fun f(value: String?) = value?.takeIf { it.isNotBlank() }?.let(RemoteProtocol::encode) ?: "-"
+        if (topic == null) return "$head -"
+        val videos = (1..6).map { i ->
+            val title = "$topic video $i"
+            listOf(
+                f("demoYt${i}xyz"), f(title), f("Demo Channel"), f("${i * 12}K views • $i days ago"), f("%d:%02d".format(3 + i, (i * 7) % 60)),
+                f(still(title)), if (i == 2) "40" else "-",
+            ).joinToString(",")
+        }
+        return "$head " + videos.joinToString(";")
+    }
+
     private fun continueLine(): String {
         fun f(value: String?) = value?.takeIf { it.isNotBlank() }?.let(RemoteProtocol::encode) ?: "-"
         return "CONTINUE " + DEMO_CONTINUE.joinToString(";") { c ->
@@ -865,6 +879,17 @@ object DemoTv {
                     note("Search for \"$query\"")
                     send(searchLine(query, loading = true))
                     ticker.schedule({ send(searchLine(query, loading = false)) }, 1, TimeUnit.SECONDS)
+                }
+                "YOUTUBE" -> {
+                    val feed = parts.getOrNull(1) ?: return
+                    note("YouTube $feed asked for")
+                    send(youtubeLine("YOUTUBE $feed 1 -", feed.replaceFirstChar { it.uppercase() }))
+                }
+                "YT_SEARCH" -> {
+                    val query = RemoteProtocol.decode(parts.getOrElse(1) { "" }).trim()
+                    note("YouTube search for \"$query\"")
+                    send(youtubeLine("YT_SEARCH_RESULTS 1 ${RemoteProtocol.encode(query)} -", null))
+                    ticker.schedule({ send(youtubeLine("YT_SEARCH_RESULTS 0 ${RemoteProtocol.encode(query)} -", query)) }, 1, TimeUnit.SECONDS)
                 }
                 "AUDIO" -> {
                     note("Audio list asked for")

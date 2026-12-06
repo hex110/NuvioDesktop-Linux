@@ -71,12 +71,14 @@ class IptvTriageScreenTest {
             runBlocking { IptvRepository.refresh(playlist.id, force = true) }
             assertNotNull(IptvRepository.contentState(playlist.id).value.content)
 
+            skipFirstRun(playlist.id)
             runComposeUiTest {
                 setContent {
                     NuvioTheme(darkTheme = true, appTheme = AppTheme.OCEAN) {
                         IptvScreen(onOpenSettings = {})
                     }
                 }
+                openChannelList()
                 fun shown(text: String) = onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
                 fun check(ok: Boolean, what: String) {
                     if (!ok) {

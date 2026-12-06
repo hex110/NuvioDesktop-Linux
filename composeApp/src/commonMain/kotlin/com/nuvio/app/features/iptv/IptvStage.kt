@@ -19,6 +19,10 @@ data class IptvAsked(val text: String, val at: Long)
 enum class IptvStage(val label: String) {
     /** fork:live-tv-front-door - the front door: one pick, favourites and scores. First, and where Live TV opens. */
     Door("Home"),
+    /** fork:live-tv-consolidate - the channel list's Sport, Sports fixtures and Films sections, drawn by the wall. */
+    Sport("Sport"),
+    Fixtures("Fixtures"),
+    Films("Films"),
     Three("Three things"),
     Soon("Starting soon"),
     Minutes("I have time"),

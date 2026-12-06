@@ -12,6 +12,15 @@ enum class LiveSport(val label: String) {
     RugbyLeague("Rugby league"),
     Mma("UFC"),
     Boxing("Boxing"),
+
+    // fork:live-tv-us-sports - played in quarters, periods or innings, with scores too frequent to pop each one.
+    AmericanFootball("American football"),
+    Basketball("Basketball"),
+    IceHockey("Ice hockey"),
+    Baseball("Baseball");
+
+    /** US-style: Live Scores shows the start and the final only, and the clock is the period ("6:10 - 2nd"). */
+    val usStyle: Boolean get() = this == AmericanFootball || this == Basketball || this == IceHockey || this == Baseball
 }
 
 /** Where a match's state comes from. ESPN is the main feed; the others fill gaps. */
@@ -73,6 +82,8 @@ data class LiveMatch(
     /** Fight nights: the headline, and the result line once there is one. */
     val headline: String? = null,
     val result: String? = null,
+    /** fork:live-tv-sports-hub - who shows it, as ESPN lists it ("ESPN", "Peacock", "TNT Sports"); empty when unknown. */
+    val broadcasts: List<String> = emptyList(),
 )
 
 /** What the overlay shows. [favourite] decides the big flash and the chime. */
@@ -89,6 +100,8 @@ enum class ScoreEventKind(val label: String, val settingLabel: String) {
     FullTime("FULL-TIME", "Kick-off, half-time and full-time"),
     FightStart("FIGHT NIGHT", "Kick-off, half-time and full-time"),
     FightResult("RESULT", "Kick-off, half-time and full-time"),
+    GameStart("GAME ON", "Kick-off, half-time and full-time"),
+    Final("FINAL", "Kick-off, half-time and full-time"),
 }
 
 /** The four groups the user can switch on and off (all on by default). */
@@ -105,7 +118,8 @@ val ScoreEventKind.group: ScoreEventGroup
         ScoreEventKind.RedCard, ScoreEventKind.SinBin -> ScoreEventGroup.Cards
         ScoreEventKind.PenaltyMissed, ScoreEventKind.Var -> ScoreEventGroup.PenaltiesVar
         ScoreEventKind.KickOff, ScoreEventKind.HalfTime, ScoreEventKind.FullTime,
-        ScoreEventKind.FightStart, ScoreEventKind.FightResult -> ScoreEventGroup.StartBreakEnd
+        ScoreEventKind.FightStart, ScoreEventKind.FightResult,
+        ScoreEventKind.GameStart, ScoreEventKind.Final -> ScoreEventGroup.StartBreakEnd
     }
 
 data class ScoreEvent(

@@ -108,10 +108,16 @@ internal object NativePlayerBridge {
     )
 
     /**
-     * Registers the process AppUserModelID and the matching Start Menu shortcut, without which
-     * Windows labels the media session "Unknown app" and shows no icon. Call once at startup.
+     * Sets the process AppUserModelID, without which Windows labels the media session "Unknown app"
+     * and shows no icon. Once at startup, before any window exists.
      */
-    external fun initializeAppIdentity()
+    external fun setAppUserModelId()
+
+    /**
+     * Writes the Start Menu shortcut carrying that AUMID and repairs taskbar/desktop shortcuts to
+     * this exe that lack it (COM, every .lnk there). Slow; on its own thread, after [setAppUserModelId].
+     */
+    external fun repairAppShortcuts()
 
     external fun beginVideoProfile(handle: Long)
     external fun endVideoProfile(handle: Long)
@@ -143,6 +149,10 @@ internal object NativePlayerBridge {
     external fun selectAudioTrack(handle: Long, trackId: Int): Boolean
     external fun selectSubtitleTrack(handle: Long, trackId: Int): Boolean
     external fun addSubtitleUrl(handle: Long, url: String)
+    /** The files dropped on the controls page since the last call, as a JSON array of paths. */
+    external fun takeDroppedFiles(handle: Long): String
+    /** A subtitle file the viewer dropped: loaded, selected and listed with the built-in tracks. */
+    external fun addLocalSubtitleFile(handle: Long, path: String)
     external fun clearExternalSubtitles(handle: Long)
     external fun clearExternalSubtitlesAndSelect(handle: Long, trackId: Int)
     external fun applyWindowChrome(
@@ -152,6 +162,8 @@ internal object NativePlayerBridge {
         borderColorRgb: Int,
         textColorRgb: Int,
     )
+
+    external fun setWindowCloaked(windowHwnd: Long, cloaked: Boolean)
 
     external fun setBorderlessFullscreen(windowHwnd: Long, enabled: Boolean)
     external fun setBorderlessFullscreenSuspended(windowHwnd: Long, suspended: Boolean)
@@ -345,8 +357,25 @@ internal object NativePlayerBridge {
      */
     external fun setDisplayRefreshRate(windowHwnd: Long, hz: Int): Boolean
 
-    val controlsPageUrl: String by lazy { controlsPageAssets.url }
-    private val controlsPageAssets: ControlsPageAssets by lazy { exportControlsPageAssets() }
+    val controlsPageUrl: String
+        get() = currentControlsPageAssets().url
+
+    private val controlsAssetsLock = Any()
+    private var cachedControlsAssets: ControlsPageAssets? = null
+    private var cachedCustomCss: String? = null
+
+    private fun currentControlsPageAssets(): ControlsPageAssets = synchronized(controlsAssetsLock) {
+        // The first player can be built before anything else has loaded the player settings
+        // (resume from the tray, the phone remote); without this the custom CSS read as empty.
+        com.nuvio.app.features.player.PlayerSettingsRepository.ensureLoaded()
+        val customCss = com.nuvio.app.features.player.PlayerSettingsRepository.uiState.value.desktopCustomPlayerCss
+        val existing = cachedControlsAssets
+        if (existing != null && cachedCustomCss == customCss) return existing
+        val exported = exportControlsPageAssets(customCss)
+        cachedControlsAssets = exported
+        cachedCustomCss = customCss
+        exported
+    }
 
     /**
      * Forces the object initializer (and therefore [loadNativeLibrary]) to run. Callers use this
@@ -597,12 +626,17 @@ internal object NativePlayerBridge {
             DesktopHostOs.UNKNOWN -> "player_bridge"
         }
 
-    private fun exportControlsPageAssets(): ControlsPageAssets {
+    private fun exportControlsPageAssets(customCss: String = ""): ControlsPageAssets {
         val root = File(System.getProperty("java.io.tmpdir"), "nuvio-player-ui").apply { mkdirs() }
         val fontsDir = root.resolve("fonts").apply { mkdirs() }
         val htmlFile = root.resolve("controls.html")
-        val cssText = readTextResource("/player-ui/controls.css")
+        val baseCss = readTextResource("/player-ui/controls.css")
             .replace("/* __NUVIO_PLAYER_FONT_FACES__ */", nativePlayerFontFaces())
+        val cssText = if (customCss.isNotBlank()) {
+            "$baseCss\n\n/* ── User custom CSS ── */\n$customCss\n"
+        } else {
+            baseCss
+        }
         val jsText = readTextResource("/player-ui/controls.js")
         // The page names its stylesheet and script with a hand-maintained `?v=` key. WebView2 keeps
         // a disk cache across launches and treats an unchanged URL as unchanged content, so when a

@@ -10,7 +10,7 @@ actual fun platformOpenLogsDirectory() {
         // Fresh installs may not have logged anything yet; Explorer errors on missing paths.
         Files.createDirectories(logsDir)
         val opened = runCatching {
-            ProcessBuilder("explorer.exe", logsDir.toAbsolutePath().toString()).start()
+            ProcessBuilder(explorerOpenFolderCommand(logsDir.toFile())).start()
         }.isSuccess
         if (!opened) {
             Desktop.getDesktop().open(logsDir.toFile())

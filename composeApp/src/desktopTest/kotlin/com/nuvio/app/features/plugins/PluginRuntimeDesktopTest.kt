@@ -268,9 +268,12 @@ class PluginRuntimeDesktopTest {
             exchange.responseBody.use { it.write(body) }
         }
         server.start()
+        // A local test server: lift the plugin loopback guard for the duration.
+        PluginNetworkPolicy.publicNetworkOnly = false
         try {
             block("http://127.0.0.1:${server.address.port}")
         } finally {
+            PluginNetworkPolicy.publicNetworkOnly = true
             server.stop(0)
             executor.shutdownNow()
         }
