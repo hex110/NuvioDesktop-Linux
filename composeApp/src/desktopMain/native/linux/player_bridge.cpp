@@ -3010,5 +3010,23 @@ JNIEXPORT void JNICALL NP(beginCompactPlayerWindowResize)(JNIEnv *, jobject, jlo
 JNIEXPORT void JNICALL NP(updateCompactPlayerWindowInteraction)(JNIEnv *, jobject, jlong) {}
 JNIEXPORT void JNICALL NP(endCompactPlayerWindowInteraction)(JNIEnv *, jobject, jlong) {}
 
+// Umbra 2026-12-06 sync. Dropping files on the player is the Windows WebView2 page's drop
+// handler; WebKitGTK's overlay reports no drops, so there is never anything to take. A dropped
+// subtitle is loaded like an add-on one but not recorded as app-added, so it stays listed with the
+// built-in tracks (the Windows behaviour). The AUMID, the Start Menu shortcut repair and DWM
+// cloaking are Win32-only; Kotlin only calls them on Windows.
+JNIEXPORT jstring JNICALL NP(takeDroppedFiles)(JNIEnv *env, jobject, jlong) { return env->NewStringUTF("[]"); }
+JNIEXPORT void JNICALL NP(addLocalSubtitleFile)(JNIEnv *env, jobject, jlong handle, jstring path) {
+    Player *p = asPlayer(handle);
+    if (!p) return;
+    std::string file = jstringToUtf8(env, path);
+    const char *cmd[] = {"sub-add", file.c_str(), "select", nullptr};
+    mpv_command(p->mpv, cmd);
+}
+JNIEXPORT void JNICALL NP(setAppUserModelId)(JNIEnv *, jobject) {}
+JNIEXPORT void JNICALL NP(repairAppShortcuts)(JNIEnv *, jobject) {}
+JNIEXPORT void JNICALL NP(setWindowCloaked)(JNIEnv *, jobject, jlong, jboolean) {}
+
 #undef NP
+
 } // extern "C"

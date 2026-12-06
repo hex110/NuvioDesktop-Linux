@@ -1,6 +1,8 @@
 package com.nuvio.app.features.player
 
 import com.nuvio.app.features.player.PlaybackSourcePolicy.Verdict
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -9,6 +11,20 @@ import kotlin.test.assertTrue
 
 class PlaybackSourcePolicyTest {
     private val noRoots = emptyList<String>()
+
+    // NUVIO-LINUX: these cases are Windows' rules; PlaybackSourcePolicyPosixTest covers Linux's.
+    private var savedPosix = false
+
+    @BeforeTest
+    fun pinWindowsRules() {
+        savedPosix = PlaybackSourcePolicy.posixLocalPaths
+        PlaybackSourcePolicy.posixLocalPaths = false
+    }
+
+    @AfterTest
+    fun restoreRules() {
+        PlaybackSourcePolicy.posixLocalPaths = savedPosix
+    }
 
     private fun allowed(source: String, roots: List<String> = noRoots) =
         assertEquals(Verdict.Allowed, PlaybackSourcePolicy.check(source, roots), source)

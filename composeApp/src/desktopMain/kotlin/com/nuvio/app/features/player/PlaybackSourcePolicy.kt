@@ -43,7 +43,24 @@ internal object PlaybackSourcePolicy {
     private val driveLetterPath = Regex("""^[A-Za-z]:[\\/]""")
     private val schemePrefix = Regex("""^([A-Za-z][A-Za-z0-9+.-]*):""")
 
-    fun isLocalDrivePath(source: String): Boolean = driveLetterPath.containsMatchIn(source.trim())
+    /**
+     * NUVIO-LINUX: off Windows a local file is an absolute POSIX path (`/home/me/x.mkv`,
+     * `file:///home/me/x.mkv`). Those have no drive letter, so the Windows-only rules below would
+     * refuse every local file, local subtitle and cached artwork. Nothing on Linux/macOS signs in to
+     * a host because a path was opened, and a leading `/` is not a switch to mpv or VLC there, so
+     * such paths count as local drive paths. `//host/…` (and `file://host/…`) stay network shares.
+     * A var so the tests can pin either platform's rules.
+     */
+    @Volatile
+    internal var posixLocalPaths: Boolean =
+        com.nuvio.app.features.player.desktop.DesktopHostOs.current != com.nuvio.app.features.player.desktop.DesktopHostOs.WINDOWS
+
+    // `/home/…`, but not `//host/…` or `/\\host\…` (a share on Windows; refused here too, for parity).
+    private fun isPosixAbsolutePath(source: String): Boolean =
+        posixLocalPaths && source.length > 1 && source[0] == '/' && source[1] != '/' && source[1] != '\\'
+
+    fun isLocalDrivePath(source: String): Boolean =
+        driveLetterPath.containsMatchIn(source.trim()) || isPosixAbsolutePath(source.trim())
 
     /** Full check, for anything that leaves the process: external players and the OS handler. */
     fun check(rawSource: String, trustedShareRoots: List<String> = localLibraryRoots()): Verdict {
@@ -60,8 +77,8 @@ internal object PlaybackSourcePolicy {
                 Verdict.Rejected("network share path")
             }
         }
-        if (source.first() == '/') return Verdict.Rejected("looks like a command-line switch")
         if (isLocalDrivePath(source)) return Verdict.Allowed
+        if (source.first() == '/') return Verdict.Rejected("looks like a command-line switch")
         val uri = runCatching { URI(source) }.getOrNull() ?: return Verdict.Rejected("unparseable")
         val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return Verdict.Rejected("no scheme")
         return when {
@@ -144,6 +161,13 @@ internal object PlaybackSourcePolicy {
      */
     private fun isLocalFileUrl(source: String): Boolean {
         if (!source.startsWith("file:", ignoreCase = true)) return false
+        // NUVIO-LINUX: `file:/home/…`, `file:///home/…` and `file://localhost/home/…` name local files.
+        if (posixLocalPaths) {
+            var raw = decodedFileUrlPath(source)
+            if (raw.startsWith("//localhost/", ignoreCase = true)) raw = raw.substring("//localhost".length)
+            if (raw.startsWith("///")) raw = raw.substring(2)
+            if (isPosixAbsolutePath(raw)) return true
+        }
         var path = decodedFileUrlPath(source).replace('\\', '/')
         if (path.startsWith("//localhost/", ignoreCase = true)) path = path.substring("//localhost".length)
         return isLocalDrivePath(path.trimStart('/'))

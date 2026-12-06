@@ -8,10 +8,13 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class NetworkShareImageGuardTest {
+    private val onWindows = java.io.File.separatorChar == '\\'
+
     @Test
     fun `coil reads an encoded file URL as a network share`() {
         // Why the guard exists: Coil's file fetcher opens this path, and Windows signs in to the host.
-        assertEquals("\\\\host\\share\\x.jpg", "file:///%5C%5Chost%5Cshare%5Cx.jpg".toUri().filePath)
+        // NUVIO-LINUX: Coil keeps the leading `/` off Windows (`/\\host\…`), which the guard still refuses.
+        if (onWindows) assertEquals("\\\\host\\share\\x.jpg", "file:///%5C%5Chost%5Cshare%5Cx.jpg".toUri().filePath)
     }
 
     @Test
@@ -26,7 +29,7 @@ class NetworkShareImageGuardTest {
         assertTrue(isNetworkShareAddress("file://\\host\\share\\x.jpg"))
         assertTrue(isNetworkShareAddress("file:/\\\\host\\share\\x.jpg"))
         // No scheme: Coil's file fetcher decodes these itself.
-        assertEquals("\\\\host\\share\\x.jpg", "/%5C%5Chost%5Cshare%5Cx.jpg".toUri().filePath)
+        if (onWindows) assertEquals("\\\\host\\share\\x.jpg", "/%5C%5Chost%5Cshare%5Cx.jpg".toUri().filePath)
         assertTrue(isNetworkShareAddress("/%5C%5Chost%5Cshare%5Cx.jpg"))
         assertTrue(isNetworkShareAddress("%5C%5Chost/x.jpg"))
         assertTrue(isNetworkShareAddress("file:%5C%5Chost%5Cx.jpg"))
@@ -37,6 +40,8 @@ class NetworkShareImageGuardTest {
         assertFalse(isNetworkShareAddress("C:\\Users\\me\\AppData\\Local\\NuvioHTPC\\cache\\p.jpg"))
         assertFalse(isNetworkShareAddress("file:///C:/Users/me/p.jpg"))
         assertFalse(isNetworkShareAddress("data:image/png;base64,AAAA"))
-        assertFalse(isNetworkShareAddress("/%5Cfolder%5Cp.jpg"))
+        // NUVIO-LINUX: Coil decodes this to `/\folder\p.jpg` off Windows, which the guard reads as `//folder`
+        // and refuses: stricter than needed, and no real artwork path looks like it.
+        if (onWindows) assertFalse(isNetworkShareAddress("/%5Cfolder%5Cp.jpg"))
     }
 }
