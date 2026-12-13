@@ -624,100 +624,37 @@ private fun settingsSearchEntries(
         icon = Icons.Rounded.LiveTv,
     )
     listOf(
-        PlaybackSearchRow(
-            "iptv-in-navigation",
-            "Show in navigation",
-            "A Live TV button in the sidebar and top bar.",
-            "General",
-        ),
+        PlaybackSearchRow("iptv-in-navigation", resolve(Res.string.iptv_settings_show_in_navigation), resolve(Res.string.iptv_settings_show_in_navigation_description), resolve(Res.string.iptv_settings_section_general)),
         // fork:live-tv-decide
-        PlaybackSearchRow(
-            "iptv-decide",
-            "Decide for me",
-            "Three things, I have 25 minutes, Earlier today and Following: Live TV views that offer very little.",
-            "General",
-        ),
+        PlaybackSearchRow("iptv-decide", resolve(Res.string.iptv_settings_decide), resolve(Res.string.iptv_settings_decide_description), resolve(Res.string.iptv_settings_section_general)),
         // fork:live-tv-polish
-        PlaybackSearchRow(
-            "iptv-home-region",
-            "Home country",
-            "Live TV's picks put your country's channels first and push other countries' news down.",
-            "General",
-        ),
+        PlaybackSearchRow("iptv-home-region", resolve(Res.string.iptv_settings_home_country), resolve(Res.string.iptv_settings_home_country_description), resolve(Res.string.iptv_settings_section_general)),
         // fork:live-tv-front-door
-        PlaybackSearchRow(
-            "iptv-door-preview",
-            "Front door picture",
-            "Live TV's front door plays the pick's channel, muted, while nothing else plays.",
-            "General",
-        ),
+        PlaybackSearchRow("iptv-door-preview", resolve(Res.string.iptv_settings_door_preview), resolve(Res.string.iptv_settings_door_preview_description), resolve(Res.string.iptv_settings_section_general)),
         // fork:live-tv-on-demand
-        PlaybackSearchRow(
-            "iptv-on-demand",
-            "From the start, on demand",
-            "A Live TV film or episode already under way can be played from the beginning through your add-ons, found on TMDB.",
-            "General",
-        ),
+        PlaybackSearchRow("iptv-on-demand", resolve(Res.string.iptv_settings_on_demand), resolve(Res.string.iptv_settings_on_demand_description), resolve(Res.string.iptv_settings_section_general)),
         // fork:live-tv-weed
-        PlaybackSearchRow(
-            "iptv-weed",
-            "Overnight weeding",
-            "At night, tests the channels of Your 40 one at a time and drops the ones that fail three nights in a row.",
-            "General",
-        ),
+        PlaybackSearchRow("iptv-weed", resolve(Res.string.iptv_settings_weed), withoutCounts(resolve(Res.string.iptv_settings_weed_description)), resolve(Res.string.iptv_settings_section_general)),
         // fork:live-tv-evening
-        PlaybackSearchRow(
-            "iptv-evening",
-            "Running order and Just ask",
-            "Live TV proposes one evening up to bedtime and changes channel at each start, or answers a typed line like \"something funny, half an hour\" with one programme.",
-            "General",
-        ),
+        PlaybackSearchRow("iptv-evening", resolve(Res.string.iptv_settings_evening), resolve(Res.string.iptv_settings_evening_description), resolve(Res.string.iptv_settings_section_general)),
         // fork:live-tv-subtitles
-        PlaybackSearchRow(
-            "iptv-live-subtitles",
-            "Subtitles for films on live channels",
-            "Live TV asks your subtitle add-ons for the film or episode on now and syncs the subtitle to the channel.",
-            "General",
-        ),
-        PlaybackSearchRow(
-            "iptv-live-subtitle-words",
-            "Match live subtitles by their words",
-            "Live TV subtitles placed by the words heard (the voice control speech model), not only by when people talk.",
-            "General",
-        ),
+        PlaybackSearchRow("iptv-live-subtitles", resolve(Res.string.iptv_settings_live_subtitles), resolve(Res.string.iptv_settings_live_subtitles_description), resolve(Res.string.iptv_settings_section_general)),
+        PlaybackSearchRow("iptv-live-subtitle-words", resolve(Res.string.iptv_settings_live_subtitle_words), resolve(Res.string.iptv_settings_live_subtitle_words_description), resolve(Res.string.iptv_settings_section_general)),
         // fork:live-tv-ask-ai
-        PlaybackSearchRow(
-            "iptv-ask-ai",
-            "Let the AI answer Just ask",
-            "Live TV's Just ask sends your question and what is on to your own AI key, which picks up to three programmes and says why.",
-            "General",
-        ),
+        PlaybackSearchRow("iptv-ask-ai", resolve(Res.string.iptv_settings_ask_ai), resolve(Res.string.iptv_settings_ask_ai_description), resolve(Res.string.iptv_settings_section_general)),
         // fork:live-tv-brakes
-        PlaybackSearchRow(
-            "iptv-brakes",
-            "Brakes",
-            "Live TV offers to stop after five quick channel changes or at the end of a programme, and keeps an honest tally of your week.",
-            "General",
-        ),
+        PlaybackSearchRow("iptv-brakes", resolve(Res.string.iptv_settings_brakes), withoutCounts(resolve(Res.string.iptv_settings_brakes_description)), resolve(Res.string.iptv_settings_section_general)),
         // fork:live-tv-departure
-        PlaybackSearchRow(
-            "iptv-departure",
-            "Starting soon",
-            "A departure board of programmes about to start, with a countdown, and reminders that tell you or switch for you.",
-            "General",
-        ),
+        PlaybackSearchRow("iptv-departure", resolve(Res.string.iptv_settings_departure), resolve(Res.string.iptv_settings_departure_description), resolve(Res.string.iptv_settings_section_general)),
         // fork:live-tv-lineup
-        PlaybackSearchRow(
-            "iptv-lineup",
-            "Your 40",
-            "Live TV opens on a numbered lineup of about forty channels. Move channels, and Never again hides one for good.",
-            "General",
-        ),
+        PlaybackSearchRow("iptv-lineup", resolve(Res.string.iptv_settings_lineup), resolve(Res.string.iptv_settings_lineup_description), resolve(Res.string.iptv_settings_section_general)),
         PlaybackSearchRow("iptv-add-playlist", resolve(Res.string.iptv_settings_add_playlist), resolve(Res.string.iptv_settings_add_playlist_description), resolve(Res.string.iptv_settings_section_playlists)),
         PlaybackSearchRow("iptv-refresh-interval", resolve(Res.string.iptv_settings_refresh_interval), resolve(Res.string.iptv_settings_refresh_interval_description), resolve(Res.string.iptv_settings_section_updates)),
         PlaybackSearchRow("iptv-refresh-now", resolve(Res.string.iptv_settings_refresh_now), resolve(Res.string.iptv_settings_refresh_now_description), resolve(Res.string.iptv_settings_section_updates)),
         PlaybackSearchRow("iptv-preferred-format", resolve(Res.string.iptv_settings_preferred_format), resolve(Res.string.iptv_settings_preferred_format_description), resolve(Res.string.iptv_settings_section_playback)),
         PlaybackSearchRow("iptv-rewind", resolve(Res.string.iptv_settings_rewind), resolve(Res.string.iptv_settings_rewind_description), resolve(Res.string.iptv_settings_section_playback)),
+        PlaybackSearchRow("iptv-direct-hls", resolve(Res.string.iptv_settings_direct_hls), resolve(Res.string.iptv_settings_direct_hls_description), resolve(Res.string.iptv_settings_section_playback)),
+        PlaybackSearchRow("iptv-other-playlists", resolve(Res.string.iptv_settings_other_playlists), resolve(Res.string.iptv_settings_other_playlists_description), resolve(Res.string.iptv_settings_section_playback)),
         PlaybackSearchRow("iptv-proxy", resolve(Res.string.iptv_proxy), resolve(Res.string.iptv_proxy_description), resolve(Res.string.iptv_settings_section_connection)),
     ).forEach { row ->
         addRow(
@@ -1593,9 +1530,27 @@ private fun settingsSearchEntries(
     )
     addRow(
         page = SettingsPage.Streams,
-        key = "stream-usenet-formatter",
-        title = resolve(Res.string.settings_stream_usenet_formatter_title),
-        description = resolve(Res.string.settings_stream_usenet_formatter_description),
+        key = "stream-formatter",
+        title = resolve(Res.string.settings_stream_formatter_title),
+        description = resolve(Res.string.settings_stream_formatter_description),
+        pageLabel = streamsPage,
+        section = resolve(Res.string.settings_stream_display_section),
+        icon = Icons.Rounded.Style,
+    )
+    addRow(
+        page = SettingsPage.Streams,
+        key = "debrid-template-name",
+        title = resolve(Res.string.settings_debrid_name_template),
+        description = resolve(Res.string.settings_debrid_name_template_description),
+        pageLabel = streamsPage,
+        section = resolve(Res.string.settings_stream_display_section),
+        icon = Icons.Rounded.Style,
+    )
+    addRow(
+        page = SettingsPage.Streams,
+        key = "debrid-template-description",
+        title = resolve(Res.string.settings_debrid_description_template),
+        description = resolve(Res.string.settings_debrid_description_template_description),
         pageLabel = streamsPage,
         section = resolve(Res.string.settings_stream_display_section),
         icon = Icons.Rounded.Style,
@@ -2384,6 +2339,7 @@ private fun settingsSearchEntries(
         PlaybackSearchRow("home-adaptive-source-picker", resolve(Res.string.settings_home_adaptive_source_picker), resolve(Res.string.settings_home_adaptive_source_picker_hero_description)),
         PlaybackSearchRow("home-smooth-scrolling", resolve(Res.string.settings_home_wheel_scrolling), resolve(Res.string.settings_home_wheel_snap_description)),
         PlaybackSearchRow("home-hover-preview", resolve(Res.string.settings_home_hover_preview), resolve(Res.string.settings_home_hover_preview_description)),
+        PlaybackSearchRow("home-hover-preview-trailer", resolve(Res.string.settings_home_hover_preview_trailer), resolve(Res.string.settings_home_hover_preview_trailer_description)),
         PlaybackSearchRow("home-catalog-see-more", resolve(Res.string.settings_home_see_more_arrows), resolve(Res.string.settings_home_see_more_arrows_description)),
         PlaybackSearchRow("home-catalog-row-numbers", resolve(Res.string.settings_home_number_catalog_rows), resolve(Res.string.settings_search_append_each_rows_position_to_its)),
         PlaybackSearchRow("home-collection-gifs-on-focus", resolve(Res.string.settings_search_animate_collection_gifs_on_focus_only), resolve(Res.string.settings_search_collection_gifs_play_only_on_the)),
@@ -2605,8 +2561,6 @@ private fun settingsSearchEntries(
         PlaybackSearchRow("debrid-result-limit", resolve(Res.string.settings_debrid_max_results), resolve(Res.string.settings_debrid_max_results_desc), resolve(Res.string.settings_debrid_section_result_management)),
         PlaybackSearchRow("debrid-sort", resolve(Res.string.settings_debrid_sort_results), resolve(Res.string.settings_debrid_sort_results_desc), resolve(Res.string.settings_debrid_section_result_management)),
         PlaybackSearchRow("debrid-size", resolve(Res.string.settings_debrid_size_range), resolve(Res.string.settings_debrid_size_range_desc), resolve(Res.string.settings_debrid_section_result_management)),
-        PlaybackSearchRow("debrid-template-name", resolve(Res.string.settings_debrid_name_template), resolve(Res.string.settings_debrid_name_template_description), resolve(Res.string.settings_debrid_section_formatting)),
-        PlaybackSearchRow("debrid-template-description", resolve(Res.string.settings_debrid_description_template), resolve(Res.string.settings_debrid_description_template_description), resolve(Res.string.settings_debrid_section_formatting)),
     ).forEach { row ->
         addRow(
             page = SettingsPage.Debrid,
@@ -3421,3 +3375,9 @@ private fun settingsSearchResults(
 private fun SettingsSearchEntry.resultDescription(): String {
     return description.ifBlank { contextLabel }
 }
+
+/** A description whose last words count something ("Now marked dead: %1$d."), less the sentence doing so. */
+internal fun withoutCounts(description: String): String =
+    description.split(SENTENCE_END).filterNot { '%' in it }.joinToString(" ")
+
+private val SENTENCE_END = Regex("(?<=[.!?。।])\\s*(?=\\S)")

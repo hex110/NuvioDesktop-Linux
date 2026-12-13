@@ -54,6 +54,9 @@ import com.nuvio.app.features.streams.StreamBadgeImportResult
 import com.nuvio.app.features.streams.StreamBadgePlacement
 import com.nuvio.app.features.streams.StreamBadgeRules
 import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
+import com.nuvio.app.features.streams.StreamFormatterMode
+import com.nuvio.app.features.debrid.DebridSettingsRepository
+import com.nuvio.app.features.debrid.DebridStreamFormatterDefaults
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
@@ -92,8 +95,19 @@ import nuvio.composeapp.generated.resources.settings_stream_player_badges_same
 import nuvio.composeapp.generated.resources.settings_stream_player_badges_title
 import nuvio.composeapp.generated.resources.settings_stream_addon_logo_description
 import nuvio.composeapp.generated.resources.settings_stream_display_section
-import nuvio.composeapp.generated.resources.settings_stream_usenet_formatter_description
-import nuvio.composeapp.generated.resources.settings_stream_usenet_formatter_title
+import nuvio.composeapp.generated.resources.settings_debrid_description_template
+import nuvio.composeapp.generated.resources.settings_debrid_description_template_description
+import nuvio.composeapp.generated.resources.settings_debrid_formatter_reset_subtitle
+import nuvio.composeapp.generated.resources.settings_debrid_formatter_reset_title
+import nuvio.composeapp.generated.resources.settings_debrid_name_template
+import nuvio.composeapp.generated.resources.settings_debrid_name_template_description
+import nuvio.composeapp.generated.resources.settings_stream_formatter_addon
+import nuvio.composeapp.generated.resources.settings_stream_formatter_addon_description
+import nuvio.composeapp.generated.resources.settings_stream_formatter_custom
+import nuvio.composeapp.generated.resources.settings_stream_formatter_custom_description
+import nuvio.composeapp.generated.resources.settings_stream_formatter_htpc
+import nuvio.composeapp.generated.resources.settings_stream_formatter_htpc_description
+import nuvio.composeapp.generated.resources.settings_stream_formatter_title
 import org.jetbrains.compose.resources.stringResource
 import com.nuvio.app.core.ui.NuvioTextField
 import androidx.compose.ui.text.input.KeyboardType
@@ -205,6 +219,11 @@ internal fun LazyListScope.streamsSettingsContent(
             StreamBadgeSettingsRepository.ensureLoaded()
             StreamBadgeSettingsRepository.uiState
         }.collectAsStateWithLifecycle()
+        val debridSettings by remember {
+            DebridSettingsRepository.ensureLoaded()
+            DebridSettingsRepository.uiState
+        }.collectAsStateWithLifecycle()
+        var activeTemplateField by rememberSaveable { mutableStateOf<DebridTemplateField?>(null) }
 
         SettingsSection(
             title = stringResource(Res.string.settings_stream_display_section),
@@ -222,17 +241,70 @@ internal fun LazyListScope.streamsSettingsContent(
                 SettingsGroupDivider(isTablet = isTablet)
                 ConnectionFitSettingsRow(isTablet = isTablet) // Connection-fit hook
                 SettingsGroupDivider(isTablet = isTablet)
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.settings_stream_usenet_formatter_title),
-                    description = stringResource(Res.string.settings_stream_usenet_formatter_description),
-                    checked = currentSettings.useUsenetFormatterForAll,
+                SettingsChoiceRow(
+                    title = stringResource(Res.string.settings_stream_formatter_title),
+                    description = streamFormatterDescription(currentSettings.streamFormatter),
+                    options = StreamFormatterMode.entries.map { mode ->
+                        SettingsChoiceOption(mode, streamFormatterLabel(mode))
+                    },
+                    selectedValue = currentSettings.streamFormatter,
                     isTablet = isTablet,
-                    modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.searchKey("stream-usenet-formatter")),
-                    onCheckedChange = StreamBadgeSettingsRepository::setUseUsenetFormatterForAll,
+                    modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.searchKey("stream-formatter")),
+                    onSelected = StreamBadgeSettingsRepository::setStreamFormatter,
+                )
+                // The templates sit here, not on the Debrid page: they format every result under
+                // Custom, and debrid links in every mode.
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.settings_debrid_name_template),
+                    description = templatePreview(
+                        value = debridSettings.streamNameTemplate,
+                        defaultValue = DebridStreamFormatterDefaults.NAME_TEMPLATE,
+                    ),
+                    isTablet = isTablet,
+                    modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.searchKey("debrid-template-name")),
+                    onClick = { activeTemplateField = DebridTemplateField.NAME },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.settings_debrid_description_template),
+                    description = templatePreview(
+                        value = debridSettings.streamDescriptionTemplate,
+                        defaultValue = DebridStreamFormatterDefaults.DESCRIPTION_TEMPLATE,
+                    ),
+                    isTablet = isTablet,
+                    modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.searchKey("debrid-template-description")),
+                    onClick = { activeTemplateField = DebridTemplateField.DESCRIPTION },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.settings_debrid_formatter_reset_title),
+                    description = stringResource(Res.string.settings_debrid_formatter_reset_subtitle),
+                    isTablet = isTablet,
+                    onClick = DebridSettingsRepository::resetStreamTemplates,
                 )
             }
         }
 
+        when (activeTemplateField) {
+            DebridTemplateField.NAME -> DebridTemplateDialog(
+                title = stringResource(Res.string.settings_debrid_name_template),
+                description = stringResource(Res.string.settings_debrid_name_template_description),
+                currentValue = debridSettings.streamNameTemplate,
+                defaultValue = DebridStreamFormatterDefaults.NAME_TEMPLATE,
+                onSave = DebridSettingsRepository::setStreamNameTemplate,
+                onDismiss = { activeTemplateField = null },
+            )
+            DebridTemplateField.DESCRIPTION -> DebridTemplateDialog(
+                title = stringResource(Res.string.settings_debrid_description_template),
+                description = stringResource(Res.string.settings_debrid_description_template_description),
+                currentValue = debridSettings.streamDescriptionTemplate,
+                defaultValue = DebridStreamFormatterDefaults.DESCRIPTION_TEMPLATE,
+                onSave = DebridSettingsRepository::setStreamDescriptionTemplate,
+                onDismiss = { activeTemplateField = null },
+            )
+            null -> Unit
+        }
     }
 }
 
@@ -243,6 +315,22 @@ private fun badgePackLabel(sourceUrl: String): String {
     val host = path.substringAfter("://").substringBefore('/')
     return file.takeIf { it.isNotBlank() && it != host }?.let { "$it ($host)" } ?: host.ifBlank { sourceUrl }
 }
+
+@Composable
+private fun streamFormatterLabel(mode: StreamFormatterMode): String =
+    when (mode) {
+        StreamFormatterMode.ADDON -> stringResource(Res.string.settings_stream_formatter_addon)
+        StreamFormatterMode.HTPC -> stringResource(Res.string.settings_stream_formatter_htpc)
+        StreamFormatterMode.CUSTOM -> stringResource(Res.string.settings_stream_formatter_custom)
+    }
+
+@Composable
+private fun streamFormatterDescription(mode: StreamFormatterMode): String =
+    when (mode) {
+        StreamFormatterMode.ADDON -> stringResource(Res.string.settings_stream_formatter_addon_description)
+        StreamFormatterMode.HTPC -> stringResource(Res.string.settings_stream_formatter_htpc_description)
+        StreamFormatterMode.CUSTOM -> stringResource(Res.string.settings_stream_formatter_custom_description)
+    }
 
 @Composable
 private fun streamBadgePlacementLabel(placement: StreamBadgePlacement): String =

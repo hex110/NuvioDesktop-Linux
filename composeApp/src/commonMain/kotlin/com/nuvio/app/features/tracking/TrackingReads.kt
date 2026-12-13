@@ -108,6 +108,12 @@ interface TrackingWatchedProvider : WatchedSyncAdapter {
     val providerId: TrackingProviderId
 
     /**
+     * True when what this provider imported before has to be replaced rather than added to: an earlier version read
+     * the service's history wrongly, and only a full read drops the wrong rows. Default: never.
+     */
+    fun needsFullRead(): Boolean = false
+
+    /**
      * Drops whatever change-detection state makes the next [pull] cheap, so it re-reads in full.
      *
      * Default no-op: only a provider that skips its own fetch when the service reports nothing has

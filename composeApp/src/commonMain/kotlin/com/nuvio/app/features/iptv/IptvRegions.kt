@@ -91,7 +91,8 @@ object IptvRegions {
     private val lead = Regex("""^\s*[|\[(]?\s*([^|\[\]():\-–•/]+?)\s*(?:[|\]):\-–•/]|$)""")
 
     /** fork:live-tv-triage - the country a category name spells out, if it starts with one. */
-    fun regionByName(categoryName: String): String? {
+    fun regionByName(name: String): String? {
+        val categoryName = groupPart(name)
         val match = lead.find(categoryName)
         val before = match?.groupValues?.get(1)?.let(::plain).orEmpty()
         // Written before a separator: the whole of it must be a country.
@@ -117,7 +118,19 @@ object IptvRegions {
     /** The ISO alpha-2 region a category name starts with, if any: a country written out, or a code. */
     fun regionOf(categoryName: String): String? = regionByName(categoryName) ?: regionByCode(categoryName)
 
-    private fun regionByCode(categoryName: String): String? {
+    /**
+     * The provider's own group name inside a category name. An add-on's group is "<list> · <group>"
+     * ("Channels - TV · 📺 US| ESPN+"), so the country is read after the last " · ". Leading emoji go,
+     * and a heavy bar is a bar ("AFR┃ CANAL+").
+     */
+    internal fun groupPart(categoryName: String): String {
+        val group = if (" · " in categoryName) categoryName.substringAfterLast(" · ") else categoryName
+        val barred = if ('┃' in group) group.replace('┃', '|') else group
+        return barred.trimStart { !it.isLetterOrDigit() && it !in "|[(" }
+    }
+
+    private fun regionByCode(name: String): String? {
+        val categoryName = groupPart(name)
         val match = prefix.find(categoryName) ?: return null
         val raw = match.groupValues[1]
         val separated = match.groupValues[2].isNotBlank() || categoryName.trimStart().startsWith("|") ||

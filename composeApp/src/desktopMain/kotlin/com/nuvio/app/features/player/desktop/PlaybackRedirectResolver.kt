@@ -64,6 +64,10 @@ internal data class PlaybackRedirectResolution(
 
     val pinned: Boolean get() = playbackUrl != sourceUrl
 
+    private val resolvedAtMs = System.currentTimeMillis()
+
+    fun ageMs(): Long = System.currentTimeMillis() - resolvedAtMs
+
     companion object {
         fun unchanged(sourceUrl: String, outcome: Outcome, hops: Int = 0) =
             PlaybackRedirectResolution(sourceUrl, sourceUrl, hops, outcome)

@@ -62,6 +62,14 @@ internal object TorboxApiClient {
     suspend fun validateApiKey(apiKey: String): Boolean =
         getUser(apiKey.trim()).status in 200..299
 
+    /** Like [validateApiKey], but tells a refused key from a request that just did not get through. */
+    suspend fun checkApiKey(apiKey: String): DebridKeyVerdict =
+        when (getUser(apiKey.trim()).status) {
+            in 200..299 -> DebridKeyVerdict.Accepted
+            401, 403 -> DebridKeyVerdict.Rejected
+            else -> DebridKeyVerdict.Unknown
+        }
+
     private suspend fun getUser(apiKey: String): RawHttpResponse =
         httpRequestRaw(
             method = "GET",
@@ -286,6 +294,9 @@ internal object TorboxApiClient {
             body = body,
             allowLargeResponse = allowLargeResponse,
         )
+        if (response.status == 401 || response.status == 403) {
+            DebridKeyHealth.onAuthFailure(DebridProviders.TORBOX_ID, apiKey)
+        }
         return DebridApiResponse(
             status = response.status,
             body = response.decodeBody<T>(),
@@ -421,6 +432,29 @@ internal object PremiumizeApiClient {
     suspend fun validateApiKey(apiKey: String): Boolean {
         val response = accountInfo(apiKey.trim())
         return response.isSuccessful && response.body?.isSuccess == true
+    }
+
+    /**
+     * Like [validateApiKey], but tells a refused key from a request that just did not get through.
+     * Premiumize answers a dead key with HTTP 200 and `status: error`, so the body decides. Sent
+     * raw rather than through [request], whose auth-failure report would ask for this check again.
+     */
+    suspend fun checkApiKey(apiKey: String): DebridKeyVerdict {
+        val response = httpRequestRaw(
+            method = "GET",
+            url = "$BASE_URL/api/account/info",
+            headers = authHeaders(apiKey.trim()) + ("Accept" to "application/json"),
+            body = "",
+        )
+        return when {
+            response.status == 401 || response.status == 403 -> DebridKeyVerdict.Rejected
+            response.status !in 200..299 -> DebridKeyVerdict.Unknown
+            else -> when (response.decodeBody<PremiumizeAccountInfoDto>()?.isSuccess) {
+                true -> DebridKeyVerdict.Accepted
+                false -> DebridKeyVerdict.Rejected
+                null -> DebridKeyVerdict.Unknown
+            }
+        }
     }
 
     suspend fun startDeviceAuthorization(
@@ -570,6 +604,9 @@ internal object PremiumizeApiClient {
             headers = headers,
             body = body,
         )
+        if (response.status == 401 || response.status == 403) {
+            DebridKeyHealth.onAuthFailure(DebridProviders.PREMIUMIZE_ID, apiKey)
+        }
         return DebridApiResponse(
             status = response.status,
             body = response.decodeBody<T>(),

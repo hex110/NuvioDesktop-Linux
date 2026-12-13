@@ -988,7 +988,8 @@ const SUBTITLE_STYLE_PREDICTORS = {
   subtitleOutlineWidthDelta: (style, v) => ({ outlineWidth: clampInt((Number(style.outlineWidth) || 0) + v, 0, 6) }),
   subtitleShadowOffsetDelta: (style, v) => ({ shadowOffset: clampInt((Number(style.shadowOffset) || 0) + v, 0, 60) }),
   subtitleBlurDelta: (style, v) => ({ blur: clampInt((Number(style.blur) || 0) + v, 0, 10) }),
-  subtitleBottomOffsetDelta: (style, v) => ({ bottomOffset: clampInt((Number(style.bottomOffset) || 0) + v, 0, 200) }),
+  // Below 0 lowers subtitles to the bottom edge (SUBTITLE_BOTTOM_OFFSET_MIN in SubtitleAudioModels.kt).
+  subtitleBottomOffsetDelta: (style, v) => ({ bottomOffset: clampInt((Number(style.bottomOffset) || 0) + v, -10, 200) }),
   subtitleAssScaleDelta: (style, v) => ({ assScalePercent: clampInt((Number(style.assScalePercent) || 100) + v, 50, 250) }),
   subtitleAssStyleMode: (style, v) => {
     const mode = assStyleModes()[v];
@@ -3235,6 +3236,8 @@ const contextMenuItems = [
       { label: "Previous episode", textKey: "player_hud_previous_episode", action: "send:previousEpisode", youTube: false },
       { label: "Next episode", textKey: "player_hud_next_episode", action: "send:nextEpisode", youTube: false },
       { label: "Picture in picture", textKey: "player_hud_picture_in_picture", action: "send:pictureInPicture" },
+      // Repeats this file (mpv loop-file) and holds next-episode autoplay; until playback closes.
+      { label: "Loop", textKey: "player_hud_loop", action: "send:toggleLoop:0", toggleKey: "loopEnabled" },
     ],
   },
   {
@@ -8685,8 +8688,9 @@ document.querySelectorAll("[data-command]").forEach(button => {
       return;
     }
     if (command === "sources") {
-      // Live TV's Sources notch is the channel switcher's: same edge, same hover rule.
-      if (state.iptv) {
+      // Live TV's Sources notch is the channel switcher's: same edge, same hover rule. The Sources button itself only
+      // shows for an add-on channel with several streams, and opens the list of them (fork:live-tv-stream-picker).
+      if (state.iptv && button !== sourcesButton) {
         if (activeModal !== "iptvChannels") openIptvPanel(false);
         return;
       }
@@ -10455,8 +10459,9 @@ document.addEventListener("keydown", event => {
     if (state.iptv) send("iptvChannel", command === "iptvChannelUp" ? 1 : -1);
     return;
   }
-  // Live TV has no sources or episodes panels; their keys open the channel switcher instead.
-  if (state.iptv && (command === "keyboardOpenSources" || command === "keyboardOpenEpisodes")) {
+  // Live TV has no episodes panel, and Sources only for a channel with streams or copies to choose
+  // from; otherwise their keys open the channel switcher instead.
+  if (state.iptv && (command === "keyboardOpenEpisodes" || (command === "keyboardOpenSources" && !state.showSources))) {
     event.preventDefault();
     openIptvPanel(true);
     return;

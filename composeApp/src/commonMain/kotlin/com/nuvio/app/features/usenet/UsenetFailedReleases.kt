@@ -224,6 +224,14 @@ internal fun usenetUnavailable(error: Throwable): Boolean {
 internal fun usenetStreamFailure(diagnostics: JsonObject?): String? =
     runCatching { diagnostics?.get("streamFailure")?.jsonPrimitive?.contentOrNull }.getOrNull()?.takeIf { it.isNotBlank() }
 
+/**
+ * The engine's own error behind [usenetStreamFailure] ("invalid Usenet article or layout: article CRC
+ * mismatch"), for the log only. A damaged article has already been fetched a second time by then,
+ * from another provider when there is one; this says what the second answer was. Null if absent.
+ */
+internal fun usenetStreamFailureDetail(diagnostics: JsonObject?): String? =
+    runCatching { diagnostics?.get("streamFailureDetail")?.jsonPrimitive?.contentOrNull }.getOrNull()?.takeIf { it.isNotBlank() }
+
 /** A compressed 7z decoding its way to a read: how far it got and the offset it is heading for. */
 internal data class UsenetDecodeProgress(val decodedBytes: Long, val targetBytes: Long, val sizeBytes: Long)
 

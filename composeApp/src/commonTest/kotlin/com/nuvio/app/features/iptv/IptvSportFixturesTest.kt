@@ -6,6 +6,7 @@ import com.nuvio.app.features.livescores.LiveScoreCatalog
 import com.nuvio.app.features.livescores.LiveSport
 import com.nuvio.app.features.livescores.LiveTeam
 import com.nuvio.app.features.livescores.MatchPhase
+import com.nuvio.app.features.livescores.espnScoreboard
 import com.nuvio.app.features.livescores.parseEspnScoreboard
 import java.time.LocalDate
 import java.time.ZoneId
@@ -41,6 +42,21 @@ class IptvSportFixturesTest {
             IptvSportFixtureRules.scoreboardUrl(pl, day),
         )
         assertEquals(8, IptvSportFixtureRules.days(day).size)
+    }
+
+    @Test
+    fun `a college league asks for all of Division I, not ESPN's featured games`() {
+        val day = LocalDate.of(2026, 12, 5)
+        val ncaam = LiveScoreCatalog.byKey("ncaam")!!
+        assertEquals(
+            "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?dates=20261205&limit=500&groups=50",
+            IptvSportFixtureRules.scoreboardUrl(ncaam, day),
+        )
+        assertEquals("basketball/mens-college-basketball/scoreboard?groups=50", ncaam.espnScoreboard())
+        assertEquals("soccer/esp.1/scoreboard", LiveScoreCatalog.byKey("esp.1")!!.espnScoreboard())
+        // A college game is filed under its league, found by the id in ESPN's event uid.
+        assertEquals("ncaah", LiveScoreCatalog.forEspnLeague(LiveSport.IceHockey, "91")?.key)
+        assertEquals("usa.1", LiveScoreCatalog.forEspnLeague(LiveSport.Football, "770")?.key)
     }
 
     @Test

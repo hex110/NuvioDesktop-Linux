@@ -482,6 +482,7 @@ object BuiltInUsenet {
             title = title,
             originalTitle = names?.originalTitle?.takeIf { !it.equals(title, ignoreCase = true) },
             otherTitles = names?.alternativeTitles,
+            translatedTitles = names?.translatedTitles.orEmpty(),
             year = year,
             seasonYear = baseSeasonYear,
             seasonEndYear = baseSeasonEndYear,
@@ -612,6 +613,7 @@ object BuiltInUsenet {
             addonName = GROUP_NAME,
             addonId = GROUP_ID,
             streamType = "usenet",
+            audioLanguages = audioLanguages.toList(),
             behaviorHints = StreamBehaviorHints(
                 bingeGroup = bingeGroup(title, series),
                 videoSize = size.takeIf { it > 0 },
@@ -622,6 +624,8 @@ object BuiltInUsenet {
             usenetPassword = password,
             usenetSeason = searched?.first,
             usenetEpisode = searched?.second,
+            usenetIndexer = indexerName.takeIf { it.isNotBlank() },
+            usenetPublishedAt = publishedAt.takeIf { it > 0 },
         )
         return UsenetStreamFormat.format(
             raw,

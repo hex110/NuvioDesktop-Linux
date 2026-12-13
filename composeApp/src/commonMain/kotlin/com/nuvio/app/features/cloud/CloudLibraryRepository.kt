@@ -149,6 +149,46 @@ object CloudLibraryRepository {
     private var activeRefreshJob: Job? = null
     private var resolveNamesJob: Job? = null
     val uiState = _uiState.asStateFlow()
+    // Raised on a profile switch, under refreshLock: a listing started before it belongs to the previous
+    // profile's accounts, and cancelling alone does not stop one that has already returned from the network.
+    private var generation = 0
+
+    /**
+     * The incoming profile may use other debrid accounts. Called once its debrid settings are loaded and before the
+     * library publishes, which would otherwise show the previous profile's cloud files. A listing of the same
+     * accounts is kept; anything else is dropped, and read again now if a view had already asked for one.
+     */
+    fun onProfileChanged() {
+        val wasUsed = synchronized(refreshLock) {
+            val current = _uiState.value
+            val refreshing = current.isRefreshing || activeRefreshJob?.isActive == true
+            if (!refreshing && current.isLoaded && current.isEnabled &&
+                connectedCloudConnectionKeys() == loadedConnectionKeys &&
+                DebridSettingsRepository.snapshot().cloudLibraryWindow == loadedWindow
+            ) {
+                return
+            }
+            generation++
+            activeRefreshJob?.cancel()
+            activeRefreshJob = null
+            resolveNamesJob?.cancel()
+            resolveNamesJob = null
+            loadedConnectionKeys = emptyList()
+            loadedWindow = null
+            _uiState.value = CloudLibraryUiState()
+            refreshing || current.isLoaded
+        }
+        if (wasUsed) ensureLoaded()
+    }
+
+    private fun currentGeneration(): Int = synchronized(refreshLock) { generation }
+
+    /** Runs [publish] unless the profile changed since [startedIn]; false when it did. */
+    private fun publishIfCurrent(startedIn: Int, publish: () -> Unit): Boolean = synchronized(refreshLock) {
+        if (generation != startedIn) return@synchronized false
+        publish()
+        true
+    }
 
     fun ensureLoaded() {
         DebridSettingsRepository.ensureLoaded()
@@ -194,6 +234,7 @@ object CloudLibraryRepository {
                     providers = current.providers.map { it.copy(isLoading = true, errorMessage = null) },
                 )
             }
+            val startedIn = generation
             var launchedJob: Job? = null
             launchedJob = scope.launch {
                 try {
@@ -206,17 +247,22 @@ object CloudLibraryRepository {
                     } catch (error: Exception) {
                         if (error is CancellationException) throw error
                         CloudLibraryLog.e(error) { "refresh failed" }
-                        _uiState.update { current ->
-                            current.copy(
-                                isRefreshing = false,
-                                providers = current.providers.map { it.copy(isLoading = false, errorMessage = error.message) },
-                            )
+                        publishIfCurrent(startedIn) {
+                            _uiState.update { current ->
+                                current.copy(
+                                    isRefreshing = false,
+                                    providers = current.providers.map { it.copy(isLoading = false, errorMessage = error.message) },
+                                )
+                            }
                         }
                         return@launch
                     }
-                    loadedConnectionKeys = keysForThisRefresh
-                    loadedWindow = windowForThisRefresh
-                    _uiState.value = refreshed
+                    val published = publishIfCurrent(startedIn) {
+                        loadedConnectionKeys = keysForThisRefresh
+                        loadedWindow = windowForThisRefresh
+                        _uiState.value = refreshed
+                    }
+                    if (!published) return@launch
                     val connectionsOrWindowChanged =
                         connectedCloudConnectionKeys() != keysForThisRefresh ||
                             DebridSettingsRepository.snapshot().cloudLibraryWindow != windowForThisRefresh
@@ -248,6 +294,7 @@ object CloudLibraryRepository {
     private fun resolveDisplayNames(state: CloudLibraryUiState) {
         val names = state.filenameResolutionCandidateNames()
         if (names.isEmpty()) return
+        val startedIn = currentGeneration()
         resolveNamesJob?.cancel()
         resolveNamesJob = scope.launch {
             // The resolver caps how long one call waits and finishes the rest in the background, so
@@ -260,7 +307,7 @@ object CloudLibraryRepository {
                 if (resolved.size <= published) return@launch
                 published = resolved.size
                 // update(), not assignment: a playback URL may have been stored while we resolved.
-                _uiState.update { current -> current.withResolvedNames(resolved) }
+                if (!publishIfCurrent(startedIn) { _uiState.update { current -> current.withResolvedNames(resolved) } }) return@launch
             }
         }
     }
@@ -376,6 +423,7 @@ object CloudLibraryRepository {
         }.sortedBy { it.providerId }
 
     private suspend fun refreshNow(): CloudLibraryUiState {
+        val startedIn = currentGeneration()
         _uiState.update { current ->
             current.copy(
                 isEnabled = true,
@@ -384,10 +432,12 @@ object CloudLibraryRepository {
             )
         }
         val refreshed = store.refresh().carryResolvedNamesFrom(_uiState.value)
-        loadedConnectionKeys = connectedCloudConnectionKeys()
-        loadedWindow = DebridSettingsRepository.snapshot().cloudLibraryWindow
-        _uiState.value = refreshed
-        resolveDisplayNames(refreshed)
+        val published = publishIfCurrent(startedIn) {
+            loadedConnectionKeys = connectedCloudConnectionKeys()
+            loadedWindow = DebridSettingsRepository.snapshot().cloudLibraryWindow
+            _uiState.value = refreshed
+        }
+        if (published) resolveDisplayNames(refreshed)
         return refreshed
     }
 

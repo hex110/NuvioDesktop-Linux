@@ -1131,7 +1131,7 @@ private val languageTokenRegex = Regex("""[\p{L}]{2,20}""")
  * The language codes [advertisedAudioLanguages] accepts. Built once: it was rebuilt (every option
  * normalised) for each stream ranked, on the UI thread when Play picks a fallback (Nov 25).
  */
-private val SupportedAudioLanguageCodes: Set<String> by lazy {
+internal val SupportedAudioLanguageCodes: Set<String> by lazy {
     AvailableLanguageOptions
         .mapNotNull { option -> normalizeLanguageCode(option.code) }
         .map { it.substringBefore('-') }

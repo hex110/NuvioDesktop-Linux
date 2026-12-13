@@ -25,8 +25,23 @@ import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.trailer.HeroTrailerMetadataService
 import com.nuvio.app.features.trailer.TrailerPlaybackSource
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 
 private val log = Logger.withTag("HomeBasicTrailer")
+
+/**
+ * Whether a poster's hover preview card is open. Basic's hero auto-play holds while one is: it fired its full-screen
+ * trailer under a card that was opening (or playing its own trailer), which then stood down for it (Dec 7). A counter,
+ * as one card can open while the last is still closing.
+ */
+internal object HomeHoverPreviewState {
+    private val openCountFlow = kotlinx.coroutines.flow.MutableStateFlow(0)
+    /** How many cards are open; more than zero means one is. */
+    val openCount: kotlinx.coroutines.flow.StateFlow<Int> = openCountFlow
+
+    fun cardOpened() = openCountFlow.update { it + 1 }
+    fun cardClosed() = openCountFlow.update { (it - 1).coerceAtLeast(0) }
+}
 
 /**
  * Basic mode's hero trailer, hosted by the home screen rather than by the hero.
@@ -59,6 +74,7 @@ internal fun HomeBasicTrailerOverlay(
     val request by HomeHeroTrailerManualTrigger.requests.collectAsState(initial = null)
     val muted by HeroTrailerAudioState.muted.collectAsState()
     val volume by HeroTrailerAudioState.volume.collectAsState()
+    val hoverCardOpen = HomeHoverPreviewState.openCount.collectAsState().value > 0
 
     var subject by remember { mutableStateOf<MetaPreview?>(null) }
     var source by remember { mutableStateOf<TrailerPlaybackSource?>(null) }
@@ -90,6 +106,16 @@ internal fun HomeBasicTrailerOverlay(
 
     LaunchedEffect(enabled, covered) {
         if (!enabled || covered) stop()
+    }
+
+    // Nuvio minimised, hidden to the tray or behind another app: the full-screen trailer is put away, as the
+    // Adaptive hero's is (its reset effect keys on homeActive). Auto-play counts its delay again once Nuvio is back.
+    LaunchedEffect(homeActive) {
+        if (!homeActive && playing) {
+            log.i { "stopping: Home is not in front" }
+            stop()
+            onDismissed()
+        }
     }
 
     // Publishes "a trailer is showing" for the Escape mapping and the hover preview's stand-down.
@@ -137,11 +163,14 @@ internal fun HomeBasicTrailerOverlay(
         heroKey,
         heroOnScreen,
         homeActive,
+        hoverCardOpen,
         playerSettings.heroTvTrailerEnabled,
         playerSettings.heroTvTrailerDelaySeconds,
     ) {
         if (!enabled || !playerSettings.heroTvTrailerEnabled) return@LaunchedEffect
         if (!homeActive || !heroOnScreen || playing) return@LaunchedEffect
+        // Holds while a hover card is open (HomeHoverPreviewState); its delay starts over once the card closes.
+        if (hoverCardOpen) return@LaunchedEffect
         val item = heroItem ?: return@LaunchedEffect
         if (item.type == "collection") return@LaunchedEffect
         if (autoplaySpentKey == heroKey) return@LaunchedEffect

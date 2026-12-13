@@ -36,6 +36,24 @@ import kotlinx.coroutines.launch
 private val trailerSurfaceLog = Logger.withTag("HomeHeroTrailerSurface")
 
 /**
+ * Past this much playback a hero trailer is revealed even if Auto Crop has not settled: one that opens on dark studio
+ * logos can take several seconds to give four judgeable frames, and the artwork should not sit there that long.
+ */
+private const val HERO_TRAILER_CROP_WAIT_CAP_MS = 3_000L
+
+/**
+ * The hero trailer's reveal waits for its quick Auto Crop (about four frames 400 ms apart), so the video appears already
+ * cropped to fill the hero; before this it was revealed at 150 ms and zoomed in a second and a half later. Shared with
+ * the Details hero ([com.nuvio.app.features.details.components.HeroTrailerPlayerSurface]).
+ */
+internal fun heroTrailerCropReady(controller: NativePlayerController, positionMs: Long): Boolean {
+    if (controller.isAutoCropSettled()) return true
+    if (positionMs < HERO_TRAILER_CROP_WAIT_CAP_MS) return false
+    trailerSurfaceLog.i { "auto crop not settled by ${positionMs}ms; revealing uncropped" }
+    return true
+}
+
+/**
  * Desktop TV-mode home hero trailer. Reuses the native mpv player surface
  * ([NativePlayerHost] + [NativePlayerController]) directly — without the full-screen
  * player's keyboard dispatcher, launch shield or HDR pipeline — and drives the controls
@@ -350,12 +368,15 @@ actual fun HomeHeroTrailerSurface(
             // A first paint can be a static startup frame while mpv is still buffering.
             // Reveal only once playback is genuinely advancing, keeping the artwork visible
             // through that otherwise noticeable frozen-frame interval.
+            // It also waits for Auto Crop to settle, so the trailer appears already cropped to fill the hero instead
+            // of showing its bars and zooming in ~1.5 s later (see heroTrailerCropReady).
             if (
                 playWhenReady &&
                 firstPaintComplete &&
                 !readyReported &&
                 snapshot.isPlaying &&
-                snapshot.positionMs >= 150L
+                snapshot.positionMs >= 150L &&
+                heroTrailerCropReady(controller, snapshot.positionMs)
             ) {
                 readyReported = true
                 trailerSurfaceLog.i { "playback moving; reveal at ${snapshot.positionMs}ms" }
@@ -397,7 +418,7 @@ actual fun HomeHeroTrailerSurface(
     }
 }
 
-private fun Color.toHeroTrailerHex(): String {
+internal fun Color.toHeroTrailerHex(): String {
     fun channel(value: Float): String =
         (value * 255f).toInt().coerceIn(0, 255).toString(16).padStart(2, '0')
     return "#${channel(red)}${channel(green)}${channel(blue)}"

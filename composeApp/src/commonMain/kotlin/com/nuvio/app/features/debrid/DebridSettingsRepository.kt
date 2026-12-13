@@ -22,7 +22,14 @@ object DebridSettingsRepository {
 
     private var hasLoaded = false
     private var hasPublishedOnce = false
+    // What the user chose for link resolving, kept apart from whether it can run. Losing the last
+    // resolver key used to save "off" over the choice, so disconnecting a provider to fix its key
+    // left link resolving off after the new key went in (2026-12-07: Torbox reconnected, season
+    // packs gone until the switch was found). The choice now outlives the key; [enabled] follows it.
+    private var enabledChoice = false
     private var enabled = false
+    // Likewise the resolver the user picked: a provider without a key is skipped, not forgotten.
+    private var preferredResolverChoice = ""
     private var cloudLibraryEnabled = true
     private var cloudLibraryWindow = DebridCloudLibraryWindow.DEFAULT
     private var providerApiKeys = emptyMap<String, String>()
@@ -70,7 +77,8 @@ object DebridSettingsRepository {
     fun setEnabled(value: Boolean) {
         ensureLoaded()
         if (value && !hasResolverProvider()) return
-        if (enabled == value) return
+        if (enabled == value && enabledChoice == value) return
+        enabledChoice = value
         enabled = value
         publish()
         DebridSettingsStorage.saveEnabled(value)
@@ -107,8 +115,8 @@ object DebridSettingsRepository {
         } else {
             providerApiKeys + (provider.id to normalized)
         }
-        normalizePreferredResolverProviderId(save = true)
-        disableIfNoResolver()
+        normalizePreferredResolverProviderId()
+        applyEnabledChoice()
         publish()
         DebridSettingsStorage.saveProviderApiKey(provider.id, normalized)
     }
@@ -131,7 +139,8 @@ object DebridSettingsRepository {
         val next = connectedResolverProviderIds()
             .firstOrNull { it == normalized }
             ?: connectedResolverProviderIds().firstOrNull().orEmpty()
-        if (preferredResolverProviderId == next) return
+        if (preferredResolverProviderId == next && preferredResolverChoice == next) return
+        preferredResolverChoice = next
         preferredResolverProviderId = next
         publish()
         DebridSettingsStorage.savePreferredResolverProviderId(next)
@@ -258,11 +267,9 @@ object DebridSettingsRepository {
         )
     }
 
-    private fun disableIfNoResolver() {
-        if (!hasResolverProvider()) {
-            enabled = false
-            DebridSettingsStorage.saveEnabled(false)
-        }
+    /** On only when chosen and a resolver key is there to run it; never writes the choice. */
+    private fun applyEnabledChoice() {
+        enabled = enabledChoice && hasResolverProvider()
     }
 
     private fun hasCloudLibraryProvider(): Boolean =
@@ -282,19 +289,14 @@ object DebridSettingsRepository {
             providerApiKeys[provider.id].orEmpty().isNotBlank()
         }.map { it.id }
 
-    private fun normalizePreferredResolverProviderId(save: Boolean = false) {
-        val providerId = DebridProviders.byId(preferredResolverProviderId)?.id.orEmpty()
+    /** The chosen resolver when it has a key, else the first that does; never writes the choice. */
+    private fun normalizePreferredResolverProviderId() {
+        val providerId = DebridProviders.byId(preferredResolverChoice)?.id.orEmpty()
         val connectedResolverIds = connectedResolverProviderIds()
-        val normalized = if (providerId in connectedResolverIds) {
+        preferredResolverProviderId = if (providerId in connectedResolverIds) {
             providerId
         } else {
             connectedResolverIds.firstOrNull().orEmpty()
-        }
-        if (preferredResolverProviderId != normalized) {
-            preferredResolverProviderId = normalized
-            if (save) {
-                DebridSettingsStorage.savePreferredResolverProviderId(normalized)
-            }
         }
     }
 
@@ -308,12 +310,13 @@ object DebridSettingsRepository {
                     ?.let { apiKey -> provider.id to apiKey }
             }
             .toMap()
-        preferredResolverProviderId = DebridSettingsStorage.loadPreferredResolverProviderId()
+        preferredResolverChoice = DebridSettingsStorage.loadPreferredResolverProviderId()
             ?.let(DebridProviders::byId)
             ?.id
             .orEmpty()
-        normalizePreferredResolverProviderId(save = true)
-        enabled = (DebridSettingsStorage.loadEnabled() ?: false) && hasResolverProvider()
+        normalizePreferredResolverProviderId()
+        enabledChoice = DebridSettingsStorage.loadEnabled() ?: false
+        applyEnabledChoice()
         cloudLibraryEnabled = DebridSettingsStorage.loadCloudLibraryEnabled() ?: true
         cloudLibraryWindow = enumValueOrDefault(
             DebridSettingsStorage.loadCloudLibraryWindow(),

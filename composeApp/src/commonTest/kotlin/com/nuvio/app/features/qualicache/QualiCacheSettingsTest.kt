@@ -18,6 +18,19 @@ class QualiCacheSettingsTest {
     }
 
     @Test
+    fun baseUrlNormalizationKeepsOnlyTheAddressFromPastedText() {
+        assertEquals(
+            "https://quality.myaio.xyz",
+            normalizeBaseUrl(
+                "https://quality.myaio.xyz\n2. New option to attempt to resolve catalogs such as AIOStreams",
+            ),
+        )
+        assertEquals("https://quality.example", normalizeBaseUrl("Server: https://quality.example/ (public)"))
+        assertEquals("http://qualicache:8000", normalizeBaseUrl("  qualicache:8000\r\n"))
+        assertEquals("", normalizeBaseUrl(" \n "))
+    }
+
+    @Test
     fun legacyMinimumTrustQueryCanBeMigrated() {
         assertEquals(
             QualiCacheMinimumTrust.LOW,

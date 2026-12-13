@@ -36,12 +36,25 @@ func permanentStreamFailure(err error) string {
 	}
 }
 
+// damagedArticle reports a body that arrived but is wrong (CRC, yEnc framing,
+// a short or changed payload): Store.fetch asks for it once more before it
+// counts, since another provider or another transfer usually has it intact.
+func damagedArticle(err error) bool {
+	return errors.Is(err, errInvalidArticle) || errors.Is(err, nntppool.ErrCRCMismatch) || errors.Is(err, nntppool.ErrInvalidYEnc)
+}
+
 type streamFailure struct {
-	mu   sync.Mutex
-	kind string
+	mu     sync.Mutex
+	kind   string
+	detail string // the error behind kind, for the app's log
 }
 
 func (f *streamFailure) get() string { f.mu.Lock(); defer f.mu.Unlock(); return f.kind }
+func (f *streamFailure) getDetail() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.detail
+}
 func (f *streamFailure) record(err error) {
 	kind := permanentStreamFailure(err)
 	if kind == "" {
@@ -50,6 +63,7 @@ func (f *streamFailure) record(err error) {
 	f.mu.Lock()
 	if f.kind == "" {
 		f.kind = kind
+		f.detail = err.Error()
 	}
 	f.mu.Unlock()
 }

@@ -121,7 +121,10 @@ fun MetaPreview.toLibraryItem(savedAtEpochMs: Long): LibraryItem =
     )
 
 fun LocalMediaItem.toLibraryItem(): LibraryItem {
-    val animeIds = AnimeIdMappingRepository.entryForNativeIds(kitsu = kitsuId, mal = malId)
+    // Never loads the anime index: Library rows are built on the UI thread too. LibraryRepository
+    // republishes once the index lands, which fills these in.
+    val animeIds = if (kitsuId == null && malId == null) null
+    else AnimeIdMappingRepository.entryForNativeIdsIfLoaded(kitsu = kitsuId, mal = malId)
     return LibraryItem(
         id = contentId,
         type = contentType,

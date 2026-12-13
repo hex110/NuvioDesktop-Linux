@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -50,7 +51,6 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
         P2pSettingsRepository.ensureLoaded()
         P2pSettingsRepository.uiState
     }.collectAsStateWithLifecycle()
-    val p2pStreamingState by P2pStreamingEngine.state.collectAsStateWithLifecycle()
     val metaScreenSettingsUiState by remember {
         MetaScreenSettingsRepository.ensureLoaded()
         MetaScreenSettingsRepository.uiState
@@ -82,6 +82,10 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
         }
     }
     runtime.args = args
+    // fork:p2p-player-recompose - see playerScreenP2pState.
+    val p2pStreamingState by remember(runtime) {
+        playerScreenP2pState(P2pStreamingEngine.state, snapshotFlow { runtime.showsLiveP2pStats() })
+    }.collectAsStateWithLifecycle(P2pStreamingEngine.state.value)
 
     BoxWithConstraints(
         modifier = args.modifier

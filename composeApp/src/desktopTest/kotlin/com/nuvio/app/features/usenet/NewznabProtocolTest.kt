@@ -319,6 +319,72 @@ class NewznabProtocolTest {
             kept(UsenetSearchRequest(title = "1917", year = 2019, otherTitles = emptyList()), "1917.2019.1080p"))
     }
 
+    @Test fun `translated titles keep foreign releases of a movie found by id`() {
+        val towers = UsenetSearchRequest(imdbId = "tt0167261", title = "The Lord of the Rings: The Two Towers", year = 2002, otherTitles = emptyList())
+        val german = UsenetRelease("Der.Herr.der.Ringe.Die.zwei.Tuerme.2002.German.DL.1080p", "url")
+        assertEquals(emptyList<UsenetRelease>(), NewznabProtocol.idResultsOf(towers, listOf(german)))
+        assertEquals(listOf(german), NewznabProtocol.idResultsOf(
+            towers.copy(translatedTitles = listOf("Der Herr der Ringe - Die zwei Türme")), listOf(german)))
+    }
+
+    @Test fun `indexer ids and languages are read, repeated ones included`() {
+        val releases = NewznabProtocol.releases("""
+            <rss xmlns:n="urn:newznab"><channel>
+              <item><title>Movie.2020.2160p</title><link>/one</link>
+                <n:attr name="imdb" value="tt0012345"/><n:attr name="imdbid" value="12345"/>
+                <n:attr name="tvdb" value="0"/><n:attr name="tmdbid" value="55"/><n:attr name="tmdb" value="56"/>
+                <n:attr name="language" value="Japanese, ENG"/><n:attr name="language" value="Portuguese (BR)"/>
+              </item>
+              <item><title>Release.English</title><link>/two</link><n:attr name="language" value="Unknown"/></item>
+              <item><title>Release</title><link>/three</link><n:attr name="language" value="Multi Audio"/></item>
+            </channel></rss>
+        """.trimIndent(), indexer).releases
+        assertEquals(12345L, releases[0].imdbId)
+        assertNull(releases[0].tvdbId)
+        assertNull(releases[0].tmdbId) // Two different ones: neither is trusted.
+        assertEquals(setOf("ja", "en", "pt-br"), releases[0].audioLanguages)
+        assertEquals(emptySet<String>(), releases[1].audioLanguages)
+        assertEquals(setOf("multi"), releases[2].audioLanguages)
+    }
+
+    @Test fun `a title result filed under another title's id is dropped`() {
+        val movie = UsenetSearchRequest(title = "The Perfect Lie", imdbId = "tt00123", tmdbId = "456")
+        val exact = UsenetRelease("The.Perfect.Lie.1080p", "url")
+        val accepted = listOf(exact, exact.copy(imdbId = 123), exact.copy(tvdbId = 789))
+        val conflicting = listOf(exact.copy(imdbId = 999), exact.copy(imdbId = 123, tmdbId = 999))
+        assertEquals(accepted, NewznabProtocol.withoutConflictingIds(movie, accepted + conflicting))
+        // An anime's seasons can have IMDb and TMDB entries of their own: only TVDB's is compared.
+        val anime = movie.copy(series = true, tvdbId = "7", anime = UsenetAnimeNumbering(entryEpisode = 1))
+        assertEquals(listOf(exact.copy(imdbId = 999)),
+            NewznabProtocol.withoutConflictingIds(anime, listOf(exact.copy(imdbId = 999), exact.copy(tvdbId = 8))))
+    }
+
+    @Test fun `explicit episode labels never turn a single episode into a season pack`() {
+        val show = UsenetSearchRequest(title = "House", series = true, season = 1, episode = 3)
+        for (name in listOf("House.Season.1.Episode.4.1080p", "House_S01_Ep04_720p", "House_Season_1_Episode_04", "House-Season-1-Episode-4")) {
+            val release = UsenetRelease(name, "url")
+            assertTrue(name, release.packSeasons.isEmpty())
+            for (byId in listOf(true, false)) {
+                assertFalse(name, NewznabProtocol.matches(release, show, byId))
+                assertTrue(name, NewznabProtocol.matches(release, show.copy(episode = 4), byId))
+            }
+        }
+        fun holds(name: String) = NewznabProtocol.matches(UsenetRelease(name, "url"), show, idSearch = false)
+        assertTrue(holds("House.Season.1.Episode.2-Episode.4.1080p"))
+        assertTrue(holds("House.Season.1.Episodes.2-4.1080p"))
+        assertTrue(holds("House Season 1 Episodes 2 to 4 1080p"))
+        assertTrue(holds("House Season 1 Episodes 2 and 3 1080p"))
+        assertFalse(holds("House Season 1 Episodes 2 & 4 1080p"))
+        assertFalse(holds("House.Season.1.Episode.2.Episode.4.1080p"))
+        assertTrue(holds("House.Season.1.Complete.1080p"))
+    }
+
+    @Test fun `rarer resolutions need their p so an episode number is not one`() {
+        assertEquals(1440, UsenetRelease("Movie.2020.1440p", "url").resolution)
+        assertEquals(576, UsenetRelease("Movie.2000.576i.DVD", "url").resolution)
+        assertEquals(1080, UsenetRelease("[Group] Show - 240 [1080p]", "url").resolution)
+    }
+
     @Test fun `full disc releases are recognised and hidden unless allowed`() {
         listOf("The.Drama.2026.COMPLETE.UHD.BLURAY-GRP", "Movie.2020.Complete.Bluray-GRP", "Movie 2020 BD50",
             "Movie.2020.1080p.BDMV.AVC.DTS-HD.MA", "Movie.2020.DVD9-GRP", "Movie.2020.ISO", "[Movie 2020 BD25]",

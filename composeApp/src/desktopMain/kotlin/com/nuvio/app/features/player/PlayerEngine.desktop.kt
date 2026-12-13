@@ -59,6 +59,7 @@ import com.nuvio.app.features.screensaver.DesktopScreensaver
 import com.nuvio.app.features.player.desktop.NativePlayerHost
 import com.nuvio.app.features.player.desktop.PlaybackRedirectResolution
 import com.nuvio.app.features.player.desktop.PlaybackRedirectResolver
+import com.nuvio.app.features.player.desktop.PlaybackUserAgentFallback
 import com.nuvio.app.features.player.desktop.SeekRateLimitRecovery
 import com.nuvio.app.features.player.desktop.SeekThumbnailRateLimitGate
 import com.nuvio.app.features.player.desktop.TorBoxNodeHop
@@ -667,9 +668,13 @@ private fun NativePlayerSurface(
                 PlayerShortcutAction.ToggleSpeed -> controller.dispatchKeyboardShortcut("keyboardSpeedToggle", 1.0)
                 PlayerShortcutAction.NextSubtitle -> controller.dispatchKeyboardShortcut("keyboardNextSubtitle", 1.0)
                 PlayerShortcutAction.NextAudio -> controller.dispatchKeyboardShortcut("keyboardNextAudio", 1.0)
-                // Live TV has no sources or episodes panel: these keys (and the pad's RB/LB) open the
-                // channel switcher, which the D-pad then drives like the episodes panel.
-                PlayerShortcutAction.OpenSources -> if (com.nuvio.app.features.iptv.IptvPlaybackSession.active.value != null) {
+                // Live TV has no episodes panel, and Sources only for a channel with streams or copies to
+                // choose from: otherwise these keys (and the pad's RB/LB) open the channel switcher, which
+                // the D-pad then drives like the episodes panel.
+                PlayerShortcutAction.OpenSources -> if (
+                    com.nuvio.app.features.iptv.IptvPlaybackSession.active.value != null &&
+                    !com.nuvio.app.features.iptv.IptvPlaybackSession.hasSourceChoices()
+                ) {
                     controller.openKeyboardPanel("iptvChannels")
                 } else {
                     controller.openKeyboardPanel("sources")
@@ -825,20 +830,25 @@ private fun NativePlayerSurface(
                     }",
             )
         }
+        // What mpv was last given to open, and with which headers (see tryOtherUserAgent).
+        var lastOpened: Pair<String, Map<String, String>>? = null
         fun attachWith(
             playbackUrl: String,
             positionMs: Long,
             progressFraction: Float,
             tracePlaybackStart: Boolean,
+            headers: Map<String, String>? = null,
             onError: (String?) -> Unit,
         ) {
             // The subtitle-timeline index reads the same file; it follows this link, not the resolver.
             PlaybackRedirectResolver.noteOpened(sourceUrl, playbackUrl)
+            val sentHeaders = headers ?: PlaybackUserAgentFallback.headersFor(playbackUrl, playbackHeaders)
+            lastOpened = playbackUrl to sentHeaders
             controller.attach(
                 tracePlaybackStart = tracePlaybackStart,
                 sourceUrl = playbackUrl,
                 sourceAudioUrl = sourceAudioUrl,
-                sourceHeaders = playbackHeaders,
+                sourceHeaders = sentHeaders,
                 mediaTitle = preferredMpvMediaTitle(
                     streamTitle = playerControlsState.streamTitle,
                     streamFilename = playerControlsState.streamFilename,
@@ -893,6 +903,8 @@ private fun NativePlayerSurface(
         // The one delayed reopen spent on a 429 at open from a host that had just answered the
         // redirect probe (see tryRetryAtOpen).
         var openRetryUsed = false
+        // The link opened again with another User-Agent (see tryOtherUserAgent), once per source.
+        var userAgentRetryUrl: String? = null
         val onSurfaceError = object : (String?) -> Unit {
             override fun invoke(message: String?) {
                 if (SeekRateLimitRecovery.isRateLimited(message)) {
@@ -927,6 +939,10 @@ private fun NativePlayerSurface(
                     current?.pinned == true &&
                     !pinnedLinkRefreshUsed &&
                     looksLikeExpiredPinnedLink(message)
+                // A 403 can mean either. A link resolved just now has not expired, so there the User-Agent
+                // goes first; an older one (warmed, or kept from an earlier open) is resolved again first.
+                val refreshFirst = refreshable && current!!.ageMs() > PINNED_LINK_FRESH_MS
+                if (!refreshFirst && tryOtherUserAgent(message)) return
                 if (!refreshable) {
                     latestOnError.value(message)
                     return
@@ -936,8 +952,9 @@ private fun NativePlayerSurface(
                 surfaceScope.launch {
                     val fresh = PlaybackRedirectResolver.resolve(sourceUrl, playbackHeaders)
                     if (attachedAttemptId.value != playbackAttemptId) return@launch
-                    if (!fresh.pinned || fresh.playbackUrl == current.playbackUrl) {
-                        latestOnError.value(message)
+                    if (!fresh.pinned || fresh.playbackUrl == current!!.playbackUrl) {
+                        // The same link again: it had not expired.
+                        if (!refreshFirst || !retryErrorHandler.tryOtherUserAgent(message)) latestOnError.value(message)
                         return@launch
                     }
                     redirectResolutions[sourceUrl] = fresh
@@ -954,6 +971,40 @@ private fun NativePlayerSurface(
                         onError = retryErrorHandler,
                     )
                 }
+            }
+
+            /**
+             * A host that refuses the open itself with 403 or 428 may only be refusing a browser's
+             * User-Agent ([PlaybackUserAgentFallback]): the same link is opened once more with the
+             * other one. Not after the first frame, which that User-Agent was served.
+             */
+            fun tryOtherUserAgent(message: String?): Boolean {
+                if (startedAttemptId.value == playbackAttemptId) return false
+                userAgentRetryUrl?.let { retried ->
+                    PlaybackUserAgentFallback.forget(retried)
+                    return false
+                }
+                if (!PlaybackUserAgentFallback.isRejection(message)) return false
+                val (url, sent) = lastOpened ?: return false
+                val retryHeaders = PlaybackUserAgentFallback.retryHeaders(url, sent, playbackHeaders) ?: return false
+                userAgentRetryUrl = url
+                val handler = this
+                surfaceScope.launch {
+                    if (attachedAttemptId.value != playbackAttemptId) return@launch
+                    BingeAdvanceLog.i {
+                        "desktop reopening with another User-Agent attemptId=$playbackAttemptId" +
+                            " host=${PlaybackRedirectResolver.hostOf(url)} after: $message"
+                    }
+                    attachWith(
+                        playbackUrl = url,
+                        positionMs = initialPositionMs,
+                        progressFraction = initialProgressFraction ?: 0f,
+                        tracePlaybackStart = false,
+                        headers = retryHeaders,
+                        onError = handler,
+                    )
+                }
+                return true
             }
 
             /**
@@ -2333,6 +2384,9 @@ private val EXPIRED_PINNED_LINK_STATUS =
 
 private fun looksLikeExpiredPinnedLink(message: String): Boolean =
     EXPIRED_PINNED_LINK_STATUS.containsMatchIn(message)
+
+/** A pinned link resolved within this long has not expired, whatever its host answers. */
+private const val PINNED_LINK_FRESH_MS = 60_000L
 
 private const val PLAYER_BADGES_POLL_MS = 2_000L
 /** How long the play/pause key is held before it means 2x rather than pause. */

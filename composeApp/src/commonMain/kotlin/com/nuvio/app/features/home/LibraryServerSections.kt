@@ -1,6 +1,7 @@
 package com.nuvio.app.features.home
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.catalog.CatalogTarget
 import com.nuvio.app.features.servers.ServerCatalog
 import com.nuvio.app.features.servers.serverFailure
 import kotlinx.coroutines.CancellationException
@@ -20,7 +21,7 @@ internal suspend fun loadLibraryServerSections(): List<HomeCatalogSection> = cor
             try {
                 ServerCatalog.librarySection(ref, LIBRARY_SERVER_SHELF_LIMIT)
                     .takeIf { it.items.isNotEmpty() }
-                    ?.copy(key = "library_server_${ref.connection.id}_${ref.library.id}")
+                    ?.copy(key = "$LIBRARY_SERVER_ROW_KEY_PREFIX${ref.connection.id}_${ref.library.id}")
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
@@ -31,4 +32,35 @@ internal suspend fun loadLibraryServerSections(): List<HomeCatalogSection> = cor
     }.awaitAll().filterNotNull()
 }
 
+internal fun HomeCatalogSection.isLibraryServerRow(): Boolean = key.startsWith(LIBRARY_SERVER_ROW_KEY_PREFIX)
+
+/**
+ * [section] with the server's next page added (titles it already shows are not repeated), or null
+ * when there is nothing more to read or the read failed. HomeScreen stops a failed row where it is;
+ * it is read afresh the next time the Library's server rows reload.
+ */
+internal suspend fun loadMoreLibraryServerSection(section: HomeCatalogSection): HomeCatalogSection? {
+    val target = section.target as? CatalogTarget.Server ?: return null
+    val skip = section.nextSkip ?: return null
+    val page = try {
+        ServerCatalog.page(target, skip = skip, limit = LIBRARY_SERVER_PAGE_SIZE)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        Logger.withTag("LibraryServers").w { "${section.title} page at $skip: ${error.serverFailure()}" }
+        return null
+    }
+    val shown = section.items.mapTo(HashSet()) { "${it.type}:${it.id}" }
+    val added = page.items.filter { shown.add("${it.type}:${it.id}") }
+    return section.copy(
+        items = section.items + added,
+        availableItemCount = section.availableItemCount + page.rawItemCount,
+        hasMore = page.nextSkip != null,
+        nextSkip = page.nextSkip,
+        isLoadingMore = false,
+    )
+}
+
 private const val LIBRARY_SERVER_SHELF_LIMIT = 18
+private const val LIBRARY_SERVER_PAGE_SIZE = 40
+private const val LIBRARY_SERVER_ROW_KEY_PREFIX = "library_server_"

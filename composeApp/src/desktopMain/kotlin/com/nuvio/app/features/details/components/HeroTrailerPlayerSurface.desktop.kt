@@ -271,7 +271,9 @@ actual fun HeroTrailerPlayerSurface(
                 (firstPaintComplete || hasPaintedOnce) &&
                 !readyReported &&
                 snapshot.isPlaying &&
-                snapshot.positionMs >= 150L
+                snapshot.positionMs >= 150L &&
+                // Appear already cropped rather than zoom in once Auto Crop settles.
+                com.nuvio.app.features.home.components.heroTrailerCropReady(controller, snapshot.positionMs)
             ) {
                 readyReported = true
                 // The page's blackout first, then the trailer. The trailer is a heavyweight panel that

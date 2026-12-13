@@ -5,6 +5,8 @@ import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.OutputStreamWriter
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -56,6 +58,18 @@ internal class CompactImageDiskCache(
     private var totalSize = 0L
     private var redundantOpCount = 0
     private var journalWriter: OutputStreamWriter? = null
+
+    /**
+     * Journal lines not yet worth a write of their own (`READ`s), held here rather than in
+     * [journalWriter]. The writer's buffers hand bytes to the file whenever they fill, wherever the
+     * cut falls, and nothing flushes them at exit: a journal ending in half a line was the result,
+     * and replay then threw the whole cache away (2026-12-06: posters, logos and GIFs blank after a
+     * restart, the cache 1,103 MB one launch and 119 MB the next). Only whole lines leave here.
+     */
+    private val pendingLines = StringBuilder()
+
+    /** This open found lines it could not read, or no journal it could use: files may be unlisted. */
+    private var journalDamagedOnOpen = false
 
     // Parallel slot arrays (slot 0..allocatedSlots-1).
     private var k0 = LongArray(InitialCapacity)
@@ -236,8 +250,10 @@ internal class CompactImageDiskCache(
                 if (needsJournalRebuild() || journalHeaderStale || hasJournalErrors) rebuildJournalLocked()
                 return
             }
-            // Corrupt journal: reset in-memory index and start fresh without touching entry files.
+            // Unusable journal (not Coil's header): reset the index without touching entry files.
+            // ImageCacheOrphanSweep puts those files back in the index.
             resetIndexLocked()
+            journalDamagedOnOpen = true
         }
         rebuildJournalLocked()
     }
@@ -261,11 +277,33 @@ internal class CompactImageDiskCache(
             }
             journalHeaderStale = appVersion != AppVersionText
 
-            while (true) {
-                val line = reader.readLine() ?: break
-                if (line.isEmpty()) continue
-                lineCount++
-                parseJournalLineLocked(line, dirtySlots)
+            // One bad line costs that line, not the cache. A journal cut off mid-line (an exit
+            // while the last write was in flight) can end in something that still parses, such as
+            // a CLEAN with half its length, so a last line with no newline is never trusted.
+            val endsMidLine = journalEndsMidLine()
+            var skipped = 0
+            var line = reader.readLine()
+            while (line != null) {
+                val following = reader.readLine()
+                if (line.isNotEmpty()) {
+                    lineCount++
+                    if (following == null && endsMidLine) {
+                        skipped++
+                    } else {
+                        try {
+                            parseJournalLineLocked(line, dirtySlots)
+                        } catch (_: IOException) {
+                            skipped++
+                        }
+                    }
+                }
+                line = following
+            }
+            if (skipped > 0) {
+                // Rewritten from the index straight after this replay, so the next append starts
+                // on a line of its own instead of being glued to the broken one.
+                hasJournalErrors = true
+                journalDamagedOnOpen = true
             }
         }
 
@@ -437,21 +475,127 @@ internal class CompactImageDiskCache(
     private fun closeJournalWriterLocked() {
         journalWriter?.let { writer ->
             runCatching {
+                writer.append(pendingLines)
                 writer.flush()
                 writer.close()
             }
         }
+        pendingLines.setLength(0)
         journalWriter = null
     }
 
+    /**
+     * [flush] false only queues [line] in [pendingLines]; they go to the file together, as whole
+     * lines, once enough have built up or with the next line that is flushed.
+     */
     private fun writeJournalLine(line: String, flush: Boolean) {
         val writer = journalWriter ?: return
+        pendingLines.append(line)
+        if (!flush && pendingLines.length < PendingJournalChars) return
         try {
-            writer.write(line)
-            if (flush) writer.flush()
+            writer.append(pendingLines)
+            writer.flush()
         } catch (_: IOException) {
             hasJournalErrors = true
+        } finally {
+            pendingLines.setLength(0)
         }
+    }
+
+    private fun journalEndsMidLine(): Boolean = runCatching {
+        FileChannel.open(journalFile, StandardOpenOption.READ).use { channel ->
+            val size = channel.size()
+            if (size == 0L) return@use false
+            val last = ByteBuffer.allocate(1)
+            channel.read(last, size - 1)
+            last.get(0) != '\n'.code.toByte()
+        }
+    }.getOrDefault(false)
+
+    /** Hands queued `READ` lines to the file now; for app exit, which never calls [shutdown]. */
+    internal fun flushJournal() {
+        synchronized(lock) {
+            if (closed || !initialized || pendingLines.isEmpty()) return
+            val writer = journalWriter ?: return
+            try {
+                writer.append(pendingLines)
+                writer.flush()
+            } catch (_: IOException) {
+                hasJournalErrors = true
+            } finally {
+                pendingLines.setLength(0)
+            }
+        }
+    }
+
+    /** Whether this open had to skip journal lines or start without the journal; opens it if needed. */
+    internal val journalWasDamaged: Boolean
+        get() = synchronized(lock) {
+            ensureInitialized()
+            journalDamagedOnOpen
+        }
+
+    /** Whether the index has an entry (in any state) for the 64-character hex name [hex]. */
+    internal fun lists(hex: String): Boolean = synchronized(lock) {
+        ensureInitialized()
+        val (h0, h1, h2, h3) = parseHexKey(hex) ?: return false
+        findSlot(h0, h1, h2, h3) != None
+    }
+
+    /**
+     * Puts entries whose files are on disk but which the index does not list back in it, as its
+     * oldest entries (first to go when the cache is full), then trims to size. Files of a key the
+     * index already has, or that have gone in the meantime, are left alone. Returns how many came back.
+     *
+     * Such files are what an unreadable journal left behind: before 2026-12-06 one torn line reset a
+     * whole shard, and the files it listed stayed on disk, unlisted, never served and never counted
+     * against the size limit (183,000 files on disk against 2,050 listed entries on the PC this was
+     * found on). See [ImageCacheOrphanSweep].
+     */
+    internal fun adoptOrphans(hexes: List<String>): Int {
+        var adopted = 0
+        for (batch in hexes.chunked(OrphanBatchSize)) {
+            // Sizes are read outside the lock: this is thousands of file lookups.
+            val sized = batch.mapNotNull { hex ->
+                runCatching {
+                    Triple(hex, Files.size(entryDir.resolve("$hex.0")), Files.size(entryDir.resolve("$hex.1")))
+                }.getOrNull()
+            }
+            synchronized(lock) {
+                if (closed) return adopted
+                ensureInitialized()
+                for ((hex, meta, data) in sized) {
+                    val (h0, h1, h2, h3) = parseHexKey(hex) ?: continue
+                    if (findSlot(h0, h1, h2, h3) != None) continue
+                    val slot = allocateSlot(h0, h1, h2, h3)
+                    insertBucket(slot, h0)
+                    prependToLru(slot)
+                    liveCount++
+                    metaLen[slot] = meta
+                    dataLen[slot] = data
+                    totalSize += meta + data
+                    flags[slot] = (FlagOccupied or FlagReadable).toByte()
+                    adopted++
+                }
+            }
+        }
+        if (adopted > 0) {
+            synchronized(lock) {
+                if (closed) return adopted
+                trimToSizeLocked()
+                // One rewrite in LRU order rather than a CLEAN line each: an appended CLEAN would
+                // make every adopted entry the newest on the next replay.
+                rebuildJournalLocked()
+            }
+        }
+        return adopted
+    }
+
+    private fun parseHexKey(hex: String): List<Long>? {
+        if (hex.length != 64) return null
+        return runCatching {
+            listOf(parseHexLong(hex, 0), parseHexLong(hex, 16), parseHexLong(hex, 32), parseHexLong(hex, 48))
+        }.getOrNull()
     }
 
     private fun needsJournalRebuild(): Boolean =
@@ -676,6 +820,18 @@ internal class CompactImageDiskCache(
         flags = flags.copyOf(newCap)
     }
 
+    /** Makes [slot] the oldest entry, first in line for eviction. */
+    private fun prependToLru(slot: Int) {
+        prev[slot] = None
+        next[slot] = lruHead
+        if (lruHead != None) {
+            prev[lruHead] = slot
+        } else {
+            lruTail = slot
+        }
+        lruHead = slot
+    }
+
     private fun appendToMru(slot: Int) {
         prev[slot] = lruTail
         next[slot] = None
@@ -874,6 +1030,10 @@ internal class CompactImageDiskCache(
         private const val AppVersionText = "3"
         private const val ValueCountText = "2"
         private const val JournalCompactThreshold = 2_000
+
+        /** ~70 `READ` lines: few enough that losing them at a hard exit costs only some LRU order. */
+        private const val PendingJournalChars = 4_096
+        private const val OrphanBatchSize = 2_000
 
         private const val InitialCapacity = 64
         private const val InitialBucketCount = 128

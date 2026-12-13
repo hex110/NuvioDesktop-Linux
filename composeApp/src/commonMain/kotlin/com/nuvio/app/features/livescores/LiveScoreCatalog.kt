@@ -18,7 +18,16 @@ data class LiveCompetition(
     val apiFootballId: Int? = null,
     /** Boxing comes from TheSportsDB: its league id. */
     val sportsDbLeagueId: String? = null,
+    /**
+     * fork:live-tv-more-leagues - ESPN's `groups` for a college league: without it the scoreboard holds only the featured
+     * games (4 of 41 men's basketball games on Dec 6, 2026); 50 is Division I basketball, 80 FBS football.
+     */
+    val espnGroups: String? = null,
 )
+
+/** The scoreboard path under ESPN's site API (`<path>/scoreboard`, with [LiveCompetition.espnGroups] when set). */
+fun LiveCompetition.espnScoreboard(): String? =
+    espnPath?.let { path -> if (espnGroups == null) "$path/scoreboard" else "$path/scoreboard?groups=$espnGroups" }
 
 object LiveScoreCatalog {
     val competitions: List<LiveCompetition> = listOf(
@@ -31,6 +40,14 @@ object LiveScoreCatalog {
         LiveCompetition("eng.4", LiveSport.Football, "League Two", "soccer/eng.4", "3916", 42),
         LiveCompetition("sco.1", LiveSport.Football, "Scottish Premiership", "soccer/sco.1", "735", 179),
         LiveCompetition("eng.w.1", LiveSport.Football, "Women's Super League", "soccer/eng.w.1", "8097", 44),
+        // fork:live-tv-more-leagues - ESPN league ids read from each scoreboard Dec 6, 2026.
+        LiveCompetition("esp.1", LiveSport.Football, "La Liga", "soccer/esp.1", "740", 140),
+        LiveCompetition("ita.1", LiveSport.Football, "Serie A", "soccer/ita.1", "730", 135),
+        LiveCompetition("ger.1", LiveSport.Football, "Bundesliga", "soccer/ger.1", "720", 78),
+        LiveCompetition("fra.1", LiveSport.Football, "Ligue 1", "soccer/fra.1", "710", 61),
+        LiveCompetition("ned.1", LiveSport.Football, "Eredivisie", "soccer/ned.1", "725", 88),
+        LiveCompetition("por.1", LiveSport.Football, "Primeira Liga", "soccer/por.1", "715", 94),
+        LiveCompetition("usa.1", LiveSport.Football, "MLS", "soccer/usa.1", "770", 253),
         LiveCompetition("uefa.champions", LiveSport.Football, "Champions League", "soccer/uefa.champions", "775", 2),
         LiveCompetition("uefa.europa", LiveSport.Football, "Europa League", "soccer/uefa.europa", "776", 3),
         LiveCompetition("uefa.europa.conf", LiveSport.Football, "Conference League", "soccer/uefa.europa.conf", "20296", 848),
@@ -59,6 +76,11 @@ object LiveScoreCatalog {
         LiveCompetition("wnba", LiveSport.Basketball, "WNBA", "basketball/wnba", "59"),
         LiveCompetition("nhl", LiveSport.IceHockey, "NHL", "hockey/nhl", "90"),
         LiveCompetition("mlb", LiveSport.Baseball, "MLB", "baseball/mlb", "10"),
+        // fork:live-tv-more-leagues - college: Division I (FBS for football), not just ESPN's featured games.
+        LiveCompetition("ncaaf", LiveSport.AmericanFootball, "College football", "football/college-football", "23", espnGroups = "80"),
+        LiveCompetition("ncaam", LiveSport.Basketball, "College basketball (men)", "basketball/mens-college-basketball", "41", espnGroups = "50"),
+        LiveCompetition("ncaaw", LiveSport.Basketball, "College basketball (women)", "basketball/womens-college-basketball", "54", espnGroups = "50"),
+        LiveCompetition("ncaah", LiveSport.IceHockey, "College hockey (men)", "hockey/mens-college-hockey", "91"),
     )
 
     private val byKey = competitions.associateBy { it.key }
@@ -90,6 +112,7 @@ object LiveScoreCatalog {
     /** Where Settings looks for teams to pick as favourites. */
     val teamSources: List<LiveCompetition> = listOf(
         "eng.1", "eng.2", "eng.3", "eng.4", "sco.1", "eng.w.1", "uefa.champions", "uefa.nations",
+        "esp.1", "ita.1", "ger.1", "fra.1", "ned.1", "por.1", "usa.1",
         "rugby.267979", "rugby.180659", "rugby.270557", "rugby.270559", "rugby.289234", "rugby-league",
         "nfl", "nba", "wnba", "nhl", "mlb",
     ).mapNotNull(byKey::get)

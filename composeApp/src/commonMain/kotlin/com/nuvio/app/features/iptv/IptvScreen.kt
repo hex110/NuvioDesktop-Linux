@@ -117,6 +117,9 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.iptv_category_all
 import nuvio.composeapp.generated.resources.iptv_category_favourites
 import nuvio.composeapp.generated.resources.iptv_category_other
+import nuvio.composeapp.generated.resources.iptv_loading_live_tv
+import nuvio.composeapp.generated.resources.iptv_sidebar_stages
+import nuvio.composeapp.generated.resources.iptv_stage_lineup
 import nuvio.composeapp.generated.resources.iptv_category_recent
 import nuvio.composeapp.generated.resources.iptv_channel_number
 import nuvio.composeapp.generated.resources.iptv_channel_picker_filter
@@ -410,7 +413,7 @@ fun IptvScreen(
                 .panelBackground(),
             contentAlignment = Alignment.Center,
         ) {
-            Text("Loading Live TV…", style = MaterialTheme.typography.titleMedium, color = waitTokens.colors.textMuted)
+            Text(stringResource(Res.string.iptv_loading_live_tv), style = MaterialTheme.typography.titleMedium, color = waitTokens.colors.textMuted)
         }
         return
     }
@@ -420,16 +423,18 @@ fun IptvScreen(
     val favouritesLabel = stringResource(Res.string.iptv_category_favourites)
     val recentLabel = stringResource(Res.string.iptv_category_recent)
     val allLabel = stringResource(Res.string.iptv_category_all)
+    val stagesLabel = stringResource(Res.string.iptv_sidebar_stages)
+    val lineupLabel = stringResource(Res.string.iptv_stage_lineup)
     val soonOn = settings.departure
     val decideOn = settings.decide
-    val sidebarItems = remember(playlists, content, region, categoryRegions, other, favouritesLabel, recentLabel, allLabel, lineupOn, lineupChannels, merged, keptCategories) {
+    val sidebarItems = remember(playlists, content, region, categoryRegions, other, favouritesLabel, recentLabel, allLabel, stagesLabel, lineupLabel, lineupOn, lineupChannels, merged, keptCategories) {
         buildList {
             if (playlists.size > 1) {
                 playlists.forEach { add(IptvSidebarItem("playlist:${it.id}", it.name.ifBlank { it.id.take(8) }, playlist = it)) }
             }
-            add(IptvSidebarItem("section:$STAGE_SECTION", "Stages", section = STAGE_SECTION))
+            add(IptvSidebarItem("section:$STAGE_SECTION", stagesLabel, section = STAGE_SECTION))
             if (lineupOn) {
-                add(IptvSidebarItem("section:${IptvLineupRules.SECTION}", "Your 40", count = lineupChannels.size.takeIf { it > 0 }, section = IptvLineupRules.SECTION))
+                add(IptvSidebarItem("section:${IptvLineupRules.SECTION}", lineupLabel, count = lineupChannels.size.takeIf { it > 0 }, section = IptvLineupRules.SECTION))
             }
             add(IptvSidebarItem("section:${IptvSection.FAVOURITES}", favouritesLabel, section = IptvSection.FAVOURITES))
             add(IptvSidebarItem("section:${IptvSection.RECENT}", recentLabel, section = IptvSection.RECENT))

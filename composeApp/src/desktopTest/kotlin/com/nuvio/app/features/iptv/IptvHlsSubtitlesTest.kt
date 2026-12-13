@@ -421,6 +421,9 @@ class IptvHlsSubtitlesTest {
         val segmentUrls = video.lines().filter { it.startsWith("http://127.0.0.1:") }
         assertEquals(3, segmentUrls.size, video)
         assertTrue("/ts/7.ts" in segmentUrls[0], video)
+        // FFmpeg reads the video's first segment before it opens the subtitle playlist; re-timing
+        // starts there.
+        get(segmentUrls[0])
         assertEquals("not a transport stream", get(segmentUrls[2]))
         val subsUrl = Regex("URI=\"([^\"]+)\"").find(master)!!.groupValues[1]
         val subs = get(subsUrl)
@@ -455,5 +458,61 @@ class IptvHlsSubtitlesTest {
         // The variant line (the audio rendition's URI sits in its tag line).
         val sepVideo = get(separate.lines().single { it.startsWith("http://127.0.0.1:") && "/media/" in it })
         assertTrue("\n$origin/sep/v1.ts" in sepVideo, sepVideo)
+    }
+
+    /**
+     * A playlist listing more segments than the server keeps (16 × 2 s, reported 2026-12-07): each
+     * refresh used to fetch and re-time the listed segments that had dropped out of the kept window,
+     * and every re-timing moved the clock on, so the picture jumped 6-34 s every few seconds.
+     */
+    @Test
+    fun `a long live playlist is re-timed once per segment, on one continuous clock`() {
+        IptvRepository.setProxy(IptvProxy())
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).also { upstream = it }
+        var head = 100
+        val fetches = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+        fun respond(exchange: com.sun.net.httpserver.HttpExchange, bytes: ByteArray) {
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.createContext("/w/master.m3u8") { respond(it, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvideo.m3u8\n".toByteArray()) }
+        server.createContext("/w/video.m3u8") { exchange ->
+            val window = (head until head + 16).joinToString("") { "#EXTINF:2,\nv$it.ts\n" }
+            respond(exchange, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:$head\n$window".toByteArray())
+        }
+        server.createContext("/w/v") { exchange ->
+            val n = exchange.requestURI.path.removePrefix("/w/v").removeSuffix(".ts").toInt()
+            fetches.merge(n, 1, Int::plus)
+            respond(exchange, tsSegment(raw = (1_000L + 2L * n) * 90_000))
+        }
+        server.start()
+        val local = IptvHlsSubtitleServer.playbackUrlFor("http://127.0.0.1:${server.address.port}/w/master.m3u8", emptyList())
+        val http = OkHttpClient()
+        fun get(url: String) = http.newCall(Request.Builder().url(url).build()).execute().use { it.code to it.body!!.bytes() }
+        val mediaUrl = String(get(local).second).lines().single { it.startsWith("http://127.0.0.1:") }
+        fun segmentUrl(upstream: Int) = String(get(mediaUrl).second).lines()
+            .filter { it.startsWith("http://127.0.0.1:") }[upstream - head]
+        fun firstPts(ts: ByteArray): Long {
+            val b = ts.copyOfRange(13, 18).map { it.toLong() and 0xFF }
+            return ((b[0] shr 1) and 7 shl 30) or (b[1] shl 22) or ((b[2] shr 1) shl 15) or (b[3] shl 7) or (b[4] shr 1)
+        }
+
+        // FFmpeg starts three from the live edge, then reads one segment per refresh.
+        var next = head + 13
+        val starts = ArrayList<Long>()
+        repeat(8) {
+            val (code, body) = get(segmentUrl(next))
+            assertEquals(200, code, "segment $next")
+            starts += firstPts(body)
+            next++
+            head++
+        }
+        assertEquals(List(starts.size - 1) { 2L * 90_000 }, starts.zipWithNext { a, b -> b - a }, "served start times $starts")
+        assertTrue(fetches.values.all { it == 1 }, "each segment fetched once: $fetches")
+        assertTrue(fetches.keys.min() >= 113, "nothing before the first one asked for: ${fetches.keys.sorted()}")
+
+        // One the server has dropped: missing, not fetched and re-timed onto the clock again.
+        assertEquals(404, get(segmentUrl(head)).first)
+        assertEquals(null, fetches[head])
     }
 }

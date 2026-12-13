@@ -25,9 +25,6 @@ import nuvio.composeapp.generated.resources.*
  */
 internal const val LIBRARY_HISTORY_SECTION_TYPE = "library_history"
 
-/** Cards the row itself holds; the shelf shows its usual preview of them and the arrow opens the rest. */
-private const val LIBRARY_HISTORY_ROW_LIMIT = 60
-
 internal data class LibraryHistoryTitle(
     val id: String,
     val type: String,
@@ -110,10 +107,13 @@ internal fun LibraryHistoryTitle.toMetaPreview(): MetaPreview {
     return item.toMetaPreview().copy(releaseInfo = caption())
 }
 
-/** The row, or null with nothing watched. */
+/**
+ * The row, or null with nothing watched. It holds every title: with See more arrows off the row scrolls through
+ * all of them, as the other Library rows do; with it on, the shelf shows its usual preview and the arrow opens the rest.
+ * (It used to stop at 60, which on an imported SIMKL history reached back about two weeks.)
+ */
 internal fun libraryHistorySection(titles: List<LibraryHistoryTitle>): HomeCatalogSection? {
     if (titles.isEmpty()) return null
-    val shown = titles.take(LIBRARY_HISTORY_ROW_LIMIT)
     return HomeCatalogSection(
         key = "library_$LIBRARY_HISTORY_SECTION_TYPE",
         title = localizedString(Res.string.library_history_title),
@@ -123,9 +123,10 @@ internal fun libraryHistorySection(titles: List<LibraryHistoryTitle>): HomeCatal
             contentType = titles.first().type,
             sectionType = LIBRARY_HISTORY_SECTION_TYPE,
         ),
-        items = shown.map { it.toMetaPreview() },
+        items = titles.map { it.toMetaPreview() },
         availableItemCount = titles.size,
         hasMore = false,
-        paginates = false,
+        // All loaded, nothing to fetch: marks the row as one that scrolls on rather than a capped preview.
+        paginates = true,
     )
 }

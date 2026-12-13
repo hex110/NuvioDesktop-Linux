@@ -28,7 +28,15 @@ internal object UsenetStreamFormat {
     private const val TITLE_LIMIT = 25
 
     /** What the row is a release of; the title and year come from the metadata, not the release name. */
-    data class Subject(val title: String? = null, val year: Int? = null, val series: Boolean = false)
+    data class Subject(
+        val title: String? = null,
+        val year: Int? = null,
+        val series: Boolean = false,
+        /** Only for the custom templates: the bitrate, and the metadata fields. */
+        val runtimeMinutes: Int? = null,
+        val season: Int? = null,
+        val episode: Int? = null,
+    )
 
     /** Fills [stream]'s name and description; [stream] must already carry the filename and size. */
     fun format(

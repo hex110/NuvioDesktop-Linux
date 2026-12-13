@@ -3406,6 +3406,12 @@ func (c *Client) doSendWithRetry(ctx context.Context, payload []byte, bodyWriter
 			start = sort.SearchInts(cumWeights, slot+1)
 		}
 	}
+	// A caller re-fetching a body that came back damaged asks for another
+	// provider first (WithAvoidedProvider). The avoided one stays in the pass,
+	// last, so a lone provider or a miss everywhere else still reaches it.
+	if avoid := AvoidedProvider(ctx); avoid != "" && n > 1 && mains[start].name == avoid {
+		start = (start + 1) % n
+	}
 
 	// Escalation: pass 0 runs every provider at its base attempt window (a
 	// quiet provider costs one window before failover, exactly as before).

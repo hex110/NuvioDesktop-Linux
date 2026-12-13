@@ -177,6 +177,7 @@ private val hudLabelResources: Map<String, StringResource> = mapOf(
     "player_hud_party" to Res.string.player_hud_party,
     "player_hud_pause" to Res.string.player_hud_pause,
     "player_hud_picture_in_picture" to Res.string.player_hud_picture_in_picture,
+    "player_hud_loop" to Res.string.player_hud_loop,
     "player_hud_pip" to Res.string.player_hud_pip,
     "player_hud_play" to Res.string.player_hud_play,
     "player_hud_play_pause" to Res.string.player_hud_play_pause,

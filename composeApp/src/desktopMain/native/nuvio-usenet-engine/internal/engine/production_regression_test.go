@@ -74,7 +74,8 @@ func TestCRCFailureReturnsGoneAndDoesNotRefetchOnReopen(t *testing.T) {
 			t.Fatalf("corruption response %d: status=%d category=%q err=%v", i, resp.StatusCode, resp.Header.Get("X-Usenet-Failure"), err)
 		}
 	}
-	if calls := provider.Counters().Bodies; calls != 1 {
+	// Fetched once and repaired once (Store.fetch), never again on reopen.
+	if calls := provider.Counters().Bodies; calls != 2 {
 		t.Fatalf("corrupt article fetched %d times", calls)
 	}
 }
@@ -131,7 +132,8 @@ func TestStoreDoesNotReplayPermanentCRCFailure(t *testing.T) {
 	if _, err := a.metadata(context.Background()); !errors.Is(err, nntppool.ErrCRCMismatch) {
 		t.Fatalf("lost checksum error: %v", err)
 	}
-	if c.calls != 1 {
+	// One repair (another provider first), then the checksum error stands.
+	if c.calls != 2 {
 		t.Fatalf("retried corrupt article %d times", c.calls)
 	}
 }

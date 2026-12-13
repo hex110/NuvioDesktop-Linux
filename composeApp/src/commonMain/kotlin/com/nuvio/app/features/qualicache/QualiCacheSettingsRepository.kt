@@ -162,8 +162,10 @@ object QualiCacheSettingsRepository {
  * [QualiCacheSettingsRepository.setBaseUrl] does not fire on cosmetic edits like a trailing slash.
  */
 internal fun normalizeBaseUrl(value: String): String {
-    val trimmed = value.trim()
-    if (trimmed.isBlank()) return ""
+    // An address pasted along with the text around it ("https://quality.example\n2. New option ...",
+    // seen in a Dec 2026 log) keeps only the address: the word with a scheme, else the first word.
+    val words = value.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val trimmed = words.firstOrNull { it.contains("://") } ?: words.firstOrNull() ?: return ""
     val withScheme = if (trimmed.contains("://")) trimmed else "http://$trimmed"
     var base = withScheme.substringBefore('?').substringBefore('#').trimEnd('/')
     for (suffix in listOf("/v1/quality", "/v1")) {

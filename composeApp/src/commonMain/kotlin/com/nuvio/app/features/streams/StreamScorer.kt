@@ -61,6 +61,23 @@ object StreamScorer {
     }
 
     /**
+     * What an excellent release scores under [profile]: its best quality, HDR, audio and channel rows.
+     * A row's stars are measured against this rather than the best one listed, so they don't change
+     * while more results come in.
+     */
+    fun topScore(profile: StreamScoreProfile): Int =
+        TOP_SCORE_GROUPS.sumOf { group ->
+            StreamScoreTrait.entries.filter { it.group == group }.maxOf(profile::pointsFor).coerceAtLeast(0)
+        }
+
+    private val TOP_SCORE_GROUPS = listOf(
+        StreamScoreTraitGroup.QUALITY,
+        StreamScoreTraitGroup.HDR,
+        StreamScoreTraitGroup.AUDIO,
+        StreamScoreTraitGroup.CHANNELS,
+    )
+
+    /**
      * Highest score first, dropping anything below the profile's minimum. Ties keep their incoming
      * order, so an empty or disabled profile returns the list untouched and every consumer's
      * existing behaviour is preserved exactly.
@@ -224,7 +241,9 @@ object StreamScorer {
         StreamScoreTrait.LANGUAGE_PREFERRED ->
             context.preferredLanguages.isNotEmpty() &&
                 traits.languages.any { language ->
-                    context.preferredLanguages.any { it.equals(language.code, ignoreCase = true) }
+                    context.preferredLanguages.any { preferred ->
+                        matchesPreferredLanguage(preferred, language)
+                    }
                 }
 
         StreamScoreTrait.DEBRID_CACHED -> traits.isDebridCached
@@ -288,6 +307,24 @@ object StreamScorer {
     /** True only when both axes resolve — the "award nothing unless both are declared" rule. */
     private fun StreamTraits.matches(res: ResTier, src: SrcTier): Boolean =
         resTier(resolution) == res && srcTier(quality) == src
+
+    /**
+     * Settings can hold a regional BCP-47 tag ("pt-BR", "es-419", "zh-Hans"), while detected
+     * stream languages are primary codes ("pt", "es", "la", "zh"). Mirror [StreamListSort]'s
+     * primary-subtag and es-419 -> Latino matching so regional preferences score consistently.
+     */
+    private fun matchesPreferredLanguage(
+        preferred: String,
+        language: com.nuvio.app.features.debrid.DebridStreamLanguage,
+    ): Boolean {
+        val code = preferred.trim().lowercase().replace('_', '-')
+        if (code.isEmpty()) return false
+        val primary = code.substringBefore('-')
+        val langCode = language.code.lowercase()
+        return code == langCode ||
+            primary == langCode ||
+            (code == "es-419" && language == com.nuvio.app.features.debrid.DebridStreamLanguage.LA)
+    }
 
     private val JUNK_QUALITIES = setOf(
         DebridStreamQuality.CAM,

@@ -65,6 +65,7 @@ object StreamParser {
                 streamType = normalizeStreamType(obj.string("type")),
                 clientResolve = clientResolve,
                 streamData = obj.objectValue("streamData")?.toAddonData(),
+                externalSubtitles = obj.subtitles(),
                 nzbUrl = nzbUrl,
                 usenetServers = obj.stringList("servers").takeIf { nzbUrl != null && it.isNotEmpty() },
                 fileMustInclude = obj.string("fileMustInclude")?.takeIf { nzbUrl != null },
@@ -79,6 +80,21 @@ object StreamParser {
             )
         }
     }
+
+    /** The subtitle files an addon sends with a stream (upstream b44874141); web links only. */
+    private fun JsonObject.subtitles(): List<StreamSubtitle> =
+        (this["subtitles"] as? JsonArray)?.mapNotNull { element ->
+            val subtitle = element as? JsonObject ?: return@mapNotNull null
+            val url = subtitle.text("url")?.takeIf(RemoteSourceUrls::isWebUrl) ?: return@mapNotNull null
+            StreamSubtitle(
+                url = url,
+                language = subtitle.text("lang") ?: subtitle.text("language") ?: "und",
+                name = subtitle.text("label") ?: subtitle.text("name"),
+            )
+        }.orEmpty()
+
+    private fun JsonObject.text(name: String): String? =
+        (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
 
     private fun JsonObject.string(name: String): String? =
         this[name]?.jsonPrimitive?.contentOrNull

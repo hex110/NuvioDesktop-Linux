@@ -11,6 +11,9 @@ data class StreamSubtitle(
     val headers: Map<String, String>? = null,
 )
 
+/** A row's name and description as its addon sent them; see [StreamItem.unformattedText]. */
+data class StreamUnformattedText(val name: String?, val description: String?)
+
 @kotlinx.serialization.Serializable
 data class StreamItem(
     val name: String? = null,
@@ -101,6 +104,12 @@ data class StreamItem(
      */
     val usenetSeason: Int? = null,
     val usenetEpisode: Int? = null,
+    /** The indexer a built-in Usenet release was found on and when it was posted, for templates. */
+    val usenetIndexer: String? = null,
+    val usenetPublishedAt: Long? = null,
+    /** The addon's own text, once the debrid templates have replaced it; null while it stands. */
+    @kotlinx.serialization.Transient
+    val unformattedText: StreamUnformattedText? = null,
 ) {
     val streamLabel: String
         // Read from composition for every row of a stream list, so it must not block: the resource

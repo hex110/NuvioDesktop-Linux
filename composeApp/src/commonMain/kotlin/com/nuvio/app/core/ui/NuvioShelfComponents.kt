@@ -72,6 +72,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -225,6 +226,14 @@ fun <T> NuvioShelfSection(
                 }
         }
     }
+    // On a page that moves focus by position (Home), the row says where it is: see ShelfRowGeometry.
+    val geometrySlot = LocalShelfRowGeometrySlot.current
+    if (geometrySlot != null) {
+        DisposableEffect(geometrySlot.geometry, geometrySlot.rowIndex, rowState) {
+            geometrySlot.geometry.register(geometrySlot.rowIndex, rowState)
+            onDispose { geometrySlot.geometry.unregister(geometrySlot.rowIndex, rowState) }
+        }
+    }
     LaunchedEffect(focusedItemIndex, entries) {
         val target = focusedItemIndex
         if (target == null || target !in entries.indices) return@LaunchedEffect
@@ -269,6 +278,13 @@ fun <T> NuvioShelfSection(
         LazyRow(
             state = rowState,
             modifier = Modifier
+                .then(
+                    if (geometrySlot != null) {
+                        Modifier.onPlaced { geometrySlot.geometry.place(geometrySlot.rowIndex, rowState, it) }
+                    } else {
+                        Modifier
+                    },
+                )
                 .alpha(bodyAlpha)
                 .desktopShelfDragScroll(rowState)
                 .desktopShelfEdgeScroll(

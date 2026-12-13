@@ -288,7 +288,30 @@ internal object AnimeIdMappingRepository {
         mal: Int? = null,
         simkl: Int? = null,
     ): AnimeIdMapping? {
-        val index = loadIndex()
+        return entryForNativeIdsIn(loadIndex(), anidb, anilist, kitsu, mal, simkl)
+    }
+
+    /**
+     * [entryForNativeIds] without loading the index: null until [warmAsync] (or any other lookup) has
+     * parsed it. For callers that may run on the UI thread, such as building Library rows, where the
+     * ~6 MB parse (or waiting on another thread's) froze launch for 7 s; pair it with [onIndexLoaded].
+     */
+    fun entryForNativeIdsIfLoaded(
+        kitsu: Int? = null,
+        mal: Int? = null,
+    ): AnimeIdMapping? {
+        val index = cachedIndex ?: return null
+        return entryForNativeIdsIn(index, kitsu = kitsu, mal = mal)
+    }
+
+    private fun entryForNativeIdsIn(
+        index: Index,
+        anidb: Int? = null,
+        anilist: Int? = null,
+        kitsu: Int? = null,
+        mal: Int? = null,
+        simkl: Int? = null,
+    ): AnimeIdMapping? {
         anidb?.let { index.byAnidb[it]?.let { mapping -> return mapping } }
         anilist?.let { index.byAnilist[it]?.let { mapping -> return mapping } }
         kitsu?.let { index.byKitsu[it]?.let { mapping -> return mapping } }

@@ -116,7 +116,7 @@ class IptvAddonClientTest {
                               "url": "https://cdn.example/news1/index.m3u8",
                               "behaviorHints": { "proxyHeaders": { "request": { "Referer": "https://site.example/", "User-Agent": "TestAgent" } } }
                             },
-                            { "name": "Backup", "url": "https://cdn.example/news1/stream.ts" }
+                            { "name": "Backup", "title": "Feed B\n720p", "url": "https://cdn.example/news1/stream.ts" }
                           ]
                         }
                         """.trimIndent(),
@@ -216,6 +216,9 @@ class IptvAddonClientTest {
         assertEquals(IptvStreamFormat.TS, candidates[1].format)
         assertEquals(mapOf("Referer" to "https://site.example/", "User-Agent" to "TestAgent"), candidates[0].headers)
         assertTrue(candidates[1].headers.isEmpty())
+        // The Sources panel's rows: the stream's title on one line, its name below; a name alone is the label.
+        assertEquals("HD" to "", candidates[0].label to candidates[0].detail)
+        assertEquals("Feed B · 720p" to "Backup", candidates[1].label to candidates[1].detail)
 
         // Cached for a zap back, but a reconnect (fresh) asks the add-on again.
         fun streamHits() = synchronized(paths) { paths.count { it == "/stream/tv/ch.news1.json" } }
@@ -234,6 +237,7 @@ class IptvAddonClientTest {
 
 class IptvAddonClientFailureTest {
     private lateinit var server: MockWebServer
+    private var flakyHits = 0
 
     @BeforeTest
     fun start() {
@@ -244,6 +248,12 @@ class IptvAddonClientFailureTest {
                 when (request.requestUrl?.encodedPath.orEmpty()) {
                     "/stream/tv/html.json" -> MockResponse().setBody("<html>Bad gateway</html>")
                     "/stream/tv/magnet.json" -> MockResponse().setBody("""{"streams":[{"infoHash":"abc"}]}""")
+                    // An overloaded add-on: 502 first, the answer on the next try.
+                    "/stream/tv/flaky.json" -> if (flakyHits++ == 0) {
+                        MockResponse().setResponseCode(502)
+                    } else {
+                        MockResponse().setBody("""{"streams":[{"name":"HD","url":"https://cdn.example/flaky.m3u8"}]}""")
+                    }
                     else -> MockResponse().setResponseCode(404)
                 }
         }
@@ -279,6 +289,51 @@ class IptvAddonClientFailureTest {
         assertTrue(IptvAddonClient.streamCandidates(playlist, channel("html")).isEmpty())
         assertTrue(IptvAddonClient.streamCandidates(playlist, channel("magnet")).isEmpty())
         assertTrue(IptvAddonClient.streamCandidates(playlist, channel("missing")).isEmpty())
+    }
+
+    @Test
+    fun aBadGatewayIsTriedAgain() = runBlocking {
+        val candidates = IptvAddonClient.streamCandidates(playlist, channel("flaky"))
+        assertEquals(listOf("https://cdn.example/flaky.m3u8"), candidates.map { it.url })
+        assertEquals(2, flakyHits)
+    }
+
+    @Test
+    fun onlyFailuresThatCanPassAreRetryable() {
+        fun http(code: Int) = IptvSourceException(IptvSourceException.Kind.Http, "HTTP $code", httpCode = code)
+        assertTrue(IptvAddonClient.isTransient(http(502)))
+        assertTrue(IptvAddonClient.isTransient(http(429)))
+        assertTrue(IptvAddonClient.isTransient(IptvSourceException(IptvSourceException.Kind.Network, "timeout")))
+        assertFalse(IptvAddonClient.isTransient(http(404)))
+        assertFalse(IptvAddonClient.isTransient(IptvSourceException(IptvSourceException.Kind.BadResponse, "not JSON")))
+    }
+
+    private fun stream(n: Int) = IptvStreamCandidate("https://cdn.example/$n.m3u8", IptvStreamFormat.HLS)
+
+    @Test
+    fun anEventsStreamsLeaveOutFinishedGamesAndPutTheEventFirst() {
+        // As PenguPlay answers an event: other channels, a finished game, then the event itself.
+        val offered = listOf(
+            stream(1) to "PenguPlay 1080p End | Getafe vs. Valencia | all | 06-12-2026",
+            stream(2) to "PenguPlay 1080p NL: ZIGGO SPORT 4 4K",
+            stream(3) to "PenguPlay 720p ENDED | SPORTING GIJON VS. GRANADA | Sun 06 Dec",
+            stream(4) to "PenguPlay 720p LIVE | FA CUP PLYMOUTH PARKWAY - BARNET | Sun 06 Dec 18:20",
+            stream(5) to "PenguPlay 1080p Plymouth Parkway vs Barnet @ Dec 6 6:20 PM :Viaplay SE",
+        )
+        val ranked = IptvAddonClient.rankStreams("🔴 LIVE: Plymouth Parkway vs Barnet", offered)
+        assertEquals(listOf(4, 5, 2), ranked.map { it.url.substringAfterLast('/').substringBefore('.').toInt() })
+    }
+
+    @Test
+    fun onlyFinishedStreamsAreStillOfferedAndALongListIsCut() {
+        val over = listOf(stream(1) to "ENDED | A vs B", stream(2) to "End | A vs B")
+        assertEquals(2, IptvAddonClient.rankStreams("A vs B", over).size)
+        val many = (1..300).map { stream(it) to "Channel $it" }
+        val listed = IptvAddonClient.rankStreams("Soccer", many)
+        // The Sources panel offers the first fifty; failover tries only the first eight on its own.
+        assertEquals(IptvAddonClient.MAX_LISTED, listed.size)
+        assertEquals(IptvAddonClient.MAX_STREAMS, listed.count { it.autoTry })
+        assertTrue(listed.take(IptvAddonClient.MAX_STREAMS).all { it.autoTry })
     }
 }
 

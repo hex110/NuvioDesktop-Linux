@@ -339,6 +339,8 @@ data class PlayerControlVideoState(
     // The RTX rows in the player menu: the saved setting or this session's toggle of it.
     val rtxVsrEnabled: Boolean = false,
     val rtxTrueHdrEnabled: Boolean = false,
+    // The player menu's Loop (PlayerSettingsUiState.playerLoopSessionEnabled).
+    val loopEnabled: Boolean = false,
 )
 
 /** The subtitles panel's live state (its captions are [PlayerControlsState.subtitleLabels]). */

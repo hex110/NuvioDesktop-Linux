@@ -17,6 +17,8 @@ import kotlin.time.TimeSource
  *   false while the window is minimised or hidden to the tray ([setWindowVisible]): a trailer
  *   nobody can see would otherwise keep playing, and the hero keep rotating and loading the next
  *   one, for as long as Nuvio sits in the background (a Dec 2026 report of ~135 MB an hour idle).
+ *   And while another application is in front ([setAppForeground]): alt-tabbing away leaves the
+ *   window on screen, so the visibility check alone let a queued trailer start behind the other app.
  * - [startupGraceRemainingMillis] swallows the dwell time accumulated during the app's first
  *   few seconds, so a trailer never auto-plays while continue-watching and other home assets
  *   are still loading and focus has settled on the hero by default rather than by intent.
@@ -34,22 +36,46 @@ object HomeHeroTrailerGate {
 
     private var screenActive = true
     private var windowVisible = true
+    private var appForeground = true
     private val _homeActive = MutableStateFlow(true)
     val homeActive: StateFlow<Boolean> = _homeActive.asStateFlow()
+
+    private var catalogActive = false
+    private val _hoverCardActive = MutableStateFlow(true)
+
+    /**
+     * Whether a poster's hover card may play its trailer: wherever [homeActive] allows one, and on a row's See more
+     * page. Separate from [homeActive], which would let the hero left composed under that page start its own.
+     */
+    val hoverCardActive: StateFlow<Boolean> = _hoverCardActive.asStateFlow()
 
     fun notifyFocusChanged() {
         _focusNonce.value += 1
     }
 
-    fun setHomeActive(active: Boolean) = synchronized(this) {
+    /** [catalogActive]: a row's See more page is in front instead, with nothing open over it. */
+    fun setHomeActive(active: Boolean, catalogActive: Boolean = false) = synchronized(this) {
         screenActive = active
-        _homeActive.value = screenActive && windowVisible
+        this.catalogActive = catalogActive
+        publish()
     }
 
     /** False while the window is minimised or hidden to the tray; called on the AWT thread. */
     fun setWindowVisible(visible: Boolean) = synchronized(this) {
         windowVisible = visible
-        _homeActive.value = screenActive && windowVisible
+        publish()
+    }
+
+    /** False while another application's window is in front (DesktopForegroundWatcher); any thread. */
+    fun setAppForeground(foreground: Boolean) = synchronized(this) {
+        appForeground = foreground
+        publish()
+    }
+
+    private fun publish() {
+        val appInView = windowVisible && appForeground
+        _homeActive.value = screenActive && appInView
+        _hoverCardActive.value = (screenActive || catalogActive) && appInView
     }
 
     /** Milliseconds the dwell timer must additionally wait out before counting, or 0 once past. */

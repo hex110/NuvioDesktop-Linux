@@ -267,6 +267,47 @@ class StreamScorerTest {
         assertEquals(25, StreamScorer.score(t, p, context).total)
     }
 
+    @Test
+    fun regionalPreferredLanguageMatchesPrimaryStreamLanguageAndLatino() {
+        val p = profile(StreamScoreTrait.LANGUAGE_PREFERRED to 1800)
+        val ptTraits = traits(languages = listOf(DebridStreamLanguage.PT))
+        assertEquals(
+            1800,
+            StreamScorer.score(ptTraits, p, StreamScoreContext(preferredLanguages = listOf("pt-BR"))).total,
+        )
+        assertEquals(
+            1800,
+            StreamScorer.score(ptTraits, p, StreamScoreContext(preferredLanguages = listOf("pt_BR"))).total,
+        )
+
+        val es419 = StreamScoreContext(preferredLanguages = listOf("es-419"))
+        assertEquals(1800, StreamScorer.score(traits(languages = listOf(DebridStreamLanguage.ES)), p, es419).total)
+        assertEquals(1800, StreamScorer.score(traits(languages = listOf(DebridStreamLanguage.LA)), p, es419).total)
+        assertEquals(0, StreamScorer.score(ptTraits, p, es419).total)
+    }
+
+    @Test
+    fun flagAndDubbedStreamScoresPreferredRegionalLanguageEndToEnd() {
+        val p = profile(StreamScoreTrait.LANGUAGE_PREFERRED to 1800)
+        val ptBr = StreamScoreContext(preferredLanguages = listOf("pt-BR"))
+        val dubbed = StreamItem(
+            name = "Addon\n1080p",
+            title = "Sample Show\nT01-E04\n🇧🇷 Dublado",
+            url = "http://example.invalid/dubbed.mp4",
+            addonName = "Addon",
+            addonId = "addon",
+        )
+        val subbed = StreamItem(
+            name = "Addon\n1080p",
+            title = "Sample Show\nT01-E04\n🇺🇸 Legendado [L]",
+            url = "http://example.invalid/subbed.mp4",
+            addonName = "Addon",
+            addonId = "addon",
+        )
+        assertEquals(1800, StreamScorer.score(dubbed, p, ptBr).total)
+        assertEquals(0, StreamScorer.score(subbed, p, ptBr).total)
+    }
+
     // --- unknown group ---
 
     @Test

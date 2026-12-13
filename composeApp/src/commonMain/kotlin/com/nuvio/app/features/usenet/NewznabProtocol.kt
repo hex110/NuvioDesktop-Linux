@@ -21,8 +21,10 @@ data class UsenetSearchRequest(
     val title: String? = null,
     /** Set when it differs from [title]: releases of foreign titles are often posted under it. */
     val originalTitle: String? = null,
-    /** A movie's other names, its alternative titles and translations; null when unknown. */
+    /** A title's alternative names, which title searches may ask under; null when unknown. */
     val otherTitles: List<String>? = null,
+    /** A movie's translated titles: they only tell which ID results are named after it, and are never asked. */
+    val translatedTitles: List<String> = emptyList(),
     val year: Int? = null,
     /** A series' searched season's first air year, optional end year (for multi-year seasons), and the year it last aired. */
     val seasonYear: Int? = null,
@@ -111,9 +113,15 @@ data class UsenetRelease(
     val alternates: List<String> = emptyList(),
     /** The archive password the release's name carried ("Name{{password}}"), taken out of [title]. */
     val password: String? = null,
+    /** The audio languages the indexer reports, as language codes; empty when it reports none. */
+    val audioLanguages: Set<String> = emptySet(),
+    /** The catalog ids the indexer files the release under; null when it gives none, or several. */
+    val imdbId: Long? = null,
+    val tmdbId: Long? = null,
+    val tvdbId: Long? = null,
 ) {
     // Read from the title once: filtering and sorting read these thousands of times per search.
-    val resolution: Int = RESOLUTION.find(title)?.groupValues?.get(1)?.toInt()
+    val resolution: Int = RESOLUTION.find(title)?.let { it.groupValues[1].ifEmpty { it.groupValues[2] }.toInt() }
         ?: if (FOUR_K.containsMatchIn(title)) 2160 else 0
     val lowQuality: Boolean = LOW_QUALITY.containsMatchIn(title)
     /** The seasons of a whole-season release (S01, Season 2, S01-S03); empty for an episode or a movie. */
@@ -138,7 +146,8 @@ data class UsenetRelease(
     }
 
     private companion object {
-        val RESOLUTION = Regex("(?i)(?<!\\d)(2160|1080|720|480|360)p?(?!\\d)")
+        // The rarer ones need their p or i: a bare 240 is more often an episode number.
+        val RESOLUTION = Regex("(?i)(?<!\\d)(?:(2160|1080|720|480|360)p?|(1440|576|240|144)[pi])(?!\\d)")
         val FOUR_K = Regex("(?i)\\b4k\\b")
         val LOW_QUALITY = Regex("(?i)(?:^|[ ._-])(?:cam|hdcam|telesync|telecine|hdts|ts|tc|scr|dvdscr)(?:$|[ ._-])")
         val FULL_DISC = Regex("(?i)(?:^|[ ._(\\[-])(?:complete[ ._-]+(?:uhd[ ._-]+)?(?:blu-?ray|bd|dvd|mpeg)|bd(?:25|50|66|100)|bdmv|dvd[59]|iso)(?:$|[ ._)\\]-])")
@@ -211,7 +220,9 @@ object NewznabProtocol {
             if ("season" in params) builder.setQueryParameter("season", request.season.toString())
             if ("ep" in params && !wholeSeason) builder.setQueryParameter("ep", request.episode.toString())
         }
-        return builder.setQueryParameter("cat", if (request.series) "5000" else "2000")
+        // Extended answers carry the languages and catalog ids some indexers leave out of plain ones.
+        return builder.setQueryParameter("extended", "1")
+            .setQueryParameter("cat", if (request.series) "5000" else "2000")
             .setQueryParameter("limit", caps.limit.coerceIn(1, 100).toString())
             .setQueryParameter("offset", offset.toString()).build()
     }
@@ -244,10 +255,14 @@ object NewznabProtocol {
             val item = items.item(i) as Element
             fun text(tag: String) = item.getElementsByTagName(tag).item(0)?.textContent?.trim().orEmpty()
             val attrs = item.getElementsByTagNameNS("*", "attr")
-            val attributes = (0 until attrs.length).associate { j ->
-                val attr = attrs.item(j) as Element
-                attr.getAttribute("name").lowercase() to attr.getAttribute("value")
-            }
+            // An attribute can repeat, once per language or category.
+            val repeated = (0 until attrs.length).map { attrs.item(it) as Element }
+                .groupBy({ it.getAttribute("name").lowercase(Locale.ROOT) }, { it.getAttribute("value") })
+            val attributes = repeated.mapValues { it.value.last() }
+            fun catalogId(key: String): Long? =
+                (repeated[key].orEmpty() + repeated["${key}id"].orEmpty())
+                    .mapNotNull { value -> value.trim().removePrefix("tt").toLongOrNull()?.takeIf { it > 0 } }
+                    .distinct().singleOrNull()
             val enclosures = item.getElementsByTagName("enclosure")
             val enclosure = (0 until enclosures.length).map { enclosures.item(it) as Element }
                 .firstOrNull { it.getAttribute("type").contains("nzb", ignoreCase = true) }
@@ -266,7 +281,8 @@ object NewznabProtocol {
             UsenetRelease(title, url.toString(),
                 (attributes["size"]?.toLongOrNull() ?: enclosure?.getAttribute("length")?.toLongOrNull() ?: 0).coerceAtLeast(0),
                 published, indexer.id, indexer.name, attributes["password"]?.lowercase() in setOf("1", "2", "true", "yes"),
-                password = namePassword)
+                password = namePassword, audioLanguages = NewznabLanguages.parse(repeated["language"].orEmpty()),
+                imdbId = catalogId("imdb"), tmdbId = catalogId("tmdb"), tvdbId = catalogId("tvdb"))
         }
         val response = root.getElementsByTagNameNS("*", "response").item(0) as? Element
         return NewznabPage(results, response?.getAttribute("total")?.toIntOrNull(), items.length)
@@ -468,11 +484,28 @@ object NewznabProtocol {
         val ofYear = releases.filter { matches(it, movie, idSearch = true) }
         val others = movie.otherTitles ?: return ofYear
         val own = nameWords(listOfNotNull(movie.title, movie.originalTitle)).ifEmpty { return ofYear }
-        val names = (own + nameWords(others)).distinct()
+        val names = (own + nameWords(others + movie.translatedTitles)).distinct()
         return ofYear.filter { release ->
             val title = titleWords(release.title)
             title.isEmpty() || names.any { name -> title.count { it in name } * 2 > name.size } ||
                 own.any { name -> title.count { it in name } * 2 > title.size }
+        }
+    }
+
+    /**
+     * The [releases] of a title search without those the indexer files under another title's IMDb,
+     * TMDB or TVDB id (NuvioTV PR #5073): two films of one name and year, say. An id either side does
+     * not know says nothing. An anime's later seasons often have IMDb and TMDB entries of their own,
+     * so only its TVDB id, which covers the whole show, is compared.
+     */
+    fun withoutConflictingIds(request: UsenetSearchRequest, releases: List<UsenetRelease>): List<UsenetRelease> {
+        val anime = request.anime != null
+        val imdb = request.imdbId?.takeUnless { anime }?.removePrefix("tt")?.toLongOrNull()
+        val tmdb = request.tmdbId?.takeUnless { anime }?.toLongOrNull()
+        val tvdb = request.tvdbId?.toLongOrNull()
+        fun conflicts(expected: Long?, reported: Long?) = expected != null && reported != null && expected != reported
+        return releases.filterNot {
+            conflicts(imdb, it.imdbId) || conflicts(tmdb, it.tmdbId) || conflicts(tvdb, it.tvdbId)
         }
     }
 
@@ -689,15 +722,17 @@ object NewznabProtocol {
     private val NON_WORD = Regex("[^\\p{L}\\p{N}]+")
     private val APOSTROPHES = Regex("['’‘`´ʼ]")
     private val RELEASE_YEAR = Regex("(?<![\\p{L}\\p{N}])((?:19|20)\\d{2})(?![\\p{L}\\p{N}])")
-    /** The episodes after the first: E02E03 lists them, -E03 or -03 spans a range. */
-    private const val MORE_EPISODES = "((?:(?:[ ._]*E|[ ._]*-[ ._]*E?)\\d{1,3})+(?=$|[ ._-]))?"
+    private const val EPISODE_LABEL = "(?:Episodes?|Eps?|E)[ ._-]*"
+    private const val EPISODE_SEPARATOR = "[ ._]*(?:(?:-|to|,|&|and|[+])[ ._]*(?:$EPISODE_LABEL)?|$EPISODE_LABEL)"
+    /** The episodes after the first: E02E03 or "2 and 3" lists them; -E03, -03 or "to 3" spans a range. */
+    private const val MORE_EPISODES = "((?:$EPISODE_SEPARATOR\\d{1,3})+(?=$|[ ._-]))?"
     private val EPISODES = listOf(
-        Regex("(?i)S(\\d{1,3})[ ._-]*E(\\d{1,3})(?!\\d)$MORE_EPISODES"),
+        Regex("(?i)(?:S|(?<![\\p{L}\\p{N}])Season[ ._-]*)(\\d{1,3})[ ._-]*$EPISODE_LABEL(\\d{1,3})(?!\\d)$MORE_EPISODES"),
         Regex("(?i)(?<!\\d)(\\d{1,2})x(\\d{1,3})(?!\\d)$MORE_EPISODES")
     )
     private val RELEASE_TAG = Regex("(?i)(?:^|[ ._-])(?:(?:2160|1080|720|576|480)[pi]|4k|uhd|web-?dl|web-?rip|blu-?ray|bdrip|hdtv|remux|" +
         "[xh][ .]?26[45]|hevc|proper|repack)(?=$|[ ._-])")
-    private val NEXT_EPISODE = Regex("(?i)([ ._]*-[ ._]*E?|[ ._]*E)(\\d{1,3})")
+    private val NEXT_EPISODE = Regex("(?i)($EPISODE_SEPARATOR)(\\d{1,3})")
     /** An episode named by the time it shows, as in S01E04-10-00.A.M. */
     private val CLOCK_NAME = Regex("(?i)^[ ._-]*\\d{1,2}[ ._:-]\\d{2}[ ._-]*[AP]\\.?M(?![A-Z])")
     // The separator after the number is not consumed, so S01-S03 names both seasons.
@@ -732,7 +767,7 @@ object NewznabProtocol {
 
     /**
      * Whether a release numbered by [match] in [title] holds [episode]. E01E02E03 lists three
-     * episodes; only a hyphen spans the ones between, as in E01-E03, so E01E03 is not E02.
+     * episodes; only a hyphen or "to" spans the ones between, as in E01-E03, so E01E03 is not E02.
      */
     private fun names(episode: Int, match: MatchResult, title: String): Boolean {
         var previous = match.groupValues[2].toInt()
@@ -745,7 +780,7 @@ object NewznabProtocol {
     }
 
     /**
-     * The episodes [match] numbers after its first, and whether a hyphen spans to each. Each must
+     * The episodes [match] numbers after its first, and whether a hyphen or "to" spans to each. Each must
      * follow the one before, and one without an E has at least the first's digits. Names that tell
      * the time, as in S01E02-8-00.A.M, S01E08-2-00.P.M or S01E04-10-00.A.M, number no other episode.
      */
@@ -760,7 +795,8 @@ object NewznabProtocol {
             val number = next.groupValues[2].toInt()
             val marked = separator.contains('E', ignoreCase = true)
             if (number <= previous || !marked && next.groupValues[2].length < first.length) break
-            episodes += number to ('-' in separator)
+            val delimiter = separator.trimStart(' ', '.', '_')
+            episodes += number to (delimiter.startsWith('-') || delimiter.startsWith("to", ignoreCase = true))
             previous = number
         }
         return episodes

@@ -75,6 +75,8 @@ internal object SimklWatchedAdapter : TrackingWatchedProvider {
         return SimklWatchedRepository.watchedItems(profileId)
     }
 
+    override fun needsFullRead() = SimklWatchedRepository.needsFullRead()
+
     override fun invalidateChangeDetection() = SimklWatchedRepository.invalidate()
 
     override fun consumeHistoryResets() = SimklWatchedRepository.consumeHistoryResets()

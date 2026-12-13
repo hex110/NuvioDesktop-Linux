@@ -85,6 +85,15 @@ class IptvRegionsTest {
     }
 
     @Test
+    fun `an add-on's group is read after its list's name and the emoji`() {
+        assertEquals("US", IptvRegions.regionOf("Channels - TV · 📺 US| ESPN+ PPV"))
+        assertEquals("DE", IptvRegions.regionOf("Channels - TV · 📺 Germany"))
+        assertEquals("BR", IptvRegions.regionOf("Channels - TV · 📺 BR┃ BRAZIL"))
+        assertNull(IptvRegions.regionOf("Live Now - TV · ⚽ Soccer"))
+        assertNull(IptvRegions.regionOf("Pluto TV · News"))
+    }
+
+    @Test
     fun `channel search matches every word or the number, name starts first`() {
         fun ch(num: Int, name: String) = IptvChannel(uid = num, key = "k$num", num = num, name = name, categoryId = "c")
         val channels = listOf(ch(1, "UK: BBC One HD"), ch(2, "BBC Two"), ch(3, "Sky Sports News"), ch(101, "BBC News"))

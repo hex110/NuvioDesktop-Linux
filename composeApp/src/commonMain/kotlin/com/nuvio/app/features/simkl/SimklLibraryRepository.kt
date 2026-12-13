@@ -193,16 +193,16 @@ internal object SimklLibraryRepository {
      */
     private fun publish(cache: SimklListCache, touchedKeys: Set<Int>) {
         val current = _uiState.value.allItems.associateBy { it.type to it.id }
-        fun build(bucket: SimklListBucket, contentType: String) = cache.entries
+        fun build(bucket: SimklListBucket, contentType: (SimklAllItemsEntry) -> String) = cache.entries
             .filter { it.bucket == bucket }
             .mapNotNull { cached ->
-                val item = cached.entry.toLibraryItem(contentType) ?: return@mapNotNull null
+                val item = cached.entry.toLibraryItem(contentType(cached.entry)) ?: return@mapNotNull null
                 if (cached.entry.simklKey in touchedKeys) item else current[item.type to item.id] ?: item
             }
         _uiState.value = SimklLibraryUiState(
-            shows = build(SimklListBucket.SHOWS, "series"),
-            movies = build(SimklListBucket.MOVIES, "movie"),
-            anime = build(SimklListBucket.ANIME, "series"),
+            shows = build(SimklListBucket.SHOWS) { "series" },
+            movies = build(SimklListBucket.MOVIES) { "movie" },
+            anime = build(SimklListBucket.ANIME) { entry -> if (entry.isAnimeMovie) "movie" else "series" },
             isLoading = false,
             hasLoaded = true,
         )

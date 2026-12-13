@@ -278,9 +278,10 @@ class NewznabClient(
             try {
                 val seasonUrl = NewznabProtocol.searchUrl(indexer, request, caps, wholeSeason = true, byTitle = byTitle)
                 Result.success(seasonReleases(indexer, request, caps, results, byTitle).orEmpty()
-                    .filter {
-                        NewznabProtocol.matches(it, request, idSearch = seasonUrl != null && NewznabProtocol.isIdSearch(seasonUrl),
-                            requireNumbering = true)
+                    .let { found ->
+                        val idSearch = seasonUrl != null && NewznabProtocol.isIdSearch(seasonUrl)
+                        val named = found.filter { NewznabProtocol.matches(it, request, idSearch, requireNumbering = true) }
+                        if (idSearch) named else NewznabProtocol.withoutConflictingIds(request, named)
                     })
             } catch (e: CancellationException) {
                 throw e
@@ -295,8 +296,15 @@ class NewznabClient(
         val url = NewznabProtocol.searchUrl(indexer, request, caps, byTitle = byTitle)
             ?: return@coroutineScope checked(season.await().getOrThrow())
         val episode = try {
-            pages(indexer, url, request, caps, results, byTitle = byTitle)
-                .filter { NewznabProtocol.matches(it, request, NewznabProtocol.isIdSearch(url)) }
+            val found = pages(indexer, url, request, caps, results, byTitle = byTitle)
+            val idSearch = NewznabProtocol.isIdSearch(url)
+            when {
+                // A movie's ID results are also judged by the title they are named after.
+                idSearch && !request.series -> NewznabProtocol.idResultsOf(request, found)
+                idSearch -> found.filter { NewznabProtocol.matches(it, request, idSearch = true) }
+                else -> NewznabProtocol.withoutConflictingIds(request,
+                    found.filter { NewznabProtocol.matches(it, request, idSearch = false) })
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

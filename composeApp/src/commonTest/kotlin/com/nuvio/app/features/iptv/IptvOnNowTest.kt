@@ -207,4 +207,13 @@ class IptvOnNowTest {
         val link = assertNotNull(IptvCatchup.link(m3u, channel, programme, null, nowMs = now))
         assertEquals("http://h/a.m3u8?utc=${programme.startMs / 1000}&lutc=${now / 1000}", link.url)
     }
+
+    @Test
+    fun `a title led by Película is a film, accent or not`() {
+        val on = IptvChannelNow(IptvMergedChannel(listOf(IptvChannel(uid = 1, key = "k", num = 1, name = "Uno", categoryId = "c"))), emptyList(), "")
+        listOf("Película: Heat", "PELÍCULA - Heat", "Pelicula: Heat", "Peli\u0301cula: Heat").forEach { title ->
+            assertTrue(IptvOnNow.isFilm(IptvEpgEntry(title, 0L, 6_000_000L), on), title)
+            assertEquals("Heat", IptvOnNow.filmQuery(title).first, title)
+        }
+    }
 }

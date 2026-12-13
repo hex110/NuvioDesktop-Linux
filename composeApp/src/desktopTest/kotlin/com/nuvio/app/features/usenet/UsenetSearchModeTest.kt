@@ -26,6 +26,11 @@ class UsenetSearchModeTest {
                 params["t"] == "caps" -> CAPS
                 params["imdbid"] == "8084058" -> rss(item("Suits.S01E02.2011.1080p.WEB-DL-DBTV", "/get?id=wrong-series"))
                 params["imdbid"] == "0290978" -> rss(item("The.Office.US.S01E01.1080p.WEB-DL-GRP", "/get?id=wrong-office"))
+                params["imdbid"] == "0167261" -> rss(item("The.Ring.2002.1080p.BluRay-GRP", "/get?id=wrong-movie"))
+                params["q"] == "The Two Towers" -> rss(
+                    item("The.Two.Towers.2002.1080p.BluRay-GRP", "/get?id=towers", imdb = "0167261"),
+                    item("The.Two.Towers.2002.720p.WEB-GRP", "/get?id=namesake", imdb = "0999999"),
+                )
                 params["imdbid"] != null || params["tvdbid"] != null -> rss() // The ID search finds nothing here.
                 params["q"] == "A Show S07E05" -> rss(item("A.Show.S07E05.1080p.WEB-DL-GRP", "/get?id=episode"))
                 params["q"] == "A Show S07" -> rss(item("A.Show.S07.1080p.WEB-DL-GRP", "/get?id=pack"))
@@ -119,13 +124,22 @@ class UsenetSearchModeTest {
         )
     }
 
+    @Test
+    fun `a movie filed under the wrong id falls back to the title, without its namesake`() = runBlocking {
+        val indexer = indexer(UsenetSearchMode.AUTO)
+        val towers = UsenetSearchRequest(imdbId = "tt0167261", title = "The Two Towers", otherTitles = emptyList(), year = 2002)
+        val found = client.search(indexer, towers, client.capabilities(indexer))
+        assertEquals(listOf("towers"), found.map { it.nzbUrl.substringAfter("id=") })
+        assertTrue(asked.filter { it["t"] != "caps" }.all { it["extended"] == "1" })
+    }
+
     private companion object {
         const val CAPS = """<caps><limits max="100"/><searching><search available="yes"/>
             <tv-search available="yes" supportedParams="q,imdbid,season,ep"/><movie-search available="yes" supportedParams="q,imdbid"/>
             </searching></caps>"""
 
-        fun item(title: String, link: String) = """<item><title>$title</title><pubDate>Fri, 09 Oct 2026 12:00:00 +0000</pubDate>
-            <enclosure type="application/x-nzb" url="$link" length="1000"/><newznab:attr name="size" value="2000000000"/></item>"""
+        fun item(title: String, link: String, imdb: String = "0") = """<item><title>$title</title><pubDate>Fri, 09 Oct 2026 12:00:00 +0000</pubDate>
+            <enclosure type="application/x-nzb" url="$link" length="1000"/><newznab:attr name="size" value="2000000000"/><newznab:attr name="imdb" value="$imdb"/></item>"""
 
         fun rss(vararg items: String) = """<rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>
             <newznab:response offset="0" total="${items.size}"/>${items.joinToString("")}</channel></rss>"""

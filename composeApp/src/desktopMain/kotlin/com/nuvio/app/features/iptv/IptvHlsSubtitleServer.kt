@@ -80,6 +80,15 @@ internal object IptvHlsSubtitleServer {
         @Volatile var joins = 0
         /** Video segments downloaded and re-timed (or on the way), by sequence: see [prefetch]. */
         val segmentsReady = java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.CompletableFuture<ByteArray?>>()
+        /**
+         * The newest sequence handed to the re-timer; null until mpv asks for its first segment.
+         * Nothing at or below it is ever re-timed again: see [prefetch].
+         */
+        var scheduledUpTo: Long? = null
+        /** The newest segment's re-timing, which the next one waits on. */
+        var lastScheduled: java.util.concurrent.CompletableFuture<ByteArray?>? = null
+        /** The newest segment mpv has asked for. */
+        @Volatile var lastServed: Long? = null
         /** The video's output offset in each segment, by the number the provider gave it, for subtitles. */
         val videoOffsets = java.util.concurrent.ConcurrentHashMap<Long, Long>()
         @Volatile var lastVideoOffset: Long? = null
@@ -104,7 +113,10 @@ internal object IptvHlsSubtitleServer {
     /** Newest video segments left out of the video playlist on channels with subtitles (2: about 10 s). */
     private const val VIDEO_HOLD_BACK_SEGMENTS = 2
 
-    private const val PREFETCH_KEEP = 8
+    /** Segments fetched ahead of the one mpv last asked for. */
+    private const val PREFETCH_AHEAD = 4
+    /** Segments kept behind the one mpv last asked for, for a retry. */
+    private const val KEEP_BEHIND = 2
     private const val PREFETCH_PARALLEL = 2
     private const val SEGMENT_WAIT_SECONDS = 25L
     private const val MAX_SEGMENT_BYTES = 64L * 1024 * 1024
@@ -195,10 +207,10 @@ internal object IptvHlsSubtitleServer {
         "vtt/$id.vtt"
     }
 
-    /** A video segment's local path, recorded for serving and fetched ahead. */
+    /** A video segment's local path, recorded for serving and fetched ahead once mpv is reading. */
     private fun mediaSegmentPath(session: Session, segment: HlsMediaSegment): String {
         synchronized(session) { session.mediaSegments[segment.sequence] = segment }
-        prefetch(session, segment)
+        session.lastServed?.let { prefetch(session, through = it + PREFETCH_AHEAD) }
         return "ts/${segment.sequence}.ts"
     }
 
@@ -400,25 +412,44 @@ internal object IptvHlsSubtitleServer {
      * Starts downloading and decrypting [segment] in the background, so it is ready by the time
      * mpv asks for it. Through a proxy each request is a chain of hops; with the playlist reload,
      * the segment request and the download all in FFmpeg's path a 5 s segment could take longer
-     * than 5 s, and the stream slipped behind the live window. Called as playlists name segments
-     * (in order); keeps the newest [PREFETCH_KEEP] and runs at most [PREFETCH_PARALLEL] downloads.
+     * than 5 s, and the stream slipped behind the live window. Starts with the first segment mpv
+     * asks for, then keeps [PREFETCH_AHEAD] listed segments beyond the one it last asked for, at
+     * most [PREFETCH_PARALLEL] downloads at a time.
      *
      * Each download is then re-timed on [retimer] once the segment before it has been, so the
      * channel's streams advance in sequence order whatever order FFmpeg asks in. The re-timed bytes
      * are kept: a retry gets the same, rather than moving the clock on again.
+     *
+     * A segment is scheduled once, ever: [MpegTsContinuity] reads a step backwards as a join and
+     * puts it after the last output, so re-timing an older segment again moves the clock on by its
+     * length. Playlists list far more than is kept (16 × 2 s on one channel), and re-scheduling the
+     * ones that had dropped out of the window on every refresh made the picture jump 6-34 s forward
+     * every few seconds.
      */
-    private fun prefetch(session: Session, segment: HlsMediaSegment) {
+    private fun prefetch(session: Session, through: Long, from: Long? = null) {
         synchronized(session.segmentsReady) {
-            if (session.segmentsReady.containsKey(segment.sequence)) return
-            val download = java.util.concurrent.CompletableFuture.supplyAsync({ downloadSegment(session, segment) }, prefetchPool)
-            val previous = session.segmentsReady[segment.sequence - 1]
-                ?: java.util.concurrent.CompletableFuture.completedFuture(null)
-            // handle(), not thenCombine(): a failed neighbour must not hold this one back.
-            val ready = previous.handle { _, _ -> Unit }
-                .thenCombineAsync(download, { _, bytes -> bytes?.let { retime(session, segment, it) } }, retimer)
-            session.segmentsReady[segment.sequence] = ready
-            val oldest = session.segmentsReady.keys.maxOrNull()?.minus(PREFETCH_KEEP) ?: return
-            session.segmentsReady.keys.removeIf { it < oldest }
+            // From the first request on; past segments FFmpeg skipped over (it fell out of the
+            // window and jumped ahead) are not fetched.
+            val next = session.scheduledUpTo?.plus(1)
+            val start = when {
+                next == null -> from ?: return
+                from != null && from > next -> from
+                else -> next
+            }
+            if (through < start) return
+            val due = synchronized(session) {
+                session.mediaSegments.values.filter { it.sequence in start..through }.sortedBy { it.sequence }
+            }
+            for (segment in due) {
+                val download = java.util.concurrent.CompletableFuture.supplyAsync({ downloadSegment(session, segment) }, prefetchPool)
+                val previous = session.lastScheduled ?: java.util.concurrent.CompletableFuture.completedFuture(null)
+                // handle(), not thenCombine(): a failed neighbour must not hold this one back.
+                val ready = previous.handle { _, _ -> Unit }
+                    .thenCombineAsync(download, { _, bytes -> bytes?.let { retime(session, segment, it) } }, retimer)
+                session.segmentsReady[segment.sequence] = ready
+                session.lastScheduled = ready
+                session.scheduledUpTo = segment.sequence
+            }
         }
     }
 
@@ -456,15 +487,23 @@ internal object IptvHlsSubtitleServer {
             ?: return output.respond(404, "Not Found")
         val segment = synchronized(session) { session.mediaSegments[sequence] } ?: return output.respond(404, "Not Found")
         val started = System.nanoTime()
-        if (!session.segmentsReady.containsKey(sequence)) prefetch(session, segment)
-        val pending = session.segmentsReady[sequence]
-        val wasReady = pending?.isDone == true
-        val body = runCatching { pending?.get(SEGMENT_WAIT_SECONDS, TimeUnit.SECONDS) }.getOrNull()
-        if (body == null) {
-            // Let a retry start a fresh download rather than meet the same failure.
-            session.segmentsReady.remove(sequence)
-            return output.respond(502, "Bad Gateway")
+        session.lastServed = maxOf(session.lastServed ?: sequence, sequence)
+        prefetch(session, through = sequence + PREFETCH_AHEAD, from = sequence)
+        synchronized(session.segmentsReady) {
+            session.segmentsReady.keys.removeIf { it < sequence - KEEP_BEHIND }
         }
+        val pending = session.segmentsReady[sequence]
+        if (pending == null) {
+            // Older than what has been re-timed and no longer kept. Re-timing it now would push the
+            // clock on (see prefetch): FFmpeg skips a missing segment and goes on to the next.
+            log.i { "segment $sequence asked for after it was dropped (re-timed up to ${session.scheduledUpTo})" }
+            return output.respond(404, "Not Found")
+        }
+        val wasReady = pending.isDone
+        // A failed download is not tried again: re-timed late it would push the clock on, and served
+        // as it came it would jump back. FFmpeg skips it, and the re-timer closes up the gap.
+        val body = runCatching { pending.get(SEGMENT_WAIT_SECONDS, TimeUnit.SECONDS) }.getOrNull()
+            ?: return output.respond(502, "Bad Gateway")
         log.d { "segment $sequence served (${if (wasReady) "ready" else "waited ${(System.nanoTime() - started) / 1_000_000}ms"})" }
         output.respond(200, "OK", body, "video/mp2t", headOnly)
     }

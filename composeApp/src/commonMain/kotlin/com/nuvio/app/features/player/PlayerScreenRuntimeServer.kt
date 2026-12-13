@@ -14,6 +14,7 @@ import com.nuvio.app.features.usenet.UsenetEngine
 import com.nuvio.app.features.usenet.UsenetFailedReleases
 import com.nuvio.app.features.usenet.usenetCompressed7z
 import com.nuvio.app.features.usenet.usenetStreamFailure
+import com.nuvio.app.features.usenet.usenetStreamFailureDetail
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -90,7 +91,8 @@ private fun PlayerScreenRuntime.BindUsenetStreamFailureEffect() {
             if (activeSourceUrl != url || playbackAttemptId != attemptId) return@LaunchedEffect
             usenetLog.i {
                 "Usenet stream failed: $failure" + (if (usenetCompressed7z(diagnostics)) " (compressed 7z)" else "") +
-                    (if (started) " during playback" else " before the first frame")
+                    (if (started) " during playback" else " before the first frame") +
+                    (usenetStreamFailureDetail(diagnostics)?.let { " ($it)" } ?: "")
             }
             activeStream?.let { UsenetFailedReleases.record(it, failure) }
             activeStream?.nzbUrl?.let { com.nuvio.app.features.usenet.UsenetStats.failedWhilePlaying(it, com.nuvio.app.features.usenet.usenetIncompleteFailure(failure)) }

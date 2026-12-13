@@ -390,6 +390,12 @@ private val LanguageNameAliases = mapOf(
 // and compiling this per call was most of a 376 ms UI-thread stall on Play (Nov 25).
 private val WhitespaceRun = Regex("\\s+")
 
+// Sorted once, longest name first (a stable sort, so the same order the per-call sort gave).
+// languageLabelForCode normalizes every addon subtitle's language on each player recomposition, and
+// re-sorting this table per call made that a 600-690 ms UI-thread stall about once a second during
+// playback with a long addon subtitle list (user report, 2026-12-07).
+private val LanguageNameAliasesLongestFirst = LanguageNameAliases.entries.sortedByDescending { it.key.length }
+
 fun normalizeLanguageCode(language: String?): String? {
     val raw = language
         ?.trim()
@@ -428,8 +434,7 @@ fun normalizeLanguageCode(language: String?): String? {
 
     LanguageCodeAliases[raw]?.let { return it.replace('_', '-').lowercase() }
     LanguageNameAliases[tokenized]?.let { return it }
-    LanguageNameAliases.entries
-        .sortedByDescending { it.key.length }
+    LanguageNameAliasesLongestFirst
         .firstOrNull { (name, _) ->
             tokenized == name ||
                 tokenized.startsWith("$name ") ||
@@ -475,11 +480,20 @@ fun languageMatchesPreferenceExactly(trackLanguage: String?, targetLanguage: Str
     return normalizedTrack == normalizedTarget
 }
 
+// Each option's code normalized once; the first option wins a shared code, as the linear scan did.
+// Built lazily so it does not depend on where AvailableLanguageOptions sits in this file.
+private val LanguageLabelResByNormalizedCode: Map<String, StringResource> by lazy {
+    buildMap {
+        AvailableLanguageOptions.forEach { option ->
+            val normalized = normalizeLanguageCode(option.code) ?: return@forEach
+            if (normalized !in this) put(normalized, option.labelRes)
+        }
+    }
+}
+
 private fun languageLabelResForCode(code: String?): StringResource? {
     val normalized = normalizeLanguageCode(code) ?: return null
-    return AvailableLanguageOptions.firstOrNull {
-        normalizeLanguageCode(it.code) == normalized
-    }?.labelRes
+    return LanguageLabelResByNormalizedCode[normalized]
 }
 
 @Composable

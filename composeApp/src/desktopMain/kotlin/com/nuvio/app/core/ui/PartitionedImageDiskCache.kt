@@ -79,6 +79,19 @@ internal class PartitionedImageDiskCache(
         animated.shutdown()
     }
 
+    fun flushJournals() {
+        stills.flushJournals()
+        animated.flushJournals()
+    }
+
+    /** Puts entry files their journals lost back in both partitions; see [ImageCacheOrphanSweep]. */
+    fun sweepOrphans() {
+        (stills as? ShardedImageDiskCache)?.sweepOrphans()
+        (animated as? CompactImageDiskCache)?.let { cache ->
+            ImageCacheOrphanSweep.sweep(cache.directory.toNioPath(), listOf(cache)) { cache }
+        }
+    }
+
     /** Opens both partitions now (each replays its journal), the stills shards in parallel. */
     fun warm(probeKey: String) {
         val animatedOpen = Thread({ runCatching { animated.openSnapshot(probeKey)?.close() } }, "nuvio-image-cache-open-animated")

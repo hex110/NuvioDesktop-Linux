@@ -904,7 +904,7 @@ object TmdbService {
         val body = fetch<TmdbOtherTitlesResponse>(
             endpoint = endpoint,
             apiKey = apiKey,
-            query = mapOf("append_to_response" to "alternative_titles"),
+            query = mapOf("append_to_response" to if (isTv) "alternative_titles" else "alternative_titles,translations"),
         ) ?: return null
         val alternatives = body.alternativeTitles?.let { it.results + it.titles }.orEmpty()
             .mapNotNull { it.title?.trim()?.takeIf(String::isNotBlank) }
@@ -932,6 +932,9 @@ object TmdbService {
             title = (body.title ?: body.name)?.trim()?.takeIf { it.isNotBlank() },
             originalTitle = (body.originalTitle ?: body.originalName)?.trim()?.takeIf { it.isNotBlank() },
             alternativeTitles = alternatives,
+            translatedTitles = body.translations?.translations.orEmpty()
+                .mapNotNull { it.data?.title?.trim()?.takeIf(String::isNotBlank) }
+                .distinct(),
             releaseDate = body.releaseDate?.trim()?.takeIf { it.isNotBlank() },
             firstAirDate = body.firstAirDate?.trim()?.takeIf { it.isNotBlank() },
             lastAirDate = body.lastAirDate?.trim()?.takeIf { it.isNotBlank() },
@@ -1184,6 +1187,8 @@ data class TmdbOtherTitles(
     val title: String?,
     val originalTitle: String?,
     val alternativeTitles: List<String>,
+    /** A film's title in other languages, where it differs from the original; empty for shows. */
+    val translatedTitles: List<String> = emptyList(),
     val releaseDate: String? = null,
     val firstAirDate: String? = null,
     val lastAirDate: String? = null,
@@ -1207,7 +1212,14 @@ private data class TmdbOtherTitlesResponse(
     @SerialName("vote_count") val voteCount: Int? = null,
     val seasons: List<TmdbTvSeasonSummary> = emptyList(),
     @SerialName("alternative_titles") val alternativeTitles: TmdbAlternativeTitles? = null,
+    val translations: TmdbTitleTranslations? = null,
 )
+
+@Serializable
+private data class TmdbTitleTranslations(val translations: List<TmdbTitleTranslation> = emptyList())
+
+@Serializable
+private data class TmdbTitleTranslation(val data: TmdbAlternativeTitle? = null)
 
 /** Shows list them as `results`, films as `titles`. */
 @Serializable

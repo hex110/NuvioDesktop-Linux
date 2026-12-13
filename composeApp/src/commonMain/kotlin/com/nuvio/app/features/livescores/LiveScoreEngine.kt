@@ -171,7 +171,7 @@ object LiveScoreEngine {
             .mapNotNull { match -> scoreboardPath(match)?.let { it to match.sport } }
             .distinct()
             .forEach { (path, sport) ->
-                fetchEspn("$path/scoreboard", sport)?.let { text -> parseEspnScoreboard(text, sport).forEach { observe(it, settings) } }
+                fetchEspn(path, sport)?.let { text -> parseEspnScoreboard(text, sport).forEach { observe(it, settings) } }
             }
         if (usingBackup && LiveSport.Football in sports && (live.any { it.sport == LiveSport.Football } || soonOrLive.isNotEmpty())) {
             pollApiFootball(settings)
@@ -213,12 +213,13 @@ object LiveScoreEngine {
         }
         val leagueFavourites = settings.favourites.map { it.sport }.distinct()
             .filter { LiveScoreCatalog.espnAllPath(it) == null }
-            .flatMap(LiveScoreCatalog::leaguesOf)
+            // Only leagues a favourite can be picked from: a basketball favourite is an NBA or WNBA team, not a college one.
+            .flatMap { sport -> LiveScoreCatalog.leaguesOf(sport).filter { it in LiveScoreCatalog.teamSources } }
         // Followed competitions: each one's own scoreboard (small), unless the "all" feed already covered the sport.
         (followedComps + leagueFavourites).distinct()
             .filter { it.espnPath != null && it.sport !in favouriteSports && it.sport != LiveSport.Mma }
             .forEach { competition ->
-                fetchEspn("${competition.espnPath}/scoreboard", competition.sport)?.let { text ->
+                fetchEspn(competition.espnScoreboard() ?: return@forEach, competition.sport)?.let { text ->
                     parseEspnScoreboard(text, competition.sport).forEach { observe(it, settings) }
                 }
             }
@@ -227,20 +228,20 @@ object LiveScoreEngine {
             .filter { it.espnPath != null && it.sport in favouriteSports && it.sport != LiveSport.Mma }
             .filter { competition -> matches.values.none { it.competitionKey == competition.key } }
             .forEach { competition ->
-                fetchEspn("${competition.espnPath}/scoreboard", competition.sport)?.let { text ->
+                fetchEspn(competition.espnScoreboard() ?: return@forEach, competition.sport)?.let { text ->
                     parseEspnScoreboard(text, competition.sport).forEach { observe(it, settings) }
                 }
             }
     }
 
-    /** A match's own competition scoreboard: the catalogue's path, or ESPN's league id for one not listed. */
+    /** A match's own competition scoreboard (`<path>/scoreboard[?groups=]`): the catalogue's, or a feed for one not listed. */
     private fun scoreboardPath(match: LiveMatch): String? {
-        LiveScoreCatalog.byKey(match.competitionKey.orEmpty())?.espnPath?.let { return it }
+        LiveScoreCatalog.byKey(match.competitionKey.orEmpty())?.espnScoreboard()?.let { return it }
         val leagueId = match.competitionKey?.takeIf { key -> key.all { it.isDigit() } } ?: return null
         return when (match.sport) {
             // A rugby league id in a uid is not its URL slug: an unlisted competition is read from the "all" feed.
-            LiveSport.Rugby -> "rugby/all"
-            LiveSport.RugbyLeague -> "rugby-league/3"
+            LiveSport.Rugby -> "rugby/all/scoreboard"
+            LiveSport.RugbyLeague -> "rugby-league/3/scoreboard"
             // ESPN football paths are slugs; an unlisted league's favourite match uses the match report instead.
             else -> null
         }

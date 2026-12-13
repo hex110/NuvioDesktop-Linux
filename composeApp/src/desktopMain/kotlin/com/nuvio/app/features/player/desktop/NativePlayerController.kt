@@ -85,6 +85,8 @@ import com.nuvio.app.features.player.SubtitleBackgroundColorSwatches
 import com.nuvio.app.features.player.SubtitleShadowColorSwatches
 import com.nuvio.app.features.player.SubtitleAssStyleMode
 import com.nuvio.app.features.player.SubtitleStyleState
+import com.nuvio.app.features.player.SUBTITLE_MPV_MARGIN_Y_DEFAULT
+import com.nuvio.app.features.player.subtitleMarginY
 import com.nuvio.app.features.player.subtitleShadowOffsetLabel
 import com.nuvio.app.features.player.SubtitleTrack
 import com.nuvio.app.features.player.inferForcedSubtitleTrack
@@ -222,6 +224,8 @@ internal class NativePlayerController(
     // would fall below it are lifted onto it for as long as it is there; see
     // effectiveSubtitlePosition.
     private var hudSubtitleClearancePercent = 0.0
+    /** The player handle a negative bottom offset last set `sub-margin-y` on, or 0. */
+    private var subtitleMarginYWrittenFor = 0L
     @Volatile
     private var pendingSubtitleDelayMs: Int? = null
     @Volatile
@@ -587,7 +591,12 @@ internal class NativePlayerController(
                 // playlist fetch, made here off the UI thread and outside the lifecycle lock.
                 val isIptv = com.nuvio.app.features.iptv.IptvPlaybackSession.isIptvUrl(pending.sourceUrl)
                 val mpvSourceUrl = if (isIptv) {
-                    com.nuvio.app.features.iptv.IptvHlsSubtitleServer.playbackUrlFor(pending.sourceUrl, pending.headerLines)
+                    // Settings > Live TV > Play channels directly: the provider's own URL, as Ctrl+V plays it.
+                    if (com.nuvio.app.features.iptv.IptvRepository.settings.value.directHls) {
+                        pending.sourceUrl
+                    } else {
+                        com.nuvio.app.features.iptv.IptvHlsSubtitleServer.playbackUrlFor(pending.sourceUrl, pending.headerLines)
+                    }
                 } else {
                     // fork:faststream-optin - the loopback copy while FastStream is on for this stream.
                     com.nuvio.app.features.youtube.YouTubeFastStream.playbackUrl(pending.sourceUrl)
@@ -1011,6 +1020,20 @@ internal class NativePlayerController(
         try {
             NativePlayerBridge.mpvCommand(current, args)
         } catch (_: UnsatisfiedLinkError) {
+        }
+    }
+
+    /**
+     * Hero trailers: whether the quick Auto Crop has decided the bars and its crop is on screen, so the reveal can wait
+     * for it and the trailer appears at its cropped size instead of zooming in about 1.5 s later. False with no player
+     * yet; true on a bridge without the call (an older DLL, macOS), where there is nothing to wait for.
+     */
+    fun isAutoCropSettled(): Boolean {
+        val current = handle.takeIf { it != 0L } ?: return false
+        return try {
+            NativePlayerBridge.isAutoCropSettled(current)
+        } catch (_: UnsatisfiedLinkError) {
+            true
         }
     }
 
@@ -1522,6 +1545,13 @@ internal class NativePlayerController(
         showPresetPill(localizedString(Res.string.player_hud_rtx_true_hdr), rtxPillValue(next, settings.desktopAnimeSvpEnabled, driverOff))
     }
 
+    // The player menu's Loop: mpv repeats the file itself, so it never reports an end and nothing
+    // advances. Written on each file load too, since a new player instance starts with loop-file=no.
+    private fun applyLoopFile(current: Long) {
+        val loop = PlayerSettingsRepository.uiState.value.playerLoopSessionEnabled
+        NativePlayerBridge.setMpvProperty(current, "loop-file", if (loop) "inf" else "no")
+    }
+
     private fun rtxPillValue(enabled: Boolean, svpEnabled: Boolean, driverOff: Boolean): String = when {
         !enabled -> localizedString(Res.string.compose_action_off)
         driverOff -> localizedString(Res.string.player_hud_on_off_in_the_nvidia_app)
@@ -1773,6 +1803,16 @@ internal class NativePlayerController(
             toggleRtxTrueHdrForSession()
             return
         }
+        if (type == "toggleLoop") {
+            val next = !PlayerSettingsRepository.uiState.value.playerLoopSessionEnabled
+            PlayerSettingsRepository.setPlayerLoopSessionEnabled(next)
+            handle.takeIf { it != 0L }?.let(::applyLoopFile)
+            showPresetPill(
+                localizedString(Res.string.player_hud_loop),
+                localizedString(if (next) Res.string.compose_action_on else Res.string.compose_action_off),
+            )
+            return
+        }
         // Both the AWT key dispatcher and the HUD (its speed button and the step/toggle keys, which
         // this page owns whenever the WebView holds focus) route relative speed changes here, so the
         // Kotlin rules run against mpv's live speed either way and the pill is raised in one place.
@@ -1989,6 +2029,10 @@ internal class NativePlayerController(
                     val hiddenThrough = tracksHiddenThroughGeneration
                     if (hiddenThrough >= 0 && attachGeneration.get() > hiddenThrough) {
                         tracksHiddenThroughGeneration = -1L
+                    }
+                    // Only when on: off leaves an mpv.conf loop-file alone (the toggle writes "no").
+                    if (PlayerSettingsRepository.uiState.value.playerLoopSessionEnabled) {
+                        handle.takeIf { it != 0L }?.let(::applyLoopFile)
                     }
                     if (livePending?.tracePlaybackStart == true && DesktopHostOs.current == DesktopHostOs.WINDOWS) {
                         DisplayRefreshSwitcher.matchWhenKnown(liveHostViewPtr) {
@@ -2766,6 +2810,14 @@ internal class NativePlayerController(
             style.blur.coerceIn(SUBTITLE_BLUR_MIN, SUBTITLE_BLUR_MAX).toString(),
         )
         NativePlayerBridge.setMpvProperty(current, "sub-italic", if (style.italic) "yes" else "no")
+        // A bottom offset below 0 lowers subtitles by shrinking mpv's bottom margin (subtitleMarginY).
+        // Offsets 0 and up never write it, so mpv's default (or an mpv.conf value) stays, unless this
+        // player was given a negative offset earlier: then it goes back to the default.
+        val marginY = style.subtitleMarginY()
+        if (marginY != null || subtitleMarginYWrittenFor == current) {
+            NativePlayerBridge.setMpvProperty(current, "sub-margin-y", (marginY ?: SUBTITLE_MPV_MARGIN_Y_DEFAULT).toString())
+            subtitleMarginYWrittenFor = if (marginY != null) current else 0L
+        }
         // ASS/SSA tracks: the override level decides how much of everything else below reaches
         // them at all, and carries its own size factor. Both go through one native call because the
         // bridge has to know which subtitle track is selected before it can apply either.
@@ -2812,7 +2864,8 @@ internal class NativePlayerController(
         val base = style.toMpvSubtitlePosition()
         val clearance = hudSubtitleClearancePercent
         if (clearance <= 0.0) return base
-        val ceiling = floor(clearance + 100.0 * MPV_DEFAULT_SUB_MARGIN_Y / 720.0).toInt().coerceIn(0, 150)
+        val marginY = style.subtitleMarginY()?.toDouble() ?: MPV_DEFAULT_SUB_MARGIN_Y
+        val ceiling = floor(clearance + 100.0 * marginY / 720.0).toInt().coerceIn(0, 150)
         return minOf(base, ceiling)
     }
 
@@ -3076,7 +3129,8 @@ private fun SubtitleStyleState.toMpvSubtitleAssScale(): Double =
 private const val MPV_DEFAULT_SUB_MARGIN_Y = 22.0
 
 private fun SubtitleStyleState.toMpvSubtitlePosition(): Int =
-    (100 - (bottomOffset / 2)).coerceIn(0, 150)
+    // Offsets below 0 stay at 100 and lower the margin instead (subtitleMarginY).
+    (100 - (bottomOffset.coerceAtLeast(0) / 2)).coerceIn(0, 150)
 
 // mpv's sub-font-size is an unbounded positive double; the floor mirrors the UI's 6 sp minimum
 // (×3) so a corrupt persisted value can't render invisible subtitles. The 96f ceiling is kept
@@ -3620,6 +3674,8 @@ internal fun PlayerControlsState.toControlsJson(
         appendJsonField("desktopAnimeSvpEnabled", video.desktopAnimeSvpEnabled)
         append(',')
         appendJsonField("rtxVsrEnabled", video.rtxVsrEnabled)
+        append(',')
+        appendJsonField("loopEnabled", video.loopEnabled)
         append(',')
         appendJsonField("rtxTrueHdrEnabled", video.rtxTrueHdrEnabled)
         append(',')

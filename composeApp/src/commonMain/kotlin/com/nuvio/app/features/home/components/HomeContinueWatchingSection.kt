@@ -13,7 +13,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.foundation.layout.BoxScope
@@ -723,7 +723,7 @@ private fun BoxScope.ContinueWatchingSourceShortcutButton(
     ) {
         val (icon, label) = when (shortcut.kind) {
             ContinueWatchingSourceShortcutKind.OpenSourcePicker ->
-                Icons.AutoMirrored.Filled.PlaylistPlay to stringResource(Res.string.play_choose_source)
+                Icons.AutoMirrored.Rounded.Notes to stringResource(Res.string.play_choose_source)
             ContinueWatchingSourceShortcutKind.ReuseLastLink ->
                 Icons.Default.PlayArrow to stringResource(Res.string.cw_action_play_last_link)
         }

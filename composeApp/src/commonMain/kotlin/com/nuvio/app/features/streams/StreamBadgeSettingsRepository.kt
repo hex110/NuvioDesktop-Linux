@@ -18,8 +18,8 @@ data class StreamBadgeSettingsUiState(
     val rules: StreamBadgeRules = StreamBadgeRules(),
     val showFileSizeBadges: Boolean = true,
     val showAddonLogo: Boolean = false,
-    /** Apply the built-in Usenet formatter layout to all stream results for display. */
-    val useUsenetFormatterForAll: Boolean = false,
+    /** How each result's name and details are shown: as the addon sent them, the HTPC layout, or the templates. */
+    val streamFormatter: StreamFormatterMode = StreamFormatterMode.ADDON,
     /** Badges for the video and audio that is playing, under the player title. */
     val showInPlayer: Boolean = false,
     /** Which imported pack the player badges use; blank = the stream list's active pack. */
@@ -33,6 +33,19 @@ data class StreamBadgeSettingsUiState(
      */
     val listTwoColumns: Boolean = false,
 )
+
+/**
+ * The stream list's formatter. Debrid links are renamed by the debrid templates when they load in
+ * every mode (upstream's behaviour); this choice is applied when a row is drawn.
+ */
+enum class StreamFormatterMode {
+    /** Name and description as the addon sent them. */
+    ADDON,
+    /** The built-in HTPC layout ([com.nuvio.app.features.usenet.UsenetStreamFormat.formatForAllResults]). */
+    HTPC,
+    /** The name and description templates, for every result. */
+    CUSTOM,
+}
 
 enum class StreamBadgePlacement {
     TOP,
@@ -53,7 +66,7 @@ object StreamBadgeSettingsRepository {
     private var streamBadgeRules = StreamBadgeRules()
     private var showFileSizeBadges = true
     private var showAddonLogo = false
-    private var useUsenetFormatterForAll = false
+    private var streamFormatter = StreamFormatterMode.ADDON
     private var showInPlayer = false
     private var playerBadgeSource = ""
     private var badgePlacement = StreamBadgePlacement.BOTTOM
@@ -75,7 +88,7 @@ object StreamBadgeSettingsRepository {
         streamBadgeRules = StreamBadgeRules()
         showFileSizeBadges = true
         showAddonLogo = false
-        useUsenetFormatterForAll = false
+        streamFormatter = StreamFormatterMode.ADDON
         showInPlayer = false
         playerBadgeSource = ""
         badgePlacement = StreamBadgePlacement.BOTTOM
@@ -171,12 +184,12 @@ object StreamBadgeSettingsRepository {
         StreamBadgeSettingsStorage.saveShowAddonLogo(enabled)
     }
 
-    fun setUseUsenetFormatterForAll(enabled: Boolean) {
+    fun setStreamFormatter(mode: StreamFormatterMode) {
         ensureLoaded()
-        if (useUsenetFormatterForAll == enabled) return
-        useUsenetFormatterForAll = enabled
+        if (streamFormatter == mode) return
+        streamFormatter = mode
         publish()
-        StreamBadgeSettingsStorage.saveUseUsenetFormatterForAll(enabled)
+        StreamBadgeSettingsStorage.saveStreamFormatter(mode.name)
     }
 
     fun setShowInPlayer(enabled: Boolean) {
@@ -238,7 +251,14 @@ object StreamBadgeSettingsRepository {
         streamBadgeRules = storedRules ?: legacyRules ?: StreamBadgeRules()
         showFileSizeBadges = StreamBadgeSettingsStorage.loadShowFileSizeBadges() ?: true
         showAddonLogo = StreamBadgeSettingsStorage.loadShowAddonLogo() ?: false
-        useUsenetFormatterForAll = StreamBadgeSettingsStorage.loadUseUsenetFormatterForAll() ?: false
+        // Before the three-way choice this was an on/off "Use Usenet formatter for all results".
+        streamFormatter = StreamBadgeSettingsStorage.loadStreamFormatter()
+            ?.let { stored -> StreamFormatterMode.entries.firstOrNull { it.name == stored } }
+            ?: if (StreamBadgeSettingsStorage.loadUseUsenetFormatterForAll() == true) {
+                StreamFormatterMode.HTPC
+            } else {
+                StreamFormatterMode.ADDON
+            }
         showInPlayer = StreamBadgeSettingsStorage.loadShowInPlayer() ?: false
         playerBadgeSource = StreamBadgeSettingsStorage.loadPlayerBadgeSource().orEmpty()
         badgePlacement = StreamBadgeSettingsStorage.loadStreamBadgePlacement()
@@ -265,7 +285,7 @@ object StreamBadgeSettingsRepository {
             rules = streamBadgeRules,
             showFileSizeBadges = showFileSizeBadges,
             showAddonLogo = showAddonLogo,
-            useUsenetFormatterForAll = useUsenetFormatterForAll,
+            streamFormatter = streamFormatter,
             showInPlayer = showInPlayer,
             playerBadgeSource = playerBadgeSource,
             badgePlacement = badgePlacement,

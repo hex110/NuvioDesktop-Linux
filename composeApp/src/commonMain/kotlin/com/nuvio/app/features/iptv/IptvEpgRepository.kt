@@ -137,12 +137,17 @@ object IptvEpgRepository {
                 state.value = GuideState(guide = readCachedGuide(guideCacheName(playlistId), url))
                 if (state.value.guide != null) _version.value++
             }
-            val due = force || IptvRefreshPolicy.isDue(
-                hours = IptvRepository.settings.value.refreshHours,
-                fetchedAt = state.value.guide?.fetchedAt ?: 0L,
-                now = System.currentTimeMillis(),
-                checkedSinceOpen = playlistId in checkedThisLaunch,
-            )
+            val due = if (IptvAddonUrls.isInlineEpgUrl(url)) {
+                // Read along with the channels, not downloaded: taken whenever the playlist's copy is the newer one.
+                (IptvAddonClient.inlineGuideReadAt(url) ?: 0L) > (state.value.guide?.fetchedAt ?: 0L)
+            } else {
+                force || IptvRefreshPolicy.isDue(
+                    hours = IptvRepository.settings.value.refreshHours,
+                    fetchedAt = state.value.guide?.fetchedAt ?: 0L,
+                    now = System.currentTimeMillis(),
+                    checkedSinceOpen = playlistId in checkedThisLaunch,
+                )
+            }
             if (!due) return
             checkedThisLaunch += playlistId
             state.update { it.copy(loading = true, failed = false) }

@@ -350,7 +350,18 @@ internal data class SimklAllItemsEntry(
     val movie: SimklMovieMedia? = null,
     val anime: SimklShowMedia? = null,
     val seasons: List<SimklWatchedSeason> = emptyList(),
+    /** `tv`, `movie`, `ova`, `ona`, `special`… — only on entries of the `anime` array. */
+    @SerialName("anime_type") val animeType: String? = null,
 )
+
+/**
+ * True for an anime film. The `anime` array holds films and series alike, each under a `show` key,
+ * and only `anime_type` tells them apart. Read as a series, a film's TMDB id names an unrelated TV
+ * show (Perfect Blue's movie 10494 is the series "Nowhere Man"): wrong poster, wrong details, no
+ * streams.
+ */
+internal val SimklAllItemsEntry.isAnimeMovie: Boolean
+    get() = animeType.equals("movie", ignoreCase = true) || (movie != null && show == null && anime == null)
 
 /**
  * The next unwatched episode of an all-items entry, attached by `next_watch_info=yes`.

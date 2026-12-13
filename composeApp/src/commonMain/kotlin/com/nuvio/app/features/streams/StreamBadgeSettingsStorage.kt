@@ -10,7 +10,8 @@ internal expect object StreamBadgeSettingsStorage {
     fun loadShowAddonLogo(): Boolean?
     fun saveShowAddonLogo(enabled: Boolean)
     fun loadUseUsenetFormatterForAll(): Boolean?
-    fun saveUseUsenetFormatterForAll(enabled: Boolean)
+    fun loadStreamFormatter(): String?
+    fun saveStreamFormatter(mode: String)
     fun loadShowInPlayer(): Boolean?
     fun saveShowInPlayer(enabled: Boolean)
     fun loadPlayerBadgeSource(): String?

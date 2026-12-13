@@ -70,6 +70,9 @@ func (s *Session) diagnostics() map[string]any {
 	v["articleSlabsBytes"] = s.store.allocated
 	s.store.mu.Unlock()
 	v["streamFailure"] = s.failure.get()
+	if detail := s.failure.getDetail(); detail != "" {
+		v["streamFailureDetail"] = detail
+	}
 	if holes := s.store.holes; holes != nil {
 		holes.mu.Lock()
 		v["filledArticles"] = holes.count

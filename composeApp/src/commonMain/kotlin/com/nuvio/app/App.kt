@@ -1165,6 +1165,8 @@ fun App() {
                     if (PlayerSettingsRepository.uiState.value.skipIntroEnabled) {
                         SkipDbDumpRepository.syncInBackground()
                     }
+                    // A debrid key reset on the provider's site still read "Connected" here.
+                    com.nuvio.app.features.debrid.DebridKeyHealth.checkConfiguredKeys()
                 }
             }
         }
@@ -2383,9 +2385,11 @@ private fun MainAppContent(
         // The search box open over the page counts as leaving it too: a trailer that started (and went full screen)
         // while someone was still typing or picking a suggestion took the page from under the box (a Dec 2026 report).
         // The Search tab's own results keep their trailers (Settings: trailers in search).
+        val nothingOver = !gameModeActive && startupOverlayVisible == null &&
+            !streamPickerOpen && !playlistWindowOpen && !panelRingOpen && !searchOverlayActive && !showcaseActive
         HomeHeroTrailerGate.setHomeActive(
-            (onTabsWithHomeStyleTab || onFolderDetail) && !gameModeActive && startupOverlayVisible == null &&
-                !streamPickerOpen && !playlistWindowOpen && !panelRingOpen && !searchOverlayActive && !showcaseActive,
+            active = (onTabsWithHomeStyleTab || onFolderDetail) && nothingOver,
+            catalogActive = navController.currentDestination?.hasRoute<CatalogRoute>() == true && nothingOver,
         )
     }
 
@@ -5250,13 +5254,16 @@ private fun MainAppContent(
             }
             // Which of the two `useAlternate` values reaches the source picker depends on the
             // configured preference, so it is resolved here rather than hardcoded per entry.
+            // Only with an item selected: routingFor loads the local library store, and this runs on
+            // the app shell's first draw, where a slow open (7.9 s once, Windows holding the file)
+            // froze the window. Every use below sits behind a selected item.
             val continueWatchingRouting = remember(selectedContinueWatching, localLibraryUiState) {
                 selectedContinueWatching?.let { item ->
                     LocalLibraryRepository.routingFor(item.parentMetaId, item.videoId)
-                } ?: LocalLibraryRepository.routingFor(null, null)
+                }
             }
             val continueWatchingAlternateOpensPicker = continueWatchingRouting
-                .alternateOpensSourcePicker(selectedContinueWatchingHasLocalPlayback)
+                ?.alternateOpensSourcePicker(selectedContinueWatchingHasLocalPlayback) == true
             val continueWatchingIsPlayable = selectedContinueWatching
                 ?.isCloudLibraryContinueWatchingItem() == false
             // Only offered when there is a local file AND the default click is not already playing

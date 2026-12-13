@@ -189,6 +189,7 @@ class SkipDbDumpIndex private constructor(
             // exact moment the index is at its largest.
             val canonicalTypes = HashMap<String, String>()
             val grouped = HashMap<String, MutableList<Entry>>()
+            val outroLengthsByShow = HashMap<String, MutableList<Long>>()
             var usableCount = 0
             for (segment in dump.segments) {
                 val startMs = segment.startMs ?: continue
@@ -215,14 +216,24 @@ class SkipDbDumpIndex private constructor(
                 )
                 val key = indexKey(segment.imdbId, segment.season, segment.episode)
                 grouped.getOrPut(key) { ArrayList(2) }.add(entry)
+                if (segment.season != null && segment.episode != null && entry.isOutro) {
+                    outroLengthsByShow.getOrPut(segment.imdbId) { ArrayList() }.add(endMs - startMs)
+                }
             }
+            val outroLimitByShow = outroLengthLimits(outroLengthsByShow)
 
             // Fixed arrays rather than the growable lists used to build them: an export averages
             // under two submissions per episode, so the list wrapper cost about as much as the
             // entries it held.
             val byKey = HashMap<String, Array<Entry>>(grouped.size * 4 / 3 + 1)
             for ((key, entries) in grouped) {
-                byKey[key] = entries.toTypedArray()
+                // Episode keys only: a film's key has no ':' and keeps its outros, however long.
+                val limitMs = outroLimitByShow[key.substringBefore(':', missingDelimiterValue = "")]
+                byKey[key] = if (limitMs == null) {
+                    entries.toTypedArray()
+                } else {
+                    entries.filterNot { it.isOutro && it.endMs - it.startMs > limitMs }.toTypedArray()
+                }
             }
             return SkipDbDumpIndex(
                 byKey = byKey,
@@ -230,6 +241,36 @@ class SkipDbDumpIndex private constructor(
                 segmentCount = usableCount,
             )
         }
+
+        private val Entry.isOutro: Boolean get() = segmentType.equals("outro", ignoreCase = true)
+
+        /**
+         * The longest outro each show's episodes may keep: [OUTLIER_OUTRO_MEDIAN_MULTIPLE] times the
+         * show's median outro, and never under [OUTLIER_OUTRO_FLOOR_MS]. An outro far longer than
+         * the show's usual credits is a submission that marked the closing scenes as well: Deep
+         * Space Nine's outros run a median 70 s, but 52 of its episodes had one of 4 to 8.5 minutes,
+         * 2x14's from 38:01 of 45:30, which put Skip and the next-episode card in the middle of the
+         * last act (user report, Dec 11). Dropping it lets another source fill the outro, or the
+         * next-episode card fall back to the user's own threshold. Measured on the Dec 10 export,
+         * this drops about 590 of 65,500 series outros across about 110 shows, and keeps shows whose credits
+         * are long in every episode (6 to 7 minutes on some hour-long dramas). Shows with fewer
+         * than [OUTLIER_OUTRO_MIN_SAMPLES] outros have no usual length to compare against.
+         */
+        private fun outroLengthLimits(lengthsByShow: Map<String, MutableList<Long>>): Map<String, Long> {
+            val limits = HashMap<String, Long>()
+            for ((imdbId, lengths) in lengthsByShow) {
+                if (lengths.size < OUTLIER_OUTRO_MIN_SAMPLES) continue
+                lengths.sort()
+                val mid = lengths.size / 2
+                val medianMs = if (lengths.size % 2 == 1) lengths[mid] else (lengths[mid - 1] + lengths[mid]) / 2
+                limits[imdbId] = maxOf(medianMs * OUTLIER_OUTRO_MEDIAN_MULTIPLE, OUTLIER_OUTRO_FLOOR_MS)
+            }
+            return limits
+        }
+
+        private const val OUTLIER_OUTRO_MIN_SAMPLES = 4
+        private const val OUTLIER_OUTRO_MEDIAN_MULTIPLE = 3
+        private const val OUTLIER_OUTRO_FLOOR_MS = 180_000L
 
         private fun indexKey(imdbId: String, season: Int?, episode: Int?): String =
             if (season == null || episode == null) imdbId else "$imdbId:$season:$episode"

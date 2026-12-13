@@ -183,6 +183,9 @@ internal object ServerCatalog {
             items = page.items,
             availableItemCount = page.rawItemCount,
             hasMore = page.nextSkip != null,
+            // Scrolls on in place (loadMoreLibraryServerSection) unless See more arrows is on.
+            paginates = page.nextSkip != null,
+            nextSkip = page.nextSkip,
         )
     }
 

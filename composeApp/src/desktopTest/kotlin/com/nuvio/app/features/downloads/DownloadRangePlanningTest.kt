@@ -2,6 +2,7 @@ package com.nuvio.app.features.downloads
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -45,6 +46,16 @@ class DownloadRangePlanningTest {
         assertEquals(totalBytes - 1L, ranges.last().endInclusive)
         assertEquals(totalBytes, ranges.sumOf { it.length })
         assertTrue(ranges.zipWithNext().all { (left, right) -> left.endInclusive + 1L == right.start })
+    }
+
+    @Test
+    fun `a resume is only appended when the server starts at the byte asked for`() {
+        assertTrue(resumesAt(206, "bytes 100-199/200", 100L))
+        assertTrue(resumesAt(206, "bytes 100-199/*", 100L))
+        assertFalse(resumesAt(206, "bytes 0-199/200", 100L))
+        assertFalse(resumesAt(206, null, 100L))
+        // A 200 is the whole file, which replaces the partial one.
+        assertTrue(resumesAt(200, null, 100L))
     }
 
     @Test

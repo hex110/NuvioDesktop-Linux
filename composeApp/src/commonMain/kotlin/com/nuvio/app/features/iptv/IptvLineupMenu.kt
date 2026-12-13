@@ -29,9 +29,11 @@ import com.nuvio.app.core.ui.NuvioGlass
 import com.nuvio.app.core.ui.smoothBorder
 import com.nuvio.app.core.ui.nuvio
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.iptv_action_close
 import nuvio.composeapp.generated.resources.iptv_category_other
 import nuvio.composeapp.generated.resources.iptv_hide_channel
 import nuvio.composeapp.generated.resources.iptv_hide_group
+import nuvio.composeapp.generated.resources.iptv_lineup_never_again
 import org.jetbrains.compose.resources.stringResource
 
 /*
@@ -53,6 +55,8 @@ internal fun IptvLineupMenu(
     val group = if (groupName == IptvPlaylistContent.OTHER_CATEGORY) stringResource(Res.string.iptv_category_other) else groupName
     val hideChannel = stringResource(Res.string.iptv_hide_channel)
     val hideGroup = stringResource(Res.string.iptv_hide_group, group)
+    val neverAgain = stringResource(Res.string.iptv_lineup_never_again)
+    val closeLabel = stringResource(Res.string.iptv_action_close)
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier
@@ -74,7 +78,7 @@ internal fun IptvLineupMenu(
             actions.forEachIndexed { index, action ->
                 LineupMenuButton(
                     label = when (action) {
-                        IptvLineupAction.Never -> "Never again: hide it for good"
+                        IptvLineupAction.Never -> neverAgain
                         IptvLineupAction.HideChannel -> hideChannel
                         IptvLineupAction.HideGroup -> hideGroup
                         else -> action.label
@@ -84,7 +88,7 @@ internal fun IptvLineupMenu(
                     onClick = { onAction(action) },
                 )
             }
-            LineupMenuButton(label = "Close", focused = false, danger = false, onClick = onBack)
+            LineupMenuButton(label = closeLabel, focused = false, danger = false, onClick = onBack)
         }
     }
 }

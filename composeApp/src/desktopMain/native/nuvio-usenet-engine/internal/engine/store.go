@@ -27,13 +27,18 @@ type bodyClient interface {
 }
 
 type article struct {
-	mu          sync.Mutex
-	cond        *sync.Cond
-	data        []byte
-	ready       int
-	written     int // current NNTP attempt; ready is the published prefix across retries.
-	meta        nntppool.YEncMeta
-	err         error
+	mu      sync.Mutex
+	cond    *sync.Cond
+	data    []byte
+	ready   int
+	written int // current NNTP attempt; ready is the published prefix across retries.
+	meta    nntppool.YEncMeta
+	err     error
+	// attemptErr is the current pass's damage (a CRC or yEnc fault, a changed
+	// payload): readers do not see it, and fetch either re-fetches the body
+	// once (repairing) or makes it err.
+	attemptErr  error
+	repairing   bool // a re-fetch after damage: overwrite the published prefix instead of comparing it.
 	done        bool
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -61,7 +66,7 @@ type Store struct {
 	closed                 bool
 	wg                     sync.WaitGroup
 	stats                  storeStats
-	readAheadCap           int64 // Config.ReadAheadMiB in bytes; 0: the default 32 MiB.
+	readAheadCap           int64        // Config.ReadAheadMiB in bytes; 0: the default 32 MiB.
 	nzb                    *nzbSnapshot // Metadata descriptor, owned by this session.
 }
 
@@ -74,6 +79,10 @@ type storeStats struct {
 	// Articles fetched only to find they were not the one a read needed (the offset guess
 	// missed): each a provider round trip before the right one is asked for.
 	LocateMisses int `json:"locateMisses"`
+	// Bodies that came back damaged and were fetched again, preferring another provider;
+	// RepairsFailed of them were damaged the second time too (the stream then fails).
+	Repairs       int `json:"repairs"`
+	RepairsFailed int `json:"repairsFailed"`
 }
 
 // A cancelled pool request can finish its protocol drain after BodyStream has
@@ -320,63 +329,97 @@ func (s *Store) fetch(a *article, speculative bool) {
 		}
 		err := s.allocate(a, size)
 		a.mu.Lock()
-		if a.meta.FileSize != 0 && (a.meta.FileSize != m.FileSize || a.meta.PartBegin != m.PartBegin || a.meta.PartSize != m.PartSize) {
+		if err == nil && a.meta.FileSize != 0 && (a.meta.FileSize != m.FileSize || a.meta.PartBegin != m.PartBegin || a.meta.PartSize != m.PartSize) {
 			err = fmt.Errorf("%w: article metadata changed during retry", errInvalidArticle)
 		}
-		a.meta = m
-		if a.err == nil {
-			a.err = err
+		if err == nil {
+			a.meta = m
+		} else if a.attemptErr == nil {
+			a.attemptErr = err
 		}
 		a.cond.Broadcast()
 		a.mu.Unlock()
 	}
 	var b *nntppool.ArticleBody
 	var err error
-	// The pool cannot replay a partially written io.Writer. Our shared slab can:
-	// compare the published prefix and append only new bytes. This also recovers
-	// live neighbours when a seek cancels a pipelined body on their connection.
-	for attempt := 0; attempt < 3; attempt++ {
+	ctx := a.ctx
+	// A body that arrives damaged (CRC or yEnc fault, a short or changed
+	// payload) is fetched once more, from another provider when there is one:
+	// a bad transfer or one provider's bad copy is common, an article broken
+	// everywhere is not. Readers wait for the second answer; only that one can
+	// fail the stream.
+	for pass := 0; ; pass++ {
+		// The pool cannot replay a partially written io.Writer. Our shared slab can:
+		// compare the published prefix and append only new bytes. This also recovers
+		// live neighbours when a seek cancels a pipelined body on their connection.
+		for attempt := 0; attempt < 3; attempt++ {
+			a.mu.Lock()
+			a.written = 0
+			a.mu.Unlock()
+			writer := &attemptWriter{active: true, article: a, onMeta: metaFn}
+			if speculative {
+				b, err = s.client.BodyStream(ctx, a.id, writer, writer.metadata)
+			} else {
+				b, err = s.client.BodyStreamPriority(ctx, a.id, writer, writer.metadata)
+			}
+			writer.seal()
+			a.mu.Lock()
+			// The pool already handles provider fallback for missing articles.
+			// Replaying its terminal miss only repeats the same lookup.
+			permanent := a.err != nil || a.attemptErr != nil || permanentStreamFailure(err) != ""
+			a.mu.Unlock()
+			if err == nil || a.ctx.Err() != nil || permanent {
+				break
+			}
+		}
 		a.mu.Lock()
-		a.written = 0
+		bad := a.attemptErr
+		if bad == nil {
+			bad = err
+		}
+		if bad == nil && (b == nil || b.Encoding != nntppool.EncodingYEnc) {
+			bad = fmt.Errorf("%w: article is not yEnc encoded", errInvalidArticle)
+		}
+		if bad == nil && b.ExpectedCRC != 0 && !b.CRCValid {
+			bad = fmt.Errorf("%w: article CRC mismatch", errInvalidArticle)
+		}
+		if bad == nil {
+			expected := a.meta.PartSize
+			if expected == 0 {
+				expected = a.meta.FileSize
+			}
+			if int64(a.ready) != expected || int64(a.written) != expected {
+				bad = fmt.Errorf("%w: short yEnc payload (%d/%d, attempt %d): %w", errInvalidArticle, a.ready, expected, a.written, io.ErrUnexpectedEOF)
+			}
+		}
+		if pass == 0 && a.err == nil && a.ctx.Err() == nil && damagedArticle(bad) {
+			a.attemptErr = nil
+			a.repairing = true
+			a.mu.Unlock()
+			if b != nil && b.Provider != "" {
+				ctx = nntppool.WithAvoidedProvider(a.ctx, b.Provider)
+			}
+			s.mu.Lock()
+			s.stats.Repairs++
+			s.mu.Unlock()
+			continue
+		}
+		if a.err == nil {
+			a.err = bad
+		}
+		repairFailed := a.repairing && a.err != nil && damagedArticle(a.err)
+		a.repairing = false
+		a.attemptErr = nil
+		a.done = true
+		a.cond.Broadcast()
 		a.mu.Unlock()
-		writer := &attemptWriter{active: true, article: a, onMeta: metaFn}
-		if speculative {
-			b, err = s.client.BodyStream(a.ctx, a.id, writer, writer.metadata)
-		} else {
-			b, err = s.client.BodyStreamPriority(a.ctx, a.id, writer, writer.metadata)
+		if repairFailed {
+			s.mu.Lock()
+			s.stats.RepairsFailed++
+			s.mu.Unlock()
 		}
-		writer.seal()
-		a.mu.Lock()
-		// The pool already handles provider fallback for missing articles.
-		// Replaying its terminal miss only repeats the same lookup.
-		permanent := a.err != nil || permanentStreamFailure(err) != ""
-		a.mu.Unlock()
-		if err == nil || a.ctx.Err() != nil || permanent {
-			break
-		}
+		break
 	}
-	a.mu.Lock()
-	if a.err == nil {
-		a.err = err
-	}
-	if a.err == nil && (b == nil || b.Encoding != nntppool.EncodingYEnc) {
-		a.err = fmt.Errorf("%w: article is not yEnc encoded", errInvalidArticle)
-	}
-	if a.err == nil && b.ExpectedCRC != 0 && !b.CRCValid {
-		a.err = fmt.Errorf("%w: article CRC mismatch", errInvalidArticle)
-	}
-	if a.err == nil {
-		expected := a.meta.PartSize
-		if expected == 0 {
-			expected = a.meta.FileSize
-		}
-		if int64(a.ready) != expected || int64(a.written) != expected {
-			a.err = fmt.Errorf("%w: short yEnc payload (%d/%d, attempt %d): %w", errInvalidArticle, a.ready, expected, a.written, io.ErrUnexpectedEOF)
-		}
-	}
-	a.done = true
-	a.cond.Broadcast()
-	a.mu.Unlock()
 	s.mu.Lock()
 	if errors.Is(a.err, nntppool.ErrArticleNotFound) && a.ctx.Err() == nil {
 		s.missing[a.id] = true
@@ -399,7 +442,7 @@ func (a *article) Write(p []byte) (int, error) {
 	// nntppool owns cancellation/draining at the protocol layer. Never return a
 	// writer error after its decoder modified the wire buffer in place: dropping
 	// decoded bytes preserves framing until the pool abandons this response.
-	if a.done || a.err != nil {
+	if a.done || a.err != nil || a.attemptErr != nil {
 		return len(p), nil
 	}
 	if err := a.ctx.Err(); err != nil {
@@ -411,13 +454,13 @@ func (a *article) Write(p []byte) (int, error) {
 		expected = a.meta.FileSize
 	}
 	if int64(len(p)) > expected-int64(a.written) {
-		a.err = fmt.Errorf("%w: yEnc payload exceeds announced part size", errInvalidArticle)
-		a.cond.Broadcast()
+		a.attemptErr = fmt.Errorf("%w: yEnc payload exceeds announced part size", errInvalidArticle)
 		return len(p), nil
 	}
-	if overlap := min(len(p), a.ready-a.written); overlap > 0 && !bytes.Equal(p[:overlap], a.data[a.written:a.written+overlap]) {
-		a.err = fmt.Errorf("%w: article payload changed during retry", errInvalidArticle)
-		a.cond.Broadcast()
+	// A repair overwrites what the damaged pass published: readers that already
+	// took those bytes keep them (the player resyncs), later readers get the fix.
+	if overlap := min(len(p), a.ready-a.written); overlap > 0 && !a.repairing && !bytes.Equal(p[:overlap], a.data[a.written:a.written+overlap]) {
+		a.attemptErr = fmt.Errorf("%w: article payload changed during retry", errInvalidArticle)
 		return len(p), nil
 	}
 	n := copy(a.data[a.written:], p)

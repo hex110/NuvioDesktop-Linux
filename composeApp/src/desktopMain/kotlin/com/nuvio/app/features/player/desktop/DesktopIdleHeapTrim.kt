@@ -45,6 +45,7 @@ internal object DesktopIdleHeapTrim {
     fun onWindowVisibilityChanged(visible: Boolean) {
         // Home trailers stop while nobody can see them, and the hero stops rotating.
         com.nuvio.app.features.home.components.HomeHeroTrailerGate.setWindowVisible(visible)
+        com.nuvio.app.core.diagnostics.DesktopIoLog.windowShown = visible
         DesktopArtworkCaches.onWindowVisibilityChanged(visible)
         if (visible) {
             trimmedWhileHidden = false

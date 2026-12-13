@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -94,6 +93,7 @@ import com.nuvio.app.isDesktop
 import com.nuvio.app.core.ui.NuvioAsyncImage as AsyncImage
 import com.nuvio.app.core.ui.NuvioBackButton
 import com.nuvio.app.core.ui.KeepListAtTopWhileItemsArrive
+import com.nuvio.app.core.ui.KeyboardInputMode
 import com.nuvio.app.core.ui.NuvioPosterCard
 import com.nuvio.app.core.ui.BrowsePageBackgroundMode
 import com.nuvio.app.core.ui.HeroAmbientBackdrop
@@ -102,6 +102,7 @@ import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.features.settings.rememberEffectiveBrowsePageBackgroundMode
 import com.nuvio.app.core.ui.LocalCollectionsPosterSurface
 import com.nuvio.app.core.ui.NuvioPosterShape
+import com.nuvio.app.core.ui.NuvioShelfItemSlot
 import com.nuvio.app.core.ui.rememberHomePosterCardStyleUiState
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.core.ui.rememberMouseActivityState
@@ -135,6 +136,7 @@ import com.nuvio.app.features.home.components.homeSectionHorizontalPaddingForWid
 import com.nuvio.app.features.home.immersiveCatalogPosterBaseWidthDp
 import com.nuvio.app.features.home.immersiveShelfHeightDp
 import com.nuvio.app.features.home.components.HomeHeroSection
+import com.nuvio.app.features.home.components.HomePosterHoverPreview
 import com.nuvio.app.features.home.rememberSettledHeroFocus
 import com.nuvio.app.features.home.components.HomeHeroTrailerManualTrigger
 import com.nuvio.app.features.home.components.HomeTvKey
@@ -1478,6 +1480,7 @@ private fun FolderCoverImage(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun TabbedGridContent(
     sessionKey: String,
@@ -1555,10 +1558,11 @@ private fun TabbedGridContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
-
         val selectedTab = uiState.tabs.getOrNull(uiState.selectedTabIndex)
         if (selectedTab == null) return
+        // The card under the pointer, highlighted as on Home. These layouts have no keyboard cursor, so nothing is lit
+        // while the keys are in use or once the pointer leaves.
+        var hoveredKey by remember(sessionKey, uiState.selectedTabIndex) { mutableStateOf<Any?>(null) }
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val columns = remember(maxWidth) { folderDetailGridColumnsForWidth(maxWidth) }
@@ -1571,9 +1575,13 @@ private fun TabbedGridContent(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         state = gridState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onPointerEvent(PointerEventType.Exit) { hoveredKey = null },
                         contentPadding = PaddingValues(
                             start = 16.dp,
+                            // Inside the grid, which clips at its top edge: room for the first row to grow on hover.
+                            top = 8.dp,
                             end = 16.dp,
                             bottom = nuvioSafeBottomPadding(18.dp),
                         ),
@@ -1585,18 +1593,40 @@ private fun TabbedGridContent(
                             key = { item -> item.lazyKey },
                         ) { keyedItem ->
                             val item = keyedItem.value
-                            NuvioPosterCard(
-                                title = item.name,
-                                imageUrl = item.poster,
-                                shape = NuvioPosterShape.Poster,
-                                detailLine = item.releaseInfo,
-                                isWatched = WatchingState.isPosterWatched(
-                                    watchedKeys = watchedKeys,
-                                    item = item,
-                                ),
-                                onClick = { onPosterClick(item) },
-                                onLongClick = onPosterLongClick?.let { { it(item) } },
+                            val isWatched = WatchingState.isPosterWatched(
+                                watchedKeys = watchedKeys,
+                                item = item,
                             )
+                            val onClick = { onPosterClick(item) }
+                            val onLongClick: (() -> Unit)? = onPosterLongClick?.let { { it(item) } }
+                            NuvioShelfItemSlot(
+                                focused = !KeyboardInputMode.active && hoveredKey == keyedItem.lazyKey,
+                                onHover = if (isDesktop) {
+                                    { hoveredKey = keyedItem.lazyKey }
+                                } else {
+                                    null
+                                },
+                            ) {
+                                HomePosterHoverPreview(
+                                    item = item,
+                                    isWatched = isWatched,
+                                    onClick = onClick,
+                                    onLongClick = onLongClick,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { hoverModifier ->
+                                    NuvioPosterCard(
+                                        title = item.name,
+                                        imageUrl = item.poster,
+                                        // The card fills its cell, as it did as the cell's own root.
+                                        modifier = hoverModifier.fillMaxWidth(),
+                                        shape = NuvioPosterShape.Poster,
+                                        detailLine = item.releaseInfo,
+                                        isWatched = isWatched,
+                                        onClick = onClick,
+                                        onLongClick = onLongClick,
+                                    )
+                                }
+                            }
                         }
 
                         if (uiState.selectedTabIsLoadingMore) {
@@ -1611,6 +1641,7 @@ private fun TabbedGridContent(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun RowsContent(
     sessionKey: String,
@@ -1656,10 +1687,16 @@ private fun RowsContent(
         },
     )
 
+    // Row and item under the pointer: see TabbedGridContent's hoveredKey.
+    var hoveredCard by remember(sessionKey) { mutableStateOf<Pair<Any, Int>?>(null) }
+
     KeepListAtTopWhileItemsArrive(listState, sections.map { it.key })
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize().then(pageScrollKeys),
+        modifier = modifier
+            .fillMaxSize()
+            .then(pageScrollKeys)
+            .onPointerEvent(PointerEventType.Exit) { hoveredCard = null },
         contentPadding = PaddingValues(
             bottom = nuvioSafeBottomPadding(18.dp),
         ),
@@ -1693,11 +1730,19 @@ private fun RowsContent(
                     null
                 },
                 isLoadingMore = section.isLoadingMore,
-                                onShuffleClick = rowShuffle.clickFor(section),
-                                isShuffling = rowShuffle.isShuffling(section),
-                                shuffleGeneration = rowShuffle.generation(section),
+                onShuffleClick = rowShuffle.clickFor(section),
+                isShuffling = rowShuffle.isShuffling(section),
+                shuffleGeneration = rowShuffle.generation(section),
                 watchedKeys = watchedKeys,
                 rowNumber = rowNumbers[section.key],
+                focusedItemIndex = hoveredCard
+                    ?.takeIf { !KeyboardInputMode.active && it.first == keyedSection.lazyKey }
+                    ?.second,
+                onHoverItem = if (isDesktop) {
+                    { itemIndex -> hoveredCard = keyedSection.lazyKey to itemIndex }
+                } else {
+                    null
+                },
                 onPosterClick = { onPosterClick(it) },
                 onPosterLongClick = onPosterLongClick,
             )

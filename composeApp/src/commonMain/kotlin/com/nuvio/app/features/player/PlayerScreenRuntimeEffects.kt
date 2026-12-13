@@ -341,7 +341,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         if (!p2pRebuffering) return@LaunchedEffect
         val startedAt = playbackSnapshot.positionMs
         val bufferedAheadMs = (playbackSnapshot.bufferedPositionMs - playbackSnapshot.positionMs).coerceAtLeast(0L)
-        val engine = p2pStreamingState as? P2pStreamingState.Streaming
+        val engine = P2pStreamingEngine.state.value as? P2pStreamingState.Streaming
         P2pRebufferLog.i {
             "P2P rebuffer begin: position=${startedAt / 1000}s bufferedAhead=${bufferedAheadMs}ms " +
                 "engine=${engine?.let { "peers=${it.peers} seeds=${it.seeds} downBps=${it.downloadSpeed} " +
@@ -1157,6 +1157,10 @@ private fun PlayerScreenRuntime.BindStreamFailoverWatchdogEffect() {
             errorMessage == null &&
             !failoverInProgress
         ) {
+            if (isIptvPlayback) {
+                handleIptvStartupTimeout(getString(Res.string.player_failover_stream_timed_out))
+                return@LaunchedEffect
+            }
             tryFailoverToNextSource(
                 message = getString(Res.string.player_failover_stream_timed_out),
                 playbackFailedToast = getString(Res.string.player_error_playback_failed),
@@ -2117,7 +2121,9 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
             // time the credits are. That is incompatible with "Apply To Next Episode": there is no
             // search to run ahead, and firing here would pop the source list over the last minute
             // of the episode. Let the end-of-file path open it instead.
+            // Loop holds the episode: mpv repeats it, so nothing should advance past it.
             val willTrigger = playerSettingsUiState.streamAutoPlayNextEpisodeEnabled &&
+                !playerSettingsUiState.playerLoopSessionEnabled &&
                 !shouldOpenManualNextEpisodeSelection(
                     sourceAffinity = sourceAffinity,
                 ) &&

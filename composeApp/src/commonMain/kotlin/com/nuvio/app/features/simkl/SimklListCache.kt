@@ -36,9 +36,17 @@ internal data class SimklListCache(
     /** [simklRemovedFromListStamp] as of the last deletion check or baseline. */
     val removedStamp: String? = null,
     val entries: List<SimklCachedEntry> = emptyList(),
+    /** [SIMKL_LIST_CACHE_FORMAT] when saved; a saved list from an older format is read again in full. */
+    val format: Int = 0,
 ) {
     val hasBaseline: Boolean get() = !dateFrom.isNullOrBlank()
 }
+
+/**
+ * 1: entries keep `anime_type`. Lists saved before it cannot tell an anime film from a series, and
+ * a `date_from` delta only re-sends the titles that changed, so they are dropped once instead.
+ */
+internal const val SIMKL_LIST_CACHE_FORMAT = 1
 
 /** SIMKL's own id for the entry's title, the key every delta and deletion diff matches on. */
 internal val SimklAllItemsEntry.simklKey: Int?
@@ -86,7 +94,7 @@ internal object SimklListCacheStore {
             ?.takeIf(String::isNotBlank)
             ?.let { runCatching { json.decodeFromString<SimklListCache>(it) }.getOrNull() }
             ?: return SimklListCache()
-        return if (isForCurrentAccount(cache)) cache else SimklListCache()
+        return if (isForCurrentAccount(cache) && cache.format >= SIMKL_LIST_CACHE_FORMAT) cache else SimklListCache()
     }
 
     /**
@@ -105,7 +113,9 @@ internal object SimklListCacheStore {
             key,
             // The current account wins, so a list first saved before the username was known gets
             // labelled as soon as it is.
-            json.encodeToString(cache.copy(account = simklListCacheAccount() ?: cache.account)),
+            json.encodeToString(
+                cache.copy(account = simklListCacheAccount() ?: cache.account, format = SIMKL_LIST_CACHE_FORMAT),
+            ),
         )
     }
 

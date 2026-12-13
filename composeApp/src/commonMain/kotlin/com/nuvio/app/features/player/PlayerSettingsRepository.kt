@@ -277,6 +277,9 @@ data class PlayerSettingsUiState(
     // A forced-on True HDR also skips its anime and anime-shader opt-ins: the user asked for it.
     val desktopRtxVsrSessionOverride: Boolean? = null,
     val desktopRtxTrueHdrSessionOverride: Boolean? = null,
+    // In-memory only: the player menu's Loop. Repeats the playing file (mpv loop-file) and holds
+    // next-episode autoplay; carries into the next file of the same playback, cleared when it closes.
+    val playerLoopSessionEnabled: Boolean = false,
     val desktopCustomShaderPaths: String = "",
     val desktopCustomShaderSelectedPath: String = "",
     // Bitstream/passthrough of compressed audio (AC3/DTS/E-AC3/TrueHD/DTS-HD) to a receiver.
@@ -447,6 +450,7 @@ object PlayerSettingsRepository {
     private var desktopAnimeSvpSessionForced = false
     private var desktopRtxVsrSessionOverride: Boolean? = null
     private var desktopRtxTrueHdrSessionOverride: Boolean? = null
+    private var playerLoopSessionEnabled = false
     private var desktopCustomShaderPaths = ""
     private var desktopCustomShaderSelectedPath = ""
     private var desktopAudioPassthroughEnabled = false
@@ -2051,6 +2055,7 @@ object PlayerSettingsRepository {
             desktopAnimeSvpSessionForced = desktopAnimeSvpSessionForced,
             desktopRtxVsrSessionOverride = desktopRtxVsrSessionOverride,
             desktopRtxTrueHdrSessionOverride = desktopRtxTrueHdrSessionOverride,
+            playerLoopSessionEnabled = playerLoopSessionEnabled,
             desktopCustomShaderPaths = desktopCustomShaderPaths,
             desktopCustomShaderSelectedPath = desktopCustomShaderSelectedPath,
             desktopAudioPassthroughEnabled = desktopAudioPassthroughEnabled,
@@ -2315,14 +2320,23 @@ object PlayerSettingsRepository {
         publish()
     }
 
+    fun setPlayerLoopSessionEnabled(enabled: Boolean) {
+        ensureLoaded()
+        if (playerLoopSessionEnabled == enabled) return
+        playerLoopSessionEnabled = enabled
+        publish()
+    }
+
     fun clearDesktopAnimeSessionState() {
         if (desktopAnimeSessionOverride == null && !desktopAnimeSvpSessionForced &&
-            desktopRtxVsrSessionOverride == null && desktopRtxTrueHdrSessionOverride == null
+            desktopRtxVsrSessionOverride == null && desktopRtxTrueHdrSessionOverride == null &&
+            !playerLoopSessionEnabled
         ) return
         desktopAnimeSessionOverride = null
         desktopAnimeSvpSessionForced = false
         desktopRtxVsrSessionOverride = null
         desktopRtxTrueHdrSessionOverride = null
+        playerLoopSessionEnabled = false
         publish()
     }
 

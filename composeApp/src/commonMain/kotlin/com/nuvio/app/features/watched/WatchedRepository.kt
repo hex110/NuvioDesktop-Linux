@@ -364,7 +364,7 @@ object WatchedRepository {
             val holdsImport = synchronized(itemsLock) {
                 itemsByKey.values.any { item -> item.importedFrom == provider.providerId.storageId }
             }
-            val fullRead = rereadInFull || !holdsImport
+            val fullRead = rereadInFull || !holdsImport || provider.needsFullRead()
             if (fullRead) provider.invalidateChangeDetection()
             val remoteItems = try {
                 provider.pull(profileId = profileId, pageSize = watchedItemsPageSize)

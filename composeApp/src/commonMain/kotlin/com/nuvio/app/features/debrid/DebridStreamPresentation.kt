@@ -35,7 +35,12 @@ object DebridStreamPresentation {
             val presentedDebridStreams = applyPreferencesWithFacts(debridStreams, settings, scoring)
                 .map { (stream, facts) ->
                     if (shouldFormatStreams) {
-                        formatter.format(stream, settings, facts)
+                        formatter.format(
+                            stream,
+                            settings,
+                            facts,
+                            scoring?.let { DebridTemplateContext(isSeries = it.context.isEpisode, scoring = it) },
+                        )
                     } else {
                         stream
                     }

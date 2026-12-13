@@ -52,4 +52,12 @@ class BrowsePageBackgroundHomeStylesTest {
         assertEquals(wash, effectiveBrowsePageBackgroundMode(wash, all, basic.copy(heroAmbientBackgroundEnabled = true)))
         assertEquals(plain, effectiveBrowsePageBackgroundMode(wash, emptySet(), basic))
     }
+
+    @Test
+    fun tvModeWithTheHeroOffFollowsBasic() {
+        val tvNoHero = tv.copy(heroEnabled = false, tvAmbientBackgroundEnabled = true)
+        // Drawn as Basic: Basic's tick applies, and TV's ambient wash (not drawn without the hero) does not count.
+        assertEquals(wash, effectiveBrowsePageBackgroundMode(wash, DefaultBrowsePageBackgroundHomeStyles, tvNoHero))
+        assertEquals(plain, effectiveBrowsePageBackgroundMode(wash, setOf(HomeDisplayMode.TvMode), tvNoHero))
+    }
 }

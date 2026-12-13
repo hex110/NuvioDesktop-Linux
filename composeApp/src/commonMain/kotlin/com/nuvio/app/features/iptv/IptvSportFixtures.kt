@@ -11,7 +11,10 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -22,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /*
@@ -29,7 +33,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * looked at, whether or not Live Scores is switched on. ESPN's scoreboard answers one day at a time (a `dates=FROM-TO`
  * range is refused with HTTP 400, checked Dec 3, 2026), and its days are US Eastern, so a viewer's day needs that ESPN
  * day and the one either side; each (competition, ESPN day) is fetched once and kept, so moving along the strip reuses
- * them. Held in memory only: the page asks again when it is opened after a restart.
+ * them, and once the day first shown has answered the rest of the strip is fetched ahead ([IptvSportFixtures.prefetch])
+ * so moving along it is instant. Held in memory only: the page asks again when it is opened after a restart.
  *
  * How often one is asked again depends on what it holds (see [IptvSportFixtureRules.refreshAfter]): every 30 s while a
  * match is live, every minute just before kick-off, every 10 minutes on a match day, every three hours otherwise, and
@@ -57,7 +62,8 @@ object IptvSportFixtureRules {
     fun espnDay(day: LocalDate): String = day.format(ESPN_DAY)
 
     fun scoreboardUrl(competition: LiveCompetition, espnDay: LocalDate): String? = competition.espnPath?.let {
-        "https://site.api.espn.com/apis/site/v2/sports/$it/scoreboard?dates=${espnDay(espnDay)}&limit=500"
+        "https://site.api.espn.com/apis/site/v2/sports/$it/scoreboard?dates=${espnDay(espnDay)}&limit=500" +
+            competition.espnGroups?.let { groups -> "&groups=$groups" }.orEmpty()
     }
 
     /** What one (competition, ESPN day) is kept under. */
@@ -95,7 +101,12 @@ object IptvSportFixtures {
     /** By [IptvSportFixtureRules.cacheKey]. One that has never been asked for is missing. */
     val loaded: StateFlow<Map<String, Loaded>> = _loaded.asStateFlow()
 
-    private val gate = Semaphore(4)
+    /** The day being looked at; [prefetch] has its own, smaller gate so a click never queues behind it. */
+    private val gate = Semaphore(6)
+    private val prefetchGate = Semaphore(2)
+
+    /** Fetches under way by cache key, so the shown day and [prefetch] never ask ESPN for the same thing twice. */
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
     private fun keys(competitions: List<LiveCompetition>, day: LocalDate): List<Pair<LiveCompetition, LocalDate>> =
         competitions.flatMap { c -> IptvSportFixtureRules.espnDays(day).map { c to it } }
@@ -106,6 +117,10 @@ object IptvSportFixtures {
         return IptvSportFixtureRules.onDay(keys(competitions, day).flatMap { (c, d) -> held[IptvSportFixtureRules.cacheKey(c, d)]?.matches.orEmpty() }, day, zone)
     }
 
+    /** Changes only when one of [day]'s own fetches lands, so the page can ignore the rest of the strip's. */
+    fun dayVersion(competitions: List<LiveCompetition>, day: LocalDate, held: Map<String, Loaded> = _loaded.value): List<Long> =
+        keys(competitions, day).map { (c, d) -> held[IptvSportFixtureRules.cacheKey(c, d)]?.fetchedAt ?: -1L }
+
     /** Whether every request [day] needs has had an answer (or failed): the page can stop saying "Loading". */
     fun settled(competitions: List<LiveCompetition>, day: LocalDate): Boolean {
         val held = _loaded.value
@@ -114,16 +129,53 @@ object IptvSportFixtures {
 
     /** Fetches what [day] needs that is due; returns when the next one is due. */
     suspend fun refreshDue(competitions: List<LiveCompetition>, day: LocalDate, now: Long, zone: ZoneId = ZoneId.systemDefault()): Long {
-        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         val needed = keys(competitions, day)
-        val held = _loaded.value
-        val due = needed.filter { (c, d) -> held[IptvSportFixtureRules.cacheKey(c, d)]?.let { now - it.fetchedAt >= wait(it, now) } ?: true }
-        coroutineScope {
-            due.map { (c, d) -> async { gate.withPermit { fetch(c, d, past = d < today.minusDays(1), now = now) } } }.awaitAll()
-        }
+        fetchDue(needed, now, zone, gate)
         val after = _loaded.value
         return needed.minOfOrNull { (c, d) -> after[IptvSportFixtureRules.cacheKey(c, d)]?.let { it.fetchedAt + wait(it, now) } ?: (now + 60_000L) }
             ?: (now + 3_600_000L)
+    }
+
+    /**
+     * Fetches, once, whatever the rest of the strip ([days]) needs that is due, nearest [around] first, so moving along
+     * the strip finds its fixtures already held. Not kept fresh: only the day being looked at is ([keepFresh]).
+     */
+    suspend fun prefetch(competitions: List<LiveCompetition>, days: List<LocalDate>, around: LocalDate, zone: ZoneId = ZoneId.systemDefault()) {
+        if (competitions.isEmpty()) return
+        val needed = days.sortedBy { kotlin.math.abs(it.toEpochDay() - around.toEpochDay()) }
+            .flatMap { keys(competitions, it) }.distinct()
+        fetchDue(needed, System.currentTimeMillis(), zone, prefetchGate)
+    }
+
+    private suspend fun fetchDue(needed: List<Pair<LiveCompetition, LocalDate>>, now: Long, zone: ZoneId, through: Semaphore) {
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val held = _loaded.value
+        val due = needed.filter { (c, d) -> held[IptvSportFixtureRules.cacheKey(c, d)]?.let { now - it.fetchedAt >= wait(it, now) } ?: true }
+        coroutineScope {
+            due.map { (c, d) -> async { fetchOnce(c, d, past = d < today.minusDays(1), now = now, through = through) } }.awaitAll()
+        }
+    }
+
+    /** One fetch per key at a time: a second caller waits for the first and only asks again if that one was cancelled. */
+    private suspend fun fetchOnce(competition: LiveCompetition, espnDay: LocalDate, past: Boolean, now: Long, through: Semaphore) {
+        val key = IptvSportFixtureRules.cacheKey(competition, espnDay)
+        while (true) {
+            val mine = CompletableDeferred<Unit>()
+            val running = inFlight.putIfAbsent(key, mine)
+            if (running != null) {
+                val before = _loaded.value[key]
+                running.await()
+                if (_loaded.value[key] !== before) return
+                continue
+            }
+            try {
+                through.withPermit { fetch(competition, espnDay, past, now) }
+            } finally {
+                inFlight.remove(key, mine)
+                mine.complete(Unit)
+            }
+            return
+        }
     }
 
     /** Keeps [day] of [competitions] fresh for as long as the caller runs (the Sports page's LaunchedEffect, keyed on the day). */
@@ -164,8 +216,11 @@ object IptvSportFixtures {
             _loaded.update { it + (key to (it[key]?.copy(fetchedAt = now, failed = true) ?: Loaded(emptyList(), now, past, failed = true))) }
             return
         }
-        val matches = parseEspnScoreboard(text, competition.sport)
-            .map { if (it.competitionName == null) it.copy(competitionName = competition.name) else it }
+        // A league's scoreboard can be a megabyte of JSON: never parse it on the caller's (UI) thread.
+        val matches = withContext(Dispatchers.Default) {
+            parseEspnScoreboard(text, competition.sport)
+                .map { if (it.competitionName == null) it.copy(competitionName = competition.name) else it }
+        }
         _loaded.update { it + (key to Loaded(matches, now, past)) }
     }
 }

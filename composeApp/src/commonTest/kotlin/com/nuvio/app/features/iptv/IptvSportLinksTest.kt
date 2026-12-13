@@ -76,4 +76,37 @@ class IptvSportLinksTest {
         val found = IptvSportMatch.candidatesFor(game, listOf(tnt, sky), now, pinned = listOf(sky.channel))
         assertEquals(listOf(sky, tnt), found.map { it.programme })
     }
+
+    @Test
+    fun `a channel named for the game is found without a guide`() {
+        val event = merged(10, "EPL 03: Man Utd vs Liverpool 15:00")
+        val otherSpelling = merged(12, "EPL 05: Liverpool v Manchester Utd.")
+        val clubTv = merged(13, "Liverpool FC TV")
+        val highlights = merged(14, "Man Utd v Liverpool Highlights")
+        val other = merged(15, "EPL 04: Chelsea vs Arsenal")
+        val names = IptvSportMatch.ChannelNames(listOf(event, otherSpelling, clubTv, highlights, other))
+        val found = IptvSportMatch.candidatesFor(game, emptyList(), now, names = names)
+        val byName = found.associate { it.programme.channel.primary.name to it.level }
+        assertEquals(IptvSportMatch.Level.Showing, byName["EPL 03: Man Utd vs Liverpool 15:00"])
+        assertEquals(IptvSportMatch.Level.Showing, byName["EPL 05: Liverpool v Manchester Utd."])
+        assertTrue("Liverpool FC TV" !in byName, "a club's own channel is not a game")
+        assertTrue("Man Utd v Liverpool Highlights" !in byName)
+        assertTrue("EPL 04: Chelsea vs Arsenal" !in byName)
+        // Made up from the match, on now while the game is live.
+        assertTrue(found.first().programme.onNow(now))
+    }
+
+    @Test
+    fun `one side and a versus is a maybe, and the guide's programme wins over the name`() {
+        val maybe = merged(20, "Event 7: Liverpool vs Gunners")
+        val guided = merged(21, "Man Utd v Liverpool")
+        val guideProgramme = IptvWallProgramme(guided, entry("Live: Man Utd v Liverpool", -20, 150))
+        val names = IptvSportMatch.ChannelNames(listOf(maybe, guided))
+        val found = IptvSportMatch.candidatesFor(game, listOf(guideProgramme), now, names = names, excludedUids = emptySet())
+        assertEquals(listOf("Man Utd v Liverpool", "Event 7: Liverpool vs Gunners"), found.map { it.programme.channel.primary.name })
+        assertEquals(guideProgramme, found[0].programme)
+        assertEquals(IptvSportMatch.Level.Maybe, found[1].level)
+        // Fix Channel's "not on" still applies to a channel found by name.
+        assertTrue(IptvSportMatch.candidatesFor(game, emptyList(), now, excludedUids = setOf(20), names = names).none { it.programme.channel.primary.uid == 20 })
+    }
 }

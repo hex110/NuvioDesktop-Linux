@@ -14,7 +14,9 @@ internal actual object StreamBadgeSettingsStorage {
     private const val streamBadgeRulesKey = "stream_badge_rules"
     private const val showFileSizeBadgesKey = "show_file_size_badges"
     private const val showAddonLogoKey = "show_addon_logo"
+    /** Read once to carry the old on/off setting into [streamFormatterKey]. */
     private const val useUsenetFormatterForAllKey = "use_usenet_formatter_for_all"
+    private const val streamFormatterKey = "stream_formatter"
     private const val showInPlayerKey = "show_badges_in_player"
     private const val playerBadgeSourceKey = "player_badge_source"
     private const val streamBadgePlacementKey = "stream_badge_placement"
@@ -34,7 +36,8 @@ internal actual object StreamBadgeSettingsStorage {
     actual fun loadShowAddonLogo(): Boolean? = loadBoolean(showAddonLogoKey)
     actual fun saveShowAddonLogo(enabled: Boolean) = saveBoolean(showAddonLogoKey, enabled)
     actual fun loadUseUsenetFormatterForAll(): Boolean? = loadBoolean(useUsenetFormatterForAllKey)
-    actual fun saveUseUsenetFormatterForAll(enabled: Boolean) = saveBoolean(useUsenetFormatterForAllKey, enabled)
+    actual fun loadStreamFormatter(): String? = loadString(streamFormatterKey)
+    actual fun saveStreamFormatter(mode: String) = saveString(streamFormatterKey, mode)
     actual fun loadShowInPlayer(): Boolean? = loadBoolean(showInPlayerKey)
     actual fun saveShowInPlayer(enabled: Boolean) = saveBoolean(showInPlayerKey, enabled)
     actual fun loadPlayerBadgeSource(): String? = loadString(playerBadgeSourceKey)

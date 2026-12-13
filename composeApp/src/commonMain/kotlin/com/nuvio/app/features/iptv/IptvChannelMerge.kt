@@ -9,6 +9,15 @@ import java.text.Normalizer
  * Pure Kotlin, tested by IptvChannelMergeTest.
  */
 
+/** One copy of a channel together with the playlist (M3U, Xtream, Stalker, or add-on) that provides it. */
+data class IptvChannelSource(
+    val playlist: IptvPlaylist,
+    val channel: IptvChannel,
+) {
+    /** Stable key across playlists for cooldown and failover tracking. */
+    val sourceKey: String get() = "${playlist.id}:${channel.key}"
+}
+
 /** One channel as the viewer thinks of it: its copies in the playlist, the best one first. */
 data class IptvMergedChannel(val sources: List<IptvChannel>) {
     /** The copy that plays first and that the row shows (name, number, logo). */
@@ -31,9 +40,21 @@ object IptvChannelMerge {
     // A country code set off from the name: "UK: BBC One", "UK | BBC One", "[UK] BBC One", "|UK| BBC One", "UK - BBC One".
     private val PREFIX = Regex("""^\s*(?:\[\s*([a-z]{2,3})\s*]|\(\s*([a-z]{2,3})\s*\)|\|\s*([a-z]{2,3})\s*\||([a-z]{2,3})\s*[:|]|([a-z]{2,3})\s+[-–]\s)\s*""")
     private val CODEC_DOTS = Regex("""h\.(26[45])""")
+    private val FULL_HD = Regex("""\bfull\s+hd\b""")
+
+    // Mirror/copy markers that denote an alternate feed rather than a distinct channel number ("AMC [1]",
+    // "AMC [Option 2]", "AMC (Alt 1)", "AMC - Link 2"). Channel numbers ("ESPN 2", "ESPN (2)") are preserved, and so
+    // are names that only share a word with a marker ("Link TV", "Mirror Now").
+    private val BRACKETED_COPY_INDEX = Regex("""\[\s*\d{1,2}\s*]""")
+    private val BRACKETED_SPARE = Regex(
+        """[\[(]\s*(?:(?:opt|option|opcao|link|mirror|server|srv|alt|backup|bkup|feed|source|fonte|stream)\s*#?\s*\d*|(?:op|s)\s*#?\s*\d+)\s*[\])]""",
+    )
+    private val INLINE_SPARE = Regex(
+        """(?:^|\s|[-–|/·])(?:op(?:t|tion|cao|coes)|link|mirror|server|srv|backup|bkup|alt|fonte)\s*#?\s*\d+\b""",
+    )
     private val SPLIT = Regex("""[^a-z0-9+]+""")
 
-    private val FHD = setOf("fhd", "1080", "1080p", "1080i")
+    private val FHD = setOf("fhd", "fullhd", "1080", "1080p", "1080i")
     private val HD = setOf("hd", "720", "720p")
     private val SD = setOf("sd", "576", "576p", "480", "480p")
     private val HEVC = setOf("hevc", "h265")
@@ -50,8 +71,21 @@ object IptvChannelMerge {
     private fun plain(name: String): String {
         // NFKD also turns the small raised letters providers like ("ᴴᴰ", "ᶠᴴᴰ") into ordinary ones.
         val folded = Normalizer.normalize(name, Normalizer.Form.NFKD).lowercase()
-        return CODEC_DOTS.replace(ACCENTS.replace(folded, ""), "h$1").trim()
+        val unaccented = ACCENTS.replace(folded, "")
+        return FULL_HD.replace(CODEC_DOTS.replace(unaccented, "h$1"), "fhd").trim()
     }
+
+    private fun stripCopyMarkers(plainName: String): String {
+        var cleaned = BRACKETED_SPARE.replace(plainName, " ")
+        cleaned = BRACKETED_COPY_INDEX.replace(cleaned, " ")
+        cleaned = INLINE_SPARE.replace(cleaned, " ")
+        return cleaned
+    }
+
+    private fun hasCopyMarker(plainName: String): Boolean =
+        BRACKETED_SPARE.containsMatchIn(plainName) ||
+            BRACKETED_COPY_INDEX.containsMatchIn(plainName) ||
+            INLINE_SPARE.containsMatchIn(plainName)
 
     private fun tokens(plainName: String): List<String> = plainName.split(SPLIT).filter { it.isNotEmpty() }
 
@@ -69,7 +103,8 @@ object IptvChannelMerge {
 
     /** Higher plays first: Full HD, HD, unmarked, SD; a spare or HEVC copy after its plain twin. */
     fun rank(name: String): Int {
-        val words = tokens(plain(name))
+        val plainName = plain(name)
+        val words = tokens(plainName)
         var rank = when {
             words.any { it in FHD } -> 30
             words.any { it in HD } -> 20
@@ -77,7 +112,7 @@ object IptvChannelMerge {
             else -> 15
         }
         if (words.any { it in HEVC }) rank -= 1
-        if (words.any { it in SPARE }) rank -= 5
+        if (words.any { it in SPARE } || hasCopyMarker(plainName)) rank -= 5
         return rank
     }
 
@@ -97,7 +132,7 @@ object IptvChannelMerge {
                 text = text.substring(match.range.last + 1)
             }
         }
-        val words = tokens(text).filter { it !in NOISE }.map { if (it in ULTRA) "4k" else it }
+        val words = tokens(stripCopyMarkers(text)).filter { it !in NOISE }.map { if (it in ULTRA) "4k" else it }
         if (words.none { word -> word.any { it.isLetterOrDigit() } }) return null
         return (categoryRegion ?: prefixRegion).orEmpty() + "|" + words.joinToString("")
     }
@@ -116,5 +151,40 @@ object IptvChannelMerge {
             // sortedByDescending is stable: equal copies keep the playlist's order.
             IptvMergedChannel(if (copies.size == 1) copies else copies.sortedByDescending { rank(it.name) })
         }
+    }
+
+    /**
+     * Copies of [primaryChannel] found in [otherContents] (playlists other than [primaryPlaylist]).
+     * Matches share the normalized channel name and have compatible regions (same region, or at least
+     * one side has no region tag). Within each playlist, higher-quality copies come first.
+     */
+    fun crossPlaylistAlternates(
+        primaryPlaylist: IptvPlaylist,
+        primaryChannel: IptvChannel,
+        primaryRegion: String?,
+        otherContents: List<IptvPlaylistContent>,
+    ): List<IptvChannelSource> {
+        val primaryKey = mergeKey(primaryChannel.name, primaryRegion) ?: return emptyList()
+        val targetRegion = primaryKey.substringBefore('|')
+        val targetName = primaryKey.substringAfter('|')
+        if (targetName.isEmpty()) return emptyList()
+
+        val result = ArrayList<IptvChannelSource>()
+        for (content in otherContents) {
+            if (content.playlist.id == primaryPlaylist.id) continue
+            val regions = IptvRegions.categoryRegions(content)
+            val matches = content.channels.filter { candidate ->
+                val key = mergeKey(candidate.name, regions[candidate.categoryId]) ?: return@filter false
+                val region = key.substringBefore('|')
+                val name = key.substringAfter('|')
+                name == targetName && (targetRegion.isEmpty() || region.isEmpty() || region == targetRegion)
+            }
+            if (matches.isNotEmpty()) {
+                matches.sortedByDescending { rank(it.name) }.forEach { match ->
+                    result += IptvChannelSource(content.playlist, match)
+                }
+            }
+        }
+        return result
     }
 }

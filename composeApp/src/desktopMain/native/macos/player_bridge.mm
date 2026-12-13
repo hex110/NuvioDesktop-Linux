@@ -2625,6 +2625,16 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_isEnded(
     return [player isEnded] ? JNI_TRUE : JNI_FALSE;
 }
 
+// No Auto Crop bar detector on macOS: nothing for a hero trailer's reveal to wait for.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_isAutoCropSettled(
+    JNIEnv * /* env */,
+    jobject /* bridge */,
+    jlong /* handle */
+) {
+    return JNI_TRUE;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_isPaused(
     JNIEnv * /* env */,

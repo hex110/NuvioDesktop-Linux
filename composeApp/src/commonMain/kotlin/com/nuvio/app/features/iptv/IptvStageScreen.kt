@@ -93,6 +93,8 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import nuvio.composeapp.generated.resources.*
+import org.jetbrains.compose.resources.stringResource
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -384,9 +386,11 @@ internal fun buildIptvStage(
         on.entries.filter { it.endMs > now - 5 * 60_000L && it.startMs < now + 180 * 60_000L }.map { IptvWallProgramme(on.channel, it) }
     }
     val sportFix = iptvSportFix(playlist, settings, byRef)
+    // fork:live-tv-sport-names - event channels named for the game, which often have no guide.
+    val matchNames = if (followedMatches.isEmpty()) null else IptvSportMatch.ChannelNames.of(merged)
     val matchProgrammes = followedMatches.mapNotNull { match ->
         val (pinned, excluded) = sportFix(match)
-        IptvSportMatch.programmeFor(match, matchPool, now, usuals.map { it.primary.uid }, pinned, excluded)?.let { match.id to it }
+        IptvSportMatch.programmeFor(match, matchPool, now, usuals.map { it.primary.uid }, pinned, excluded, matchNames)?.let { match.id to it }
     }.toMap()
     val followedLive = followedMatches.filter { it.phase == MatchPhase.Live || it.phase == MatchPhase.HalfTime }.mapNotNull { matchProgrammes[it.id] }
     val doorCandidates = IptvDoorRules.candidates(picks, settings.follows, followedLive, lineupUids, usuals, now, rank)
@@ -587,8 +591,10 @@ internal fun IptvStageScreen(
             matchShape = matchShape,
         )
     }
+    // Coming back a few minutes later shows the last model at once; the producer below then builds this minute's.
     val cachedStageModel = remember(stageCacheKey, content, merged) {
         IptvStageModelCache.get(stageCacheKey, content, merged)
+            ?: IptvStageModelCache.recent(stageCacheKey, content, merged, System.currentTimeMillis())
     }
     val model by produceState(
         initialValue = cachedStageModel,
@@ -1576,21 +1582,30 @@ internal fun IptvStageScreen(
             modifier = Modifier.fillMaxSize().padding(start = 32.dp, end = 32.dp, top = topChromePadding ?: 24.dp, bottom = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            val (title, subtitle) = stageHeading(current, m, settings, now)
+            val (title, subtitle) = localizedStageHeading(current, m, settings, now)
             Text(text = title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary, maxLines = 1)
             Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = tokens.colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(10.dp))
-            StageStrip(
-                items = strip.map { name ->
-                    when (name) {
-                        "all" -> "All channels" to Icons.Rounded.ViewList
-                        STRIP_VIEWS -> (if (current in IptvViewRules.VIEWS) "Views · ${current.label}" else "Views") to Icons.Rounded.Dashboard
-                        else -> {
-                            val s = IptvStage.valueOf(name)
-                            (if (s == IptvStage.Minutes) "${settings.minutes} minutes" else s.label) to stageIcon(s)
-                        }
+            val allChannelsLabel = stringResource(Res.string.iptv_stage_all_channels)
+            val viewsLabel = stringResource(Res.string.iptv_stage_views)
+            val viewsActiveLabel = if (current in IptvViewRules.VIEWS) {
+                stringResource(Res.string.iptv_stage_views_active, current.localizedLabel())
+            } else {
+                viewsLabel
+            }
+            val minutesChipLabel = stringResource(Res.string.iptv_stage_minutes_chip, settings.minutes)
+            val stripItems = strip.map { name ->
+                when (name) {
+                    "all" -> allChannelsLabel to Icons.Rounded.ViewList
+                    STRIP_VIEWS -> viewsActiveLabel to Icons.Rounded.Dashboard
+                    else -> {
+                        val s = IptvStage.valueOf(name)
+                        (if (s == IptvStage.Minutes) minutesChipLabel else s.localizedLabel()) to stageIcon(s)
                     }
-                },
+                }
+            }
+            StageStrip(
+                items = stripItems,
                 selected = stripIndexOf(stage),
                 focused = if (keyboardActive && onStrip) stripIndex else -1,
                 onPick = { index ->
@@ -1603,7 +1618,7 @@ internal fun IptvStageScreen(
                 // The side panels are always a pair: the same width, narrower on a narrow window.
                 val side = (maxWidth * 0.23f).coerceIn(200.dp, StageSidePanel)
                 if (m == null) {
-                    StageMessage("Reading the guide...")
+                    StageMessage(stringResource(Res.string.iptv_stage_reading_guide))
                 } else {
                     // fork:live-tv-polish - a right click on an item arrives here as a hold (IptvRightClick), so it opens
                     // the same menus as holding OK.
@@ -1669,9 +1684,11 @@ internal fun IptvStageScreen(
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(
                                         text = when {
-                                            current == IptvStage.Films -> "No films on right now, or this playlist's guide doesn't say what is a film."
-                                            stageWall == null && current != IptvStage.Fixtures -> "Reading the guide…"
-                                            else -> "No sport in the guide right now. Follow teams or competitions under Settings > Live TV > Live scores to see their matches here."
+                                            // Built Fixtures rows always hold at least a note, so none yet means they are still being worked out.
+                                            current == IptvStage.Fixtures -> stringResource(Res.string.iptv_stage_looking_up_fixtures)
+                                            stageWall == null -> stringResource(Res.string.iptv_stage_reading_guide)
+                                            current == IptvStage.Films -> stringResource(Res.string.iptv_stage_empty_films)
+                                            else -> stringResource(Res.string.iptv_stage_empty_sport)
                                         },
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = tokens.colors.textMuted,
@@ -1734,9 +1751,9 @@ internal fun IptvStageScreen(
                     programme = demandFor,
                     line = IptvOnDemandRules.lateLine(demandFor.entry, now, IptvStageRules::clock),
                     note = when {
-                        onDemandTarget != null -> "Found on TMDB as ${onDemandTarget?.name}. Your add-ons pick the source."
-                        !onDemandLooked -> "Looking it up on TMDB…"
-                        else -> "Not found on TMDB, so it can only be joined live."
+                        onDemandTarget != null -> stringResource(Res.string.iptv_stage_on_demand_found, onDemandTarget?.name.orEmpty())
+                        !onDemandLooked -> stringResource(Res.string.iptv_stage_on_demand_looking)
+                        else -> stringResource(Res.string.iptv_stage_on_demand_not_found)
                     },
                     options = onDemandOptions.map { it.second },
                     focused = onDemandIndex,
@@ -1764,7 +1781,7 @@ internal fun IptvStageScreen(
                         )
                         progMenuActions.forEachIndexed { i, action ->
                             LineupMenuButton(
-                                label = if (action == IptvProgrammeAction.Unstar) "Unstar ${progFor.channel.primary.name}" else IptvProgrammeMenu.label(action, progFor, now, IptvStageRules::clock),
+                                label = localizedProgrammeAction(action, progFor, now),
                                 focused = i == progMenuIndex,
                                 danger = action == IptvProgrammeAction.Unfollow || action == IptvProgrammeAction.Unstar,
                                 onClick = { runProgAction(action) },
@@ -1786,7 +1803,7 @@ internal fun IptvStageScreen(
                     ) {
                         Text(IptvSportLinks.matchLabel(matchFor.match), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            if (matchFor.channels.isEmpty()) "Not found in the guide" else "Where it is on, and where it isn't",
+                            if (matchFor.channels.isEmpty()) stringResource(Res.string.iptv_stage_match_not_in_guide) else stringResource(Res.string.iptv_stage_match_where_on),
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.colors.textMuted,
                         )
@@ -1806,10 +1823,10 @@ internal fun IptvStageScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text("Views", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary)
-                        Text("Other ways to see everything on", style = MaterialTheme.typography.bodySmall, color = tokens.colors.textMuted)
+                        Text(stringResource(Res.string.iptv_stage_views), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary)
+                        Text(stringResource(Res.string.iptv_stage_views_subtitle), style = MaterialTheme.typography.bodySmall, color = tokens.colors.textMuted)
                         IptvViewRules.VIEWS.forEachIndexed { i, view ->
-                            LineupMenuButton(label = view.label, focused = i == viewsIndex, danger = false, onClick = { openView(view) })
+                            LineupMenuButton(label = view.localizedLabel(), focused = i == viewsIndex, danger = false, onClick = { openView(view) })
                         }
                     }
                 }
@@ -1821,7 +1838,9 @@ internal fun IptvStageScreen(
                 IptvLineupMenu(
                     channelName = menuFor.primary.name.ifBlank { "Channel ${menuFor.primary.num}" },
                     groupName = menuFor.primary.categoryId.let { content.categoryNames[it] ?: it },
-                    note = IptvLineupRules.position(storedLineup, menuFor).let { if (it >= 0) "Number ${it + 1} in Your 40" else "Not in Your 40" },
+                    note = IptvLineupRules.position(storedLineup, menuFor).let {
+                        if (it >= 0) stringResource(Res.string.iptv_stage_lineup_number, it + 1) else stringResource(Res.string.iptv_stage_lineup_not_in)
+                    },
                     actions = menuActions,
                     focused = menuIndex,
                     onAction = ::runMenu,
@@ -2182,6 +2201,77 @@ private fun hiddenLine(m: IptvStageModel): String? {
     return if (parts.isEmpty()) null else "Hidden: " + parts.joinToString(", ") + "."
 }
 
+@Composable
+private fun IptvStage.localizedLabel(): String = when (this) {
+    IptvStage.Door -> stringResource(Res.string.iptv_stage_door)
+    IptvStage.Sport -> stringResource(Res.string.iptv_stage_sport)
+    IptvStage.Fixtures -> stringResource(Res.string.iptv_stage_fixtures)
+    IptvStage.Films -> stringResource(Res.string.iptv_stage_films)
+    IptvStage.Three -> stringResource(Res.string.iptv_stage_three)
+    IptvStage.Soon -> stringResource(Res.string.iptv_stage_soon)
+    IptvStage.Minutes -> stringResource(Res.string.iptv_stage_minutes)
+    IptvStage.Order -> stringResource(Res.string.iptv_stage_order)
+    IptvStage.Earlier -> stringResource(Res.string.iptv_stage_earlier)
+    IptvStage.Following -> stringResource(Res.string.iptv_stage_following)
+    IptvStage.Ask -> stringResource(Res.string.iptv_stage_ask)
+    IptvStage.Lineup -> stringResource(Res.string.iptv_stage_lineup)
+    IptvStage.Week -> stringResource(Res.string.iptv_stage_week)
+    IptvStage.Map -> stringResource(Res.string.iptv_stage_map)
+    IptvStage.Mosaic -> stringResource(Res.string.iptv_stage_mosaic)
+    IptvStage.River -> stringResource(Res.string.iptv_stage_river)
+    IptvStage.Wall -> stringResource(Res.string.iptv_stage_wall)
+    IptvStage.Grid -> stringResource(Res.string.iptv_stage_grid)
+    IptvStage.Dial -> stringResource(Res.string.iptv_stage_dial)
+}
+
+@Composable
+private fun localizedProgrammeAction(action: IptvProgrammeAction, p: IptvWallProgramme, now: Long): String = when (action) {
+    IptvProgrammeAction.Watch -> when {
+        p.entry.endMs <= now -> stringResource(Res.string.iptv_programme_play_from_start)
+        p.entry.startMs > now + 60_000L -> stringResource(Res.string.iptv_stage_tune_in_at, IptvStageRules.clock(p.entry.startMs))
+        else -> stringResource(Res.string.iptv_programme_watch_now)
+    }
+    IptvProgrammeAction.Follow -> stringResource(Res.string.iptv_programme_follow, IptvProgrammeMenu.followName(p.entry.title))
+    IptvProgrammeAction.Unfollow -> stringResource(Res.string.iptv_programme_unfollow, IptvProgrammeMenu.followName(p.entry.title))
+    IptvProgrammeAction.Remind -> stringResource(Res.string.iptv_programme_remind, IptvStageRules.clock(p.entry.startMs))
+    IptvProgrammeAction.Unstar -> stringResource(Res.string.iptv_programme_unstar, p.channel.primary.name)
+    IptvProgrammeAction.Close -> stringResource(Res.string.iptv_action_close)
+}
+
+@Composable
+private fun localizedStageHeading(stage: IptvStage, m: IptvStageModel?, settings: IptvSettings, now: Long): Pair<String, String> {
+    val total = m?.total?.let(::count) ?: stringResource(Res.string.iptv_stage_heading_all_the)
+    val clock = IptvStageRules.clock(now)
+    return when (stage) {
+        IptvStage.Door -> stringResource(Res.string.iptv_stage_heading_door_title) to stringResource(Res.string.iptv_stage_heading_door_subtitle, clock, total)
+        IptvStage.Sport -> stringResource(Res.string.iptv_stage_sport) to stringResource(Res.string.iptv_stage_heading_sport_subtitle)
+        IptvStage.Fixtures -> stringResource(Res.string.iptv_stage_fixtures) to stringResource(Res.string.iptv_stage_heading_fixtures_subtitle)
+        IptvStage.Films -> stringResource(Res.string.iptv_stage_films) to stringResource(Res.string.iptv_stage_heading_films_subtitle)
+        IptvStage.Three -> stringResource(Res.string.iptv_stage_three) to stringResource(Res.string.iptv_stage_heading_three_subtitle, total, clock)
+        IptvStage.Soon -> stringResource(Res.string.iptv_stage_soon) to stringResource(Res.string.iptv_stage_heading_soon_subtitle, clock)
+        IptvStage.Minutes -> stringResource(Res.string.iptv_stage_heading_minutes_title, settings.minutes) to stringResource(Res.string.iptv_stage_heading_minutes_subtitle)
+        IptvStage.Order -> stringResource(Res.string.iptv_stage_order) to if (m != null && m.orderFrom > now + 30 * 60_000L) {
+            stringResource(Res.string.iptv_stage_heading_order_subtitle_later, clock, IptvStageRules.clock(m.orderFrom))
+        } else {
+            stringResource(Res.string.iptv_stage_heading_order_subtitle_now, total)
+        }
+        IptvStage.Earlier -> stringResource(Res.string.iptv_stage_heading_earlier_title) to stringResource(Res.string.iptv_stage_heading_earlier_subtitle)
+        IptvStage.Following -> stringResource(Res.string.iptv_stage_following) to stringResource(Res.string.iptv_stage_heading_following_subtitle, total)
+        IptvStage.Ask -> stringResource(Res.string.iptv_stage_ask) to stringResource(Res.string.iptv_stage_heading_ask_subtitle)
+        IptvStage.Lineup -> stringResource(Res.string.iptv_stage_lineup) to stringResource(
+            Res.string.iptv_stage_heading_lineup_subtitle,
+            m?.let { count((it.keptMerged - it.lineup.size).coerceAtLeast(0)) }.orEmpty(),
+        )
+        IptvStage.Week -> stringResource(Res.string.iptv_stage_week) to stringResource(Res.string.iptv_stage_heading_week_subtitle)
+        IptvStage.Map -> stringResource(Res.string.iptv_stage_map) to stringResource(Res.string.iptv_stage_heading_map_subtitle, total)
+        IptvStage.Mosaic -> stringResource(Res.string.iptv_stage_mosaic) to stringResource(Res.string.iptv_stage_heading_mosaic_subtitle, clock)
+        IptvStage.River -> stringResource(Res.string.iptv_stage_river) to stringResource(Res.string.iptv_stage_heading_river_subtitle)
+        IptvStage.Wall -> stringResource(Res.string.iptv_stage_wall) to stringResource(Res.string.iptv_stage_heading_wall_subtitle)
+        IptvStage.Grid -> stringResource(Res.string.iptv_stage_grid) to stringResource(Res.string.iptv_stage_heading_grid_subtitle)
+        IptvStage.Dial -> stringResource(Res.string.iptv_stage_dial) to stringResource(Res.string.iptv_stage_heading_dial_subtitle)
+    }
+}
+
 private fun stageHeading(stage: IptvStage, m: IptvStageModel?, settings: IptvSettings, now: Long): Pair<String, String> {
     val total = m?.total?.let(::count) ?: "all the"
     val clock = IptvStageRules.clock(now)
@@ -2267,7 +2357,7 @@ private fun DoorStage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Favourites now", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
+                Text(stringResource(Res.string.iptv_stage_favourites_now), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
                 if (m.favourites.isNotEmpty()) {
                     Text("${m.favourites.size} starred", style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
                 }
@@ -2290,7 +2380,7 @@ private fun DoorStage(
             StageList(
                 m.favourites.size,
                 focusedIndex("doorFavs", m.favourites.size),
-                "No favourites yet. Star 6 to 10 channels in All channels, or in the triage's last question.",
+                stringResource(Res.string.iptv_stage_empty_favourites),
             ) { i ->
                 val c = m.favourites[i]
                 val p = c.now?.let { IptvWallProgramme(c.channel, it) }
@@ -2345,7 +2435,7 @@ private fun DoorStage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Scores", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
+                Text(stringResource(Res.string.iptv_stage_scores), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
                 val toggleFocused = isFocused("doorScoresToggle", 0)
                 val toggleShape = RoundedCornerShape(8.dp)
                 Row(
@@ -2404,8 +2494,8 @@ private fun DoorStage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Next up", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
-                Text("within 1h", style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
+                Text(stringResource(Res.string.iptv_stage_next_up), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
+                Text(stringResource(Res.string.iptv_stage_within_1h), style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
             StageList(nextUp.size, focusedIndex("doorNext", nextUp.size), "Nothing else starts on your channels this hour.") { i ->
@@ -2761,7 +2851,7 @@ private fun DoorPickCard(
                 modifier = Modifier.weight(1f),
             ) { act("doorPick", 0) }
             StageButton(
-                label = "Something else",
+                label = stringResource(Res.string.iptv_stage_something_else),
                 accent = false,
                 focused = isFocused("doorPick", 1),
                 icon = Icons.Rounded.SwapHoriz,
@@ -2769,7 +2859,7 @@ private fun DoorPickCard(
             ) { act("doorPick", 1) }
             if (selection != null) {
                 StageButton(
-                    label = "Back to Pick",
+                    label = stringResource(Res.string.iptv_stage_back_to_pick),
                     accent = false,
                     focused = isFocused("doorPick", 2),
                     modifier = Modifier.width(136.dp),
@@ -2892,7 +2982,7 @@ private fun SoonStage(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 SoonSegmentPill(
-                    label = "All",
+                    label = stringResource(Res.string.iptv_stage_all),
                     active = allKinds,
                     accentFill = false,
                     focused = isFocused("kinds", 1),
@@ -3106,13 +3196,13 @@ private fun SoonStage(
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 StageButton(
-                                                    label = "Tune in at ${IptvStageRules.clock(p.entry.startMs)}",
+                                                    label = stringResource(Res.string.iptv_stage_tune_in_at, IptvStageRules.clock(p.entry.startMs)),
                                                     accent = true,
                                                     focused = isFocused("soonActions", 0),
                                                     icon = Icons.Rounded.Schedule,
                                                 ) { act("soonActions", 0) }
                                                 StageButton(
-                                                    label = "Go to ${p.channel.primary.name}",
+                                                    label = stringResource(Res.string.iptv_stage_go_to_channel, p.channel.primary.name),
                                                     accent = false,
                                                     focused = isFocused("soonActions", 1),
                                                 ) { act("soonActions", 1) }
@@ -3206,8 +3296,8 @@ private fun MinutesStage(m: IptvStageModel, now: Long, minutes: Int, isFocused: 
             verticalAlignment = Alignment.Top,
         ) {
             MinutesGlassPanel(
-                title = "Ends in time",
-                subtitle = "already on",
+                title = stringResource(Res.string.iptv_stage_ends_in_time),
+                subtitle = stringResource(Res.string.iptv_stage_already_on),
                 modifier = Modifier.weight(1f),
                 count = m.board.alreadyOn.size,
                 focusedIndex = m.board.alreadyOn.indices.firstOrNull { isFocused("on", it) },
@@ -3230,8 +3320,8 @@ private fun MinutesStage(m: IptvStageModel, now: Long, minutes: Int, isFocused: 
             }
 
             MinutesGlassPanel(
-                title = "Starts & ends in time",
-                subtitle = "from the top",
+                title = stringResource(Res.string.iptv_stage_starts_and_ends_in_time),
+                subtitle = stringResource(Res.string.iptv_stage_from_the_top),
                 modifier = Modifier.weight(1f),
                 count = m.board.starting.size,
                 focusedIndex = m.board.starting.indices.firstOrNull { isFocused("starting", it) },
@@ -3254,8 +3344,8 @@ private fun MinutesStage(m: IptvStageModel, now: Long, minutes: Int, isFocused: 
 
             if (hasCatchUp) {
                 MinutesGlassPanel(
-                    title = "From earlier, fits",
-                    subtitle = "catch-up",
+                    title = stringResource(Res.string.iptv_stage_from_earlier_fits),
+                    subtitle = stringResource(Res.string.iptv_stage_catchup),
                     modifier = Modifier.weight(1f),
                     count = m.board.catchUp.size,
                     focusedIndex = m.board.catchUp.indices.firstOrNull { isFocused("catchup", it) },
@@ -3653,7 +3743,7 @@ private fun OrderStage(
                                 )
                                 if (isSel) {
                                     SoonSegmentPill(
-                                        label = "Swap",
+                                        label = stringResource(Res.string.iptv_stage_swap),
                                         active = true,
                                         accentFill = false,
                                         focused = isFocused("orderActions", 1),
@@ -3704,7 +3794,7 @@ private fun OrderStage(
                 color = tokens.colors.textMuted,
             )
             SoonSegmentPill(
-                label = "Not tonight",
+                label = stringResource(Res.string.iptv_stage_not_tonight),
                 active = false,
                 accentFill = false,
                 focused = isFocused("orderActions", 2),
@@ -4027,7 +4117,7 @@ private fun FollowingStage(
             StageField(
                 value = text,
                 onValueChange = onText,
-                placeholder = "Follow a programme, team or film…",
+                placeholder = stringResource(Res.string.iptv_stage_follow_placeholder),
                 focusRequester = fieldFocus,
                 voiceOwner = "iptv-follow",
                 focused = isFocused("followInput", 0),
@@ -4114,7 +4204,7 @@ private fun FollowingStage(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Your follows", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
+                    Text(stringResource(Res.string.iptv_stage_your_follows), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
                     Text("${m.follows.size} active · hold OK to remove", style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
@@ -4150,8 +4240,8 @@ private fun FollowingStage(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Coming up this week", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
-                    Text("next 7 days", style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
+                    Text(stringResource(Res.string.iptv_stage_coming_up_week), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.colors.textPrimary)
+                    Text(stringResource(Res.string.iptv_stage_next_7_days), style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
                 StageList(week.size, week.indices.firstOrNull { isFocused("week", it) }, "Nothing followed is in the guide yet.") { i ->
@@ -4211,7 +4301,7 @@ private fun AskStage(
             StageField(
                 value = text,
                 onValueChange = onText,
-                placeholder = "Say or type what you feel like watching…",
+                placeholder = stringResource(Res.string.iptv_stage_ask_placeholder),
                 focusRequester = fieldFocus,
                 voiceOwner = "iptv-ask",
                 focused = isFocused("askInput", 0),
@@ -4308,11 +4398,11 @@ private fun AskStage(
 
                 when {
                     text.isBlank() -> {
-                        Text("Ask for one thing", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary)
+                        Text(stringResource(Res.string.iptv_stage_ask_empty), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary)
                         StageSentence("Describe what you are in the mood for and how long you have, or pick one of the suggestions above.")
                     }
                     p == null -> {
-                        Text("Nothing fits", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary)
+                        Text(stringResource(Res.string.iptv_stage_nothing_fits), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = tokens.colors.textPrimary)
                         StageSentence(m.ask?.why ?: "")
                     }
                     else -> {
@@ -4447,7 +4537,7 @@ private fun AskStage(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Recent:", style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
+                Text(stringResource(Res.string.iptv_stage_recent_label), style = MaterialTheme.typography.labelSmall, color = tokens.colors.textMuted)
                 asks.take(6).forEachIndexed { i, asked ->
                     StageChip(asked.text, false, isFocused("asked", i)) { act("asked", i) }
                 }
@@ -4614,7 +4704,7 @@ private fun LineupStage(
                 onClick = { act("lineupActions", 0) },
             )
             SoonSegmentPill(
-                label = "Rebuild lineup",
+                label = stringResource(Res.string.iptv_stage_rebuild_lineup),
                 active = false,
                 accentFill = false,
                 focused = isFocused("lineupActions", 1),
@@ -5413,16 +5503,21 @@ private fun StageField(
     height: Dp = 44.dp,
 ) {
     val tokens = MaterialTheme.nuvio
+    // The text field draws its own outline while it has focus; the stage's keyboard outline is only for when it does not.
+    var editing by remember { mutableStateOf(false) }
     Box(
         modifier
             .fillMaxWidth()
             .height(height)
-            .then(if (focused) Modifier.smoothBorder(1.5.dp, tokens.colors.borderFocus, NuvioGlass.Shape) else Modifier),
+            .then(if (focused && !editing) Modifier.smoothBorder(1.5.dp, tokens.colors.borderFocus, NuvioGlass.Shape) else Modifier),
     ) {
         NuvioTextField(
             value = value,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxSize().onFocusChanged { if (it.hasFocus) onEditing() },
+            modifier = Modifier.fillMaxSize().onFocusChanged {
+                editing = it.hasFocus
+                if (it.hasFocus) onEditing()
+            },
             placeholder = placeholder,
             focusRequester = focusRequester,
             onImeAction = onSubmit,
@@ -5558,7 +5653,11 @@ internal object IptvStageModelCache {
         val content: IptvPlaylistContent,
         val merged: List<IptvMergedChannel>,
         val value: IptvStageModel,
+        val builtAt: Long,
     )
+
+    /** How old a model may be to show on return while its fresh one is built (it is rebuilt every minute on screen anyway). */
+    const val STALE_SHOWN_MS = 10 * 60_000L
 
     @Volatile
     private var entry: Entry? = null
@@ -5572,8 +5671,20 @@ internal object IptvStageModelCache {
         }
     }
 
+    /**
+     * The last model built for the same playlist and answers when only the clock or the guide has moved on since,
+     * and it is under [STALE_SHOWN_MS] old: what coming back to Live TV shows while the fresh one is built, instead
+     * of "Reading the guide...".
+     */
+    fun recent(key: Key, content: IptvPlaylistContent, merged: List<IptvMergedChannel>, now: Long): IptvStageModel? {
+        val current = entry ?: return null
+        if (current.content !== content || current.merged !== merged || now - current.builtAt > STALE_SHOWN_MS) return null
+        val same = current.key.copy(minuteBucket = 0L, guideVersion = 0) == key.copy(minuteBucket = 0L, guideVersion = 0)
+        return current.value.takeIf { same }
+    }
+
     fun put(key: Key, content: IptvPlaylistContent, merged: List<IptvMergedChannel>, value: IptvStageModel) {
-        entry = Entry(key, content, merged, value)
+        entry = Entry(key, content, merged, value, System.currentTimeMillis())
     }
 
     fun clear() {

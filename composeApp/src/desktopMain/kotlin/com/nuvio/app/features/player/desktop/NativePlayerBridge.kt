@@ -136,6 +136,22 @@ internal object NativePlayerBridge {
     external fun bufferedPositionMs(handle: Long): Long
     external fun isLoading(handle: Long): Boolean
     external fun isEnded(handle: Long): Boolean
+    /** Hero trailers: true once the quick Auto Crop has locked and is on screen (or Auto Crop is off). */
+    external fun isAutoCropSettled(handle: Long): Boolean
+
+    // Software-rendered trailer for Basic's hover preview card (SoftwareTrailerPlayer in player_bridge.cpp): libmpv draws
+    // frames into memory, copied into a Compose bitmap. Not the windowed player: no host, no HUD.
+    /** Starts one; [options] are "name=value" mpv options. Returns its id. */
+    external fun swTrailerCreate(url: String, options: Array<String>): Long
+    external fun swTrailerSetSize(id: Long, width: Int, height: Int)
+    /** Copies the newest frame into BGRA memory at [address] when newer than [lastSerial]; its serial, or 0. */
+    external fun swTrailerCopyFrame(id: Long, address: Long, width: Int, height: Int, stride: Long, lastSerial: Long): Long
+    /** 0 loading, 1 playing, 2 ended, 3 failed. */
+    external fun swTrailerState(id: Long): Int
+    external fun swTrailerPositionMs(id: Long): Long
+    external fun swTrailerCropSettled(id: Long): Boolean
+    external fun swTrailerSetProperty(id: Long, name: String, value: String)
+    external fun swTrailerDestroy(id: Long)
     external fun isPaused(handle: Long): Boolean
     external fun speed(handle: Long): Float
     external fun setVolume(handle: Long, volume: Float)
@@ -317,6 +333,15 @@ internal object NativePlayerBridge {
 
     /** Another process's private working set in bytes (for child processes); -1 = unknown. */
     external fun processPrivateWorkingSet(pid: Long): Long
+
+    /**
+     * Bytes [pid] has moved since it started (this process when [pid] <= 0): [out][0] read,
+     * [out][1] written, [out][2] other I/O, where socket traffic mostly lands. For [com.nuvio.app.core.diagnostics.DesktopIoLog].
+     */
+    external fun processIoBytes(pid: Long, out: LongArray): Boolean
+
+    /** The PC's network bytes since boot over its hardware adapters that are up: [out][0] in, [out][1] out. */
+    external fun networkAdapterBytes(out: LongArray): Boolean
 
     /** File names of the DLLs loaded in this process, ';'-separated. */
     external fun loadedModuleNames(): String

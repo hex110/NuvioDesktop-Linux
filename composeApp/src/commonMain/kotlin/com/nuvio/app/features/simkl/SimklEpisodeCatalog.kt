@@ -137,6 +137,8 @@ internal fun SimklAllItemsResponse.episodeBackfillTargets(): List<SimklEpisodeBa
         fun collect(entries: List<SimklAllItemsEntry>, isAnime: Boolean) {
             entries.forEach { entry ->
                 if (entry.isRewatch) return@forEach
+                // A film has no episodes to recover; it is imported as a film (see toWatchedItems).
+                if (isAnime && entry.isAnimeMovie) return@forEach
                 if (entry.seasons.isNotEmpty()) return@forEach
                 val watched = entry.watchedEpisodesCount ?: 0
                 if (watched <= 0) return@forEach

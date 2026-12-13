@@ -238,6 +238,7 @@ data class HomeCatalogSettingsUiState(
     val snapScrollingEnabled: Boolean = false,
     val hoverPreviewBasicEnabled: Boolean = true,
     val hoverPreviewAdaptiveEnabled: Boolean = false,
+    val hoverPreviewTrailerEnabled: Boolean = false,
     val catalogSeeMoreEnabled: Boolean = false,
     val catalogRowNumbersEnabled: Boolean = false,
     val collectionFocusGifsEnabled: Boolean = true,
@@ -300,6 +301,8 @@ data class HomeCatalogSettingsUiState(
             append(hoverPreviewBasicEnabled)
             append('|')
             append(hoverPreviewAdaptiveEnabled)
+            append('|')
+            append(hoverPreviewTrailerEnabled)
             append('|')
             append(catalogSeeMoreEnabled)
             append('|')
@@ -489,12 +492,20 @@ fun homeDisplayModeOf(flags: HomeDisplayModeFlags): HomeDisplayMode = homeDispla
  * choice made for the other one across.
  */
 fun HomeCatalogSettingsUiState.hoverPreviewEnabledFor(
-    mode: HomeDisplayMode = homeDisplayModeOf(this),
+    mode: HomeDisplayMode = homeShownDisplayModeOf(this),
 ): Boolean = when (mode) {
     HomeDisplayMode.Basic -> hoverPreviewBasicEnabled
     HomeDisplayMode.Adaptive -> hoverPreviewAdaptiveEnabled
     HomeDisplayMode.TvMode -> false
 }
+
+/**
+ * Whether the hover preview plays the title's trailer in its picture. Basic only: Adaptive's hero already plays the
+ * trailer of the row under the pointer, and two videos for one title would fight over the sound.
+ */
+fun HomeCatalogSettingsUiState.hoverPreviewTrailerActive(
+    mode: HomeDisplayMode = homeShownDisplayModeOf(this),
+): Boolean = mode == HomeDisplayMode.Basic && hoverPreviewBasicEnabled && hoverPreviewTrailerEnabled
 
 /**
  * Whether Basic's hero may host a trailer.
@@ -516,6 +527,18 @@ fun homeDisplayModeOf(state: HomeCatalogSettingsUiState): HomeDisplayMode = home
     adaptiveHeroEnabled = state.adaptiveHeroEnabled,
     tvModeEnabled = state.tvModeEnabled,
 )
+
+/**
+ * The mode Home is drawn in, which is what every mode-dependent behaviour and setting must follow. It is the chosen
+ * [homeDisplayModeOf] except that TV Mode is its full-screen hero: with Show Hero Section off, Home lays itself out as
+ * Basic (HomeScreen gates its TV layout on the hero slot), and reading the stored TV Mode there left Basic's hover
+ * preview, wheel scrolling and background style switched off or hidden. Adaptive still draws as Adaptive.
+ */
+fun homeShownDisplayModeOf(state: HomeCatalogSettingsUiState): HomeDisplayMode =
+    homeShownDisplayModeOf(homeDisplayModeOf(state), state.heroEnabled)
+
+fun homeShownDisplayModeOf(chosen: HomeDisplayMode, heroEnabled: Boolean): HomeDisplayMode =
+    if (chosen == HomeDisplayMode.TvMode && !heroEnabled) HomeDisplayMode.Basic else chosen
 
 @Serializable
 enum class HeroBadgePlacement {
@@ -589,6 +612,7 @@ private data class StoredHomeCatalogSettingsPayload(
     val snapScrollingEnabled: Boolean = false,
     val hoverPreviewBasicEnabled: Boolean = true,
     val hoverPreviewAdaptiveEnabled: Boolean = false,
+    val hoverPreviewTrailerEnabled: Boolean = false,
     val catalogSeeMoreEnabled: Boolean = false,
     val catalogRowNumbersEnabled: Boolean = false,
     val collectionFocusGifsEnabled: Boolean = true,
@@ -676,6 +700,7 @@ object HomeCatalogSettingsRepository {
     private var snapScrollingEnabled = false
     private var hoverPreviewBasicEnabled = true
     private var hoverPreviewAdaptiveEnabled = false
+    private var hoverPreviewTrailerEnabled = false
     private var catalogSeeMoreEnabled = false
     private var catalogRowNumbersEnabled = false
     private var collectionFocusGifsEnabled = true
@@ -739,6 +764,7 @@ object HomeCatalogSettingsRepository {
         snapScrollingEnabled = false
         hoverPreviewBasicEnabled = true
         hoverPreviewAdaptiveEnabled = false
+        hoverPreviewTrailerEnabled = false
         catalogSeeMoreEnabled = false
         catalogRowNumbersEnabled = false
         collectionFocusGifsEnabled = true
@@ -807,6 +833,7 @@ object HomeCatalogSettingsRepository {
         snapScrollingEnabled = false
         hoverPreviewBasicEnabled = true
         hoverPreviewAdaptiveEnabled = false
+        hoverPreviewTrailerEnabled = false
         catalogSeeMoreEnabled = false
         catalogRowNumbersEnabled = false
         collectionFocusGifsEnabled = true
@@ -1544,6 +1571,15 @@ object HomeCatalogSettingsRepository {
         persist()
     }
 
+    /** Basic's hover preview plays the title's trailer in its picture; see [hoverPreviewTrailerActive]. */
+    fun setHoverPreviewTrailerEnabled(enabled: Boolean) {
+        ensureLoaded()
+        if (hoverPreviewTrailerEnabled == enabled) return
+        hoverPreviewTrailerEnabled = enabled
+        publish()
+        persist()
+    }
+
     fun setTvRowDotsEnabled(enabled: Boolean) {
         ensureLoaded()
         if (tvRowDotsEnabled == enabled) return
@@ -1706,6 +1742,7 @@ object HomeCatalogSettingsRepository {
         snapScrollingEnabled = false
         hoverPreviewBasicEnabled = true
         hoverPreviewAdaptiveEnabled = false
+        hoverPreviewTrailerEnabled = false
         catalogSeeMoreEnabled = false
         catalogRowNumbersEnabled = false
         collectionFocusGifsEnabled = true
@@ -1845,6 +1882,7 @@ object HomeCatalogSettingsRepository {
             snapScrollingEnabled = parsedPayload.snapScrollingEnabled
             hoverPreviewBasicEnabled = parsedPayload.hoverPreviewBasicEnabled
             hoverPreviewAdaptiveEnabled = parsedPayload.hoverPreviewAdaptiveEnabled
+            hoverPreviewTrailerEnabled = parsedPayload.hoverPreviewTrailerEnabled
             catalogSeeMoreEnabled = parsedPayload.catalogSeeMoreEnabled
             catalogRowNumbersEnabled = parsedPayload.catalogRowNumbersEnabled
             collectionFocusGifsEnabled = parsedPayload.collectionFocusGifsEnabled
@@ -2039,6 +2077,7 @@ object HomeCatalogSettingsRepository {
             // what the user saved for that mode, and the preview itself gates on the mode.
             hoverPreviewBasicEnabled = hoverPreviewBasicEnabled,
             hoverPreviewAdaptiveEnabled = hoverPreviewAdaptiveEnabled,
+            hoverPreviewTrailerEnabled = hoverPreviewTrailerEnabled,
             catalogSeeMoreEnabled = catalogSeeMoreEnabled,
             catalogRowNumbersEnabled = catalogRowNumbersEnabled,
             collectionFocusGifsEnabled = collectionFocusGifsEnabled,
@@ -2164,6 +2203,7 @@ object HomeCatalogSettingsRepository {
                     snapScrollingEnabled = snapScrollingEnabled,
                     hoverPreviewBasicEnabled = hoverPreviewBasicEnabled,
                     hoverPreviewAdaptiveEnabled = hoverPreviewAdaptiveEnabled,
+                    hoverPreviewTrailerEnabled = hoverPreviewTrailerEnabled,
                     catalogSeeMoreEnabled = catalogSeeMoreEnabled,
                     catalogRowNumbersEnabled = catalogRowNumbersEnabled,
                     collectionFocusGifsEnabled = collectionFocusGifsEnabled,

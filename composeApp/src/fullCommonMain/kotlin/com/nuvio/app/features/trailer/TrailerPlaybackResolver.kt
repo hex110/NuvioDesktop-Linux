@@ -40,8 +40,7 @@ actual object TrailerPlaybackResolver {
 
     actual suspend fun loudnessDbOf(videoId: String): Double? = extractor.loudnessDbOf(videoId)
 
-    /** Forgets the cached YouTube session so the next lookup starts a fresh one. Not part of the shared `expect` surface. */
-    internal suspend fun forgetSession() = extractor.forgetSession()
+    actual suspend fun forgetSession() = extractor.forgetSession()
 
     /** fork:innertubex — the session's visitor data, for resolvers that make their own InnerTube requests. */
     internal suspend fun visitorData(): String? = extractor.innerTubeSession().visitorData

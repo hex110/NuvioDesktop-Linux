@@ -22,6 +22,9 @@ expect object TrailerPlaybackResolver {
      */
     suspend fun streamRefused(source: TrailerPlaybackSource): Boolean
 
+    /** Forgets the cached YouTube session so the next lookup starts a fresh one. */
+    suspend fun forgetSession()
+
     /**
      * fork:loudness - YouTube's `loudnessDb` for [videoId] (how far above its -14 LUFS reference the song is) from one player
      * request, or null when it sent none or could not be asked. For the same song played from elsewhere (the music addon),

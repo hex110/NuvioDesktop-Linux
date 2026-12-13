@@ -54,7 +54,13 @@ internal object LightweightMetaDiskCache {
 
     /** Generous next to the ~1,100 titles a full prewarm pass touches; oldest go first. */
     private const val MAX_ENTRIES = 5_000
-    private const val WRITE_DELAY_MS = 30_000L
+    /**
+     * Each write is the whole file, a few MB. The stale-entry refresh after a break (4,835 of 5,000 in
+     * a Dec 2026 log) runs ~13 minutes and wrote every 30 s, ~12 MB a minute of disk with the app in
+     * the background. Every entry can be fetched again and the exit path flushes, so a crash losing up
+     * to five minutes of refreshes costs only those requests next launch.
+     */
+    private const val WRITE_DELAY_MS = 5L * 60_000L
     private const val HOUR_MS = 60L * 60L * 1000L
 
     /** Past this an entry is not worth showing even while it refreshes. */

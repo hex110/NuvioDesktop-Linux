@@ -64,6 +64,48 @@ import com.nuvio.app.features.settings.panelBackground
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.delay
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.iptv_triage_and_more
+import nuvio.composeapp.generated.resources.iptv_triage_answered
+import nuvio.composeapp.generated.resources.iptv_triage_back
+import nuvio.composeapp.generated.resources.iptv_triage_cancel
+import nuvio.composeapp.generated.resources.iptv_triage_channels
+import nuvio.composeapp.generated.resources.iptv_triage_countries
+import nuvio.composeapp.generated.resources.iptv_triage_done
+import nuvio.composeapp.generated.resources.iptv_triage_footer_note
+import nuvio.composeapp.generated.resources.iptv_triage_kinds
+import nuvio.composeapp.generated.resources.iptv_triage_kinds_of_channel
+import nuvio.composeapp.generated.resources.iptv_triage_languages
+import nuvio.composeapp.generated.resources.iptv_triage_next_first_ten
+import nuvio.composeapp.generated.resources.iptv_triage_next_kinds
+import nuvio.composeapp.generated.resources.iptv_triage_next_languages
+import nuvio.composeapp.generated.resources.iptv_triage_no_country
+import nuvio.composeapp.generated.resources.iptv_triage_none_yet
+import nuvio.composeapp.generated.resources.iptv_triage_of_channels
+import nuvio.composeapp.generated.resources.iptv_triage_q1_hint
+import nuvio.composeapp.generated.resources.iptv_triage_q1_note
+import nuvio.composeapp.generated.resources.iptv_triage_q1_subtitle
+import nuvio.composeapp.generated.resources.iptv_triage_q1_title
+import nuvio.composeapp.generated.resources.iptv_triage_q2_hint
+import nuvio.composeapp.generated.resources.iptv_triage_q2_note
+import nuvio.composeapp.generated.resources.iptv_triage_q2_subtitle
+import nuvio.composeapp.generated.resources.iptv_triage_q2_title
+import nuvio.composeapp.generated.resources.iptv_triage_q3_hint
+import nuvio.composeapp.generated.resources.iptv_triage_q3_note
+import nuvio.composeapp.generated.resources.iptv_triage_q3_subtitle
+import nuvio.composeapp.generated.resources.iptv_triage_q3_title
+import nuvio.composeapp.generated.resources.iptv_triage_q4_hint
+import nuvio.composeapp.generated.resources.iptv_triage_q4_note
+import nuvio.composeapp.generated.resources.iptv_triage_q4_subtitle
+import nuvio.composeapp.generated.resources.iptv_triage_q4_title
+import nuvio.composeapp.generated.resources.iptv_triage_show_everything
+import nuvio.composeapp.generated.resources.iptv_triage_so_far
+import nuvio.composeapp.generated.resources.iptv_triage_starred_count
+import nuvio.composeapp.generated.resources.iptv_triage_step_last
+import nuvio.composeapp.generated.resources.iptv_triage_step_next
+import nuvio.composeapp.generated.resources.iptv_triage_step_then
+import nuvio.composeapp.generated.resources.iptv_triage_what_is_left
+import org.jetbrains.compose.resources.stringResource
 
 /*
  * fork:live-tv-triage - the questions (see IptvTriage.kt for what they do): countries, kinds of channel, then
@@ -84,17 +126,18 @@ private val TriageKeys = setOf(
 private fun count(number: Int): String = NumberFormat.getIntegerInstance(Locale.UK).format(number)
 
 /** "United Kingdom" for GB; the code itself when Java has no name for it. */
-internal fun iptvRegionName(region: String): String {
-    if (region == IptvTriageRules.NO_REGION) return "No country marked"
+internal fun iptvRegionName(region: String, noCountry: String): String {
+    if (region == IptvTriageRules.NO_REGION) return noCountry
     val name = runCatching { Locale.Builder().setRegion(region).build().getDisplayCountry(Locale.ENGLISH) }.getOrNull()
     return name?.takeIf { it.isNotBlank() } ?: region
 }
 
 /** "A, B, C and 4 more". */
+@Composable
 private fun listed(names: List<String>, shown: Int = 3): String = when {
-    names.isEmpty() -> "None yet"
+    names.isEmpty() -> stringResource(Res.string.iptv_triage_none_yet)
     names.size <= shown -> names.joinToString(", ")
-    else -> names.take(shown).joinToString(", ") + " and ${names.size - shown} more"
+    else -> stringResource(Res.string.iptv_triage_and_more, names.take(shown).joinToString(", "), names.size - shown)
 }
 
 /** One choice in the middle panel. [region] draws a flag. */
@@ -170,9 +213,10 @@ internal fun IptvTriageScreen(
     }
     val chosen = picked ?: starredBefore
 
+    val noCountry = stringResource(Res.string.iptv_triage_no_country)
     val tiles = when (step) {
         0 -> regionOptions.map { option ->
-            TriageTile(option.id, iptvRegionName(option.id), count(option.channels), option.id.takeIf { it != IptvTriageRules.NO_REGION }, option.id in regions)
+            TriageTile(option.id, iptvRegionName(option.id, noCountry), count(option.channels), option.id.takeIf { it != IptvTriageRules.NO_REGION }, option.id in regions)
         }
         1 -> languageOptions.map { option ->
             TriageTile(option.id, IptvLanguages.label(option.id), count(option.channels), null, option.id in liveLanguages)
@@ -224,28 +268,35 @@ internal fun IptvTriageScreen(
         if (step > 0) step-- else onClose()
     }
 
+    val cancelLabel = stringResource(Res.string.iptv_triage_cancel)
+    val showEverythingLabel = stringResource(Res.string.iptv_triage_show_everything)
+    val nextLanguagesLabel = stringResource(Res.string.iptv_triage_next_languages)
+    val nextKindsLabel = stringResource(Res.string.iptv_triage_next_kinds)
+    val nextFirstTenLabel = stringResource(Res.string.iptv_triage_next_first_ten)
+    val backLabel = stringResource(Res.string.iptv_triage_back)
+    val doneLabel = stringResource(Res.string.iptv_triage_done)
     val buttons = when (step) {
         0 -> buildList {
-            add(TriageButton("Cancel", action = onClose))
+            add(TriageButton(cancelLabel, action = onClose))
             if (saved != null) {
                 add(
-                    TriageButton("Show everything") {
+                    TriageButton(showEverythingLabel) {
                         IptvRepository.setTriage(playlist.id, null)
                         onClose()
                     },
                 )
             }
-            add(TriageButton("Next: languages", enabled = regions.isNotEmpty(), accent = true) { step = 1 })
+            add(TriageButton(nextLanguagesLabel, enabled = regions.isNotEmpty(), accent = true) { step = 1 })
         }
         1 -> listOf(
-            TriageButton("Back") { step = 0 },
-            TriageButton("Next: kinds", enabled = liveLanguages.isNotEmpty(), accent = true) { step = 2 },
+            TriageButton(backLabel) { step = 0 },
+            TriageButton(nextKindsLabel, enabled = liveLanguages.isNotEmpty(), accent = true) { step = 2 },
         )
         2 -> listOf(
-            TriageButton("Back") { step = 1 },
-            TriageButton("Next: your first ten", enabled = kept.isNotEmpty(), accent = true) { step = 3 },
+            TriageButton(backLabel) { step = 1 },
+            TriageButton(nextFirstTenLabel, enabled = kept.isNotEmpty(), accent = true) { step = 3 },
         )
-        else -> listOf(TriageButton("Back") { step = 2 }, TriageButton("Done", accent = true) { finish() })
+        else -> listOf(TriageButton(backLabel) { step = 2 }, TriageButton(doneLabel, accent = true) { finish() })
     }
     // Clicks and Enter go through the buttons of the latest composition. A button view that Compose did not redraw
     // would otherwise keep an action from before the last tick (Done once saved the first ten as they stood when the
@@ -305,16 +356,16 @@ internal fun IptvTriageScreen(
     }
 
     val question = when (step) {
-        0 -> "Which countries do you watch?"
-        1 -> "Which languages do you watch in?"
-        2 -> "Which of these would you ever watch?"
-        else -> "Your first ten"
+        0 -> stringResource(Res.string.iptv_triage_q1_title)
+        1 -> stringResource(Res.string.iptv_triage_q2_title)
+        2 -> stringResource(Res.string.iptv_triage_q3_title)
+        else -> stringResource(Res.string.iptv_triage_q4_title)
     }
     val under = when (step) {
-        0 -> "Question 1 of 4. Anything left out is still there in search."
-        1 -> "Question 2 of 4. Channel by channel: Univision goes even from a US category."
-        2 -> "Question 3 of 4. Anything left out is still there in search."
-        else -> "Question 4 of 4. Star up to ten to start your favourites, or skip it with Done."
+        0 -> stringResource(Res.string.iptv_triage_q1_subtitle)
+        1 -> stringResource(Res.string.iptv_triage_q2_subtitle)
+        2 -> stringResource(Res.string.iptv_triage_q3_subtitle)
+        else -> stringResource(Res.string.iptv_triage_q4_subtitle)
     }
 
     Column(
@@ -355,27 +406,27 @@ internal fun IptvTriageScreen(
           // The side panels are always a pair: the same width, narrower on a narrow window.
           val side = (maxWidth * 0.24f).coerceIn(200.dp, TriageSidePanel)
           Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            TriagePanel("So far", null, Modifier.width(side).fillMaxHeight()) {
-                val regionNames = regionOptions.filter { it.id in regions }.map { iptvRegionName(it.id) }
+            TriagePanel(stringResource(Res.string.iptv_triage_so_far), null, Modifier.width(side).fillMaxHeight()) {
+                val regionNames = regionOptions.filter { it.id in regions }.map { iptvRegionName(it.id, noCountry) }
                 val kindNames = kindOptions.filter { it.id in liveKinds }.map { IptvChannelKind.byName(it.id)?.label ?: it.id }
                 val languageNames = languageOptions.filter { it.id in liveLanguages }.map { IptvLanguages.label(it.id) }
-                TriageStepLine("Countries", listed(regionNames), current = step == 0, done = step > 0)
-                TriageStepLine("Languages", if (step == 0) "Next" else listed(languageNames), current = step == 1, done = step > 1)
-                TriageStepLine("Kinds", if (step < 2) "Then" else listed(kindNames), current = step == 2, done = step > 2)
-                TriageStepLine("Your first ten", if (step < 3) "Last" else "${chosen.size} starred", current = step == 3, done = false)
+                TriageStepLine(stringResource(Res.string.iptv_triage_countries), listed(regionNames), current = step == 0, done = step > 0)
+                TriageStepLine(stringResource(Res.string.iptv_triage_languages), if (step == 0) stringResource(Res.string.iptv_triage_step_next) else listed(languageNames), current = step == 1, done = step > 1)
+                TriageStepLine(stringResource(Res.string.iptv_triage_kinds), if (step < 2) stringResource(Res.string.iptv_triage_step_then) else listed(kindNames), current = step == 2, done = step > 2)
+                TriageStepLine(stringResource(Res.string.iptv_triage_q4_title), if (step < 3) stringResource(Res.string.iptv_triage_step_last) else stringResource(Res.string.iptv_triage_starred_count, chosen.size), current = step == 3, done = false)
             }
             TriagePanel(
                 title = when (step) {
-                    0 -> "Countries"
-                    1 -> "Languages"
-                    2 -> "Kinds of channel"
-                    else -> "Channels"
+                    0 -> stringResource(Res.string.iptv_triage_countries)
+                    1 -> stringResource(Res.string.iptv_triage_languages)
+                    2 -> stringResource(Res.string.iptv_triage_kinds_of_channel)
+                    else -> stringResource(Res.string.iptv_triage_channels)
                 },
                 note = when (step) {
-                    0 -> "pick any, with the channels in each"
-                    1 -> "pick any, counted channel by channel in your countries"
-                    2 -> "pick any, counted in your countries"
-                    else -> "${chosen.size} of $FIRST_TEN starred · the most watched first"
+                    0 -> stringResource(Res.string.iptv_triage_q1_hint)
+                    1 -> stringResource(Res.string.iptv_triage_q2_hint)
+                    2 -> stringResource(Res.string.iptv_triage_q3_hint)
+                    else -> stringResource(Res.string.iptv_triage_q4_hint, chosen.size, FIRST_TEN)
                 },
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             ) {
@@ -412,7 +463,7 @@ internal fun IptvTriageScreen(
                     }
                 }
             }
-            TriagePanel("What is left", null, Modifier.width(side).fillMaxHeight()) {
+            TriagePanel(stringResource(Res.string.iptv_triage_what_is_left), null, Modifier.width(side).fillMaxHeight()) {
                 Text(
                     text = count(left),
                     modifier = Modifier.fillMaxWidth(),
@@ -423,7 +474,7 @@ internal fun IptvTriageScreen(
                     maxLines = 1,
                 )
                 Text(
-                    text = "of ${count(total)} channels",
+                    text = stringResource(Res.string.iptv_triage_of_channels, count(total)),
                     modifier = Modifier.fillMaxWidth(),
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.colors.textMuted,
@@ -432,18 +483,17 @@ internal fun IptvTriageScreen(
                 ProgressLine(if (total == 0) 0f else left.toFloat() / total, height = 4.dp)
                 Text(
                     text = when (step) {
-                        0 -> "Tick the countries whose channels you watch. \"No country marked\" is everything the playlist files without one."
-                        1 -> "Read from each channel's name, then its category's, then its country's language. \"Other or unknown\" is where nothing gives it away."
-                        2 -> "Copies of one channel (FHD, HD, SD) are still counted separately here."
-                        else -> "These are what Live TV shows from now on: its sidebar, All channels and On now."
+                        0 -> stringResource(Res.string.iptv_triage_q1_note)
+                        1 -> stringResource(Res.string.iptv_triage_q2_note)
+                        2 -> stringResource(Res.string.iptv_triage_q3_note)
+                        else -> stringResource(Res.string.iptv_triage_q4_note)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.colors.textMuted,
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = "Nothing is deleted. The search box still finds every channel, favourites and recents are never " +
-                        "hidden, and the Triage button in Live TV asks again.",
+                    text = stringResource(Res.string.iptv_triage_footer_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.colors.textMuted,
                 )
@@ -494,7 +544,7 @@ private fun TriageStepLine(title: String, summary: String, current: Boolean, don
             )
             Text(text = summary, style = MaterialTheme.typography.bodySmall, color = tokens.colors.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        if (done) Icon(Icons.Rounded.Check, contentDescription = "Answered", tint = tokens.colors.textPrimary, modifier = Modifier.size(18.dp))
+        if (done) Icon(Icons.Rounded.Check, contentDescription = stringResource(Res.string.iptv_triage_answered), tint = tokens.colors.textPrimary, modifier = Modifier.size(18.dp))
     }
 }
 

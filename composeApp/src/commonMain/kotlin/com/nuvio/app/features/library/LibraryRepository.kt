@@ -727,9 +727,24 @@ object LibraryRepository {
         startPrefetch(sectionsWithCloud)
     }
 
+    @kotlin.concurrent.Volatile
+    private var animeIndexRepublishArmed = false
+
+    /**
+     * Local items get their anime ids only once the anime index is in memory (see
+     * [LocalMediaItem.toLibraryItem]); until then publish once more when it lands. A rare double
+     * registration only publishes twice.
+     */
+    private fun republishWhenAnimeIndexLoads() {
+        if (animeIndexRepublishArmed || com.nuvio.app.features.metadata.AnimeIdMappingRepository.isLoaded) return
+        animeIndexRepublishArmed = true
+        com.nuvio.app.features.metadata.AnimeIdMappingRepository.onIndexLoaded { syncScope.launch { publish() } }
+    }
+
     private fun localLibrarySections(): List<LibrarySection> {
         val state = LocalLibraryRepository.uiState.value
         if (!state.isLoaded || state.items.isEmpty()) return emptyList()
+        republishWhenAnimeIndexLoads()
 
         // One section per catalog, in the user's order — the four defaults always exist, plus any the
         // user created. Empty catalogs contribute no section here (a settings-only visibility toggle).

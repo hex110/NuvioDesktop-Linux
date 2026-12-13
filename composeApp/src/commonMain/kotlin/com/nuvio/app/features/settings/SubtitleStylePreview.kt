@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.systemFontFamilyOrNull
 import com.nuvio.app.features.player.SubtitleStyleState
+import com.nuvio.app.features.player.subtitleMarginY
 
 private const val PREVIEW_LINE = "This is how your subtitles will look.\nEvery change shows up here right away."
 
@@ -66,8 +67,9 @@ internal fun SubtitleStylePreview(style: SubtitleStyleState, modifier: Modifier 
         val fontSizePx = (style.fontSizeSp * 3f).coerceIn(18f, 96f) * unit
         val outlinePx = if (style.outlineEnabled) style.outlineWidth * unit * 2f else 0f
         val shadowPx = style.shadowOffset / 10f * unit
-        val subPos = (100 - (style.bottomOffset / 2)).coerceIn(0, 100)
-        val bottomEdgePx = heightPx * subPos / 100f - MPV_DEFAULT_SUB_MARGIN_Y * unit
+        val subPos = (100 - (style.bottomOffset.coerceAtLeast(0) / 2)).coerceIn(0, 100)
+        val marginY = style.subtitleMarginY()?.toFloat() ?: MPV_DEFAULT_SUB_MARGIN_Y
+        val bottomEdgePx = heightPx * subPos / 100f - marginY * unit
 
         // The family mpv will draw with: a picked system font, or its sans-serif default. A name
         // Skia cannot resolve falls back the same way mpv's own lookup does.

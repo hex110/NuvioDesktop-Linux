@@ -169,7 +169,6 @@ fun CatalogScreen(
     // The page drives the grid from the keyboard on every desktop layout, not only with the TV-style hero on: without
     // it the arrows reached nothing but the back button (2026-11-15). The TV layout keeps its focus ring up even
     // under the mouse; elsewhere it shows once a key is pressed.
-    val adaptiveHeroEnabled = homeCatalogSettingsUiState.adaptiveHeroEnabled && isDesktop
     val keyboardGrid = isDesktop
     var filterBarHasFocus by remember { mutableStateOf(false) }
     // The back button is reached with Left from the first filter (the bar alone stops there).
@@ -180,6 +179,10 @@ fun CatalogScreen(
     val tvCoroutineScope = rememberCoroutineScope()
     val mouseActivity = rememberMouseActivityState()
     var focusedItemIndex by remember(target) { mutableIntStateOf(0) }
+    // The card under the pointer, or -1 once it leaves the grid. While the mouse is in use this is the highlighted
+    // card: the grid used to light only the keyboard's card, and hid even that while the mouse moved, so a mouse
+    // user saw no hover at all where Home's rows (onHoverItem) grow and shine the card under the pointer.
+    var hoveredItemIndex by remember(target) { mutableIntStateOf(-1) }
 
     LaunchedEffect(shownItems.size) {
         if (shownItems.isEmpty()) {
@@ -301,6 +304,7 @@ fun CatalogScreen(
                             .onPointerEvent(PointerEventType.Move) { event ->
                                 mouseActivity.onMouseMoved(event.changes.first().position)
                             }
+                            .onPointerEvent(PointerEventType.Exit) { hoveredItemIndex = -1 }
                             .onPreviewKeyEvent { event ->
                                 // The filter bar (and its menus' chips) walk themselves; the grid leaves those keys alone.
                                 if (filterBarHasFocus || backHasFocus) return@onPreviewKeyEvent false
@@ -409,8 +413,19 @@ fun CatalogScreen(
                     ) { index, keyedItem ->
                         val item = keyedItem.value
                         NuvioShelfItemSlot(
-                            focused = keyboardGrid && index == focusedItemIndex && !filterBarHasFocus &&
-                                (adaptiveHeroEnabled || !mouseActivity.isMouseActive),
+                            focused = keyboardGrid && !filterBarHasFocus &&
+                                index == if (mouseActivity.isMouseActive) hoveredItemIndex else focusedItemIndex,
+                            // The keyboard carries on from the card the mouse left it on, as on Home.
+                            onHover = if (keyboardGrid) {
+                                {
+                                    if (mouseActivity.isMouseActive) {
+                                        hoveredItemIndex = index
+                                        focusedItemIndex = index
+                                    }
+                                }
+                            } else {
+                                null
+                            },
                         ) {
                             CatalogPosterTile(
                                 item = item,

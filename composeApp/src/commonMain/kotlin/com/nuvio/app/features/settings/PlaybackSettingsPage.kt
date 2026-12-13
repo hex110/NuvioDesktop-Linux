@@ -2100,7 +2100,7 @@ private fun PlaybackSettingsSection(
                         title = stringResource(Res.string.settings_playback_subtitle_vertical_offset),
                         value = subtitleStyle.bottomOffset,
                         valueText = subtitleStyle.bottomOffset.toString(),
-                        valueRange = 0..200,
+                        valueRange = com.nuvio.app.features.player.SUBTITLE_BOTTOM_OFFSET_MIN..com.nuvio.app.features.player.SUBTITLE_BOTTOM_OFFSET_MAX,
                         step = 5,
                         isTablet = isTablet,
                         enabled = subtitleRenderingEnabled,

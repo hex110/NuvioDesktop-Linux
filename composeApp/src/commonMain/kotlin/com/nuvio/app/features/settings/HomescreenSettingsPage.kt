@@ -83,6 +83,7 @@ import com.nuvio.app.features.home.HomeDisplayMode
 import com.nuvio.app.features.home.HomeTvRowDotsAnchor
 import com.nuvio.app.features.home.HomeTvRowTransition
 import com.nuvio.app.features.home.homeDisplayModeOf
+import com.nuvio.app.features.home.homeShownDisplayModeOf
 import com.nuvio.app.features.home.hoverPreviewEnabledFor
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
 import com.nuvio.app.features.player.HERO_TV_TRAILER_DELAY_VALUES
@@ -155,10 +156,13 @@ internal fun LazyListScope.homescreenSettingsContent(
         item {
             val playerSettings by PlayerSettingsRepository.uiState.collectAsStateWithLifecycle()
             val homeSettings by HomeCatalogSettingsRepository.uiState.collectAsStateWithLifecycle()
-            val currentMode = homeDisplayModeOf(
+            val chosenMode = homeDisplayModeOf(
                 adaptiveHeroEnabled = adaptiveHeroEnabled,
                 tvModeEnabled = tvModeEnabled,
             )
+            // The rows below follow the mode Home is drawn in, not the one chosen: TV Mode with the hero off is laid
+            // out as Basic, and showing TV's rows there hid Basic's hover preview and wheel scrolling.
+            val currentMode = homeShownDisplayModeOf(chosenMode, heroEnabled)
             // Where the trailer plays is independent of whether it autoplays: the area selector only
             // sets heroTvTrailerFullscreen, so manual (T) playback can be full screen without turning
             // autoplay on. Autoplay lives entirely in the wait selector below (0 == Manual).
@@ -179,9 +183,14 @@ internal fun LazyListScope.homescreenSettingsContent(
                 SettingsGroup(isTablet = isTablet) {
                     SettingsChoiceRow(
                         title = stringResource(Res.string.settings_home_display_mode),
-                        description = currentMode.localizedDescription(),
+                        // Greyed with the hero off, so it says why and where the switch is (it is further down).
+                        description = if (heroEnabled) {
+                            chosenMode.localizedDescription()
+                        } else {
+                            stringResource(Res.string.settings_home_display_mode_needs_hero)
+                        },
                         options = HomeDisplayMode.entries.map { SettingsChoiceOption(it, it.localizedLabel()) },
-                        selectedValue = currentMode,
+                        selectedValue = chosenMode,
                         enabled = heroEnabled,
                         isTablet = isTablet,
                         modifier = Modifier.settingsScrollAnchor(SettingsScrollAnchor.DisplayMode),
@@ -479,6 +488,21 @@ internal fun LazyListScope.homescreenSettingsContent(
                                 HomeCatalogSettingsRepository.setHoverPreviewEnabled(currentMode, enabled)
                             },
                         )
+                        // Basic only: Adaptive's hero already plays the trailer of the row under the pointer.
+                        if (currentMode == HomeDisplayMode.Basic) {
+                            SettingsGroupDivider(isTablet = isTablet)
+                            SettingsSwitchRow(
+                                title = stringResource(Res.string.settings_home_hover_preview_trailer),
+                                description = stringResource(Res.string.settings_home_hover_preview_trailer_description),
+                                checked = homeSettings.hoverPreviewTrailerEnabled,
+                                enabled = homeSettings.hoverPreviewEnabledFor(currentMode),
+                                isTablet = isTablet,
+                                modifier = Modifier.settingsScrollAnchor(
+                                    SettingsScrollAnchor.searchKey("home-hover-preview-trailer"),
+                                ),
+                                onCheckedChange = HomeCatalogSettingsRepository::setHoverPreviewTrailerEnabled,
+                            )
+                        }
                     }
                     SettingsGroupDivider(isTablet = isTablet)
                     SettingsSwitchRow(

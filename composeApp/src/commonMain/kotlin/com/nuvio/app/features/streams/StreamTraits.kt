@@ -171,7 +171,15 @@ object StreamTraitDetector {
             encode = streamEncode(parsed?.codec, searchText),
             languages = parsed?.languages.orEmpty().mapNotNull { languageFor(it) }.ifEmpty {
                 val languageText = languageSearchText(stream)
-                LANGUAGE_REGEXES.filter { (_, regex) -> regex.containsMatchIn(languageText) }.map { it.first }
+                val flagText = SUBTITLE_LIST.replace(languageText, " ")
+                val named = LANGUAGE_REGEXES.filter { (language, regex) ->
+                    regex.containsMatchIn(languageText) || LANGUAGE_FLAGS[language].orEmpty().any { it in flagText }
+                }.map { it.first }
+                // A Usenet indexer's own report of the audio goes before the name; MULTi in the name still counts.
+                val reported = if (stream.nzbUrl == null) emptyList() else stream.audioLanguages.mapNotNull(::reportedLanguage)
+                // "Multi" alone names no language, so the name's own stay beside it.
+                if (reported.all { it == DebridStreamLanguage.MULTI }) (named + reported).distinct()
+                else (reported + named.filter { it == DebridStreamLanguage.MULTI }).distinct()
             },
             releaseGroup = group,
             size = streamSize(stream),
@@ -227,6 +235,8 @@ object StreamTraitDetector {
             "extended|director'?s[ ._-]?cut|theatrical|unrated|uncut|uncensored|redux|final[ ._-]?cut" +
             "|collector'?s|ultimate[ ._-]?edition|special[ ._-]?edition|imax[ ._-]?edition" +
             "|anniversary[ ._-]?edition|diamond[ ._-]?edition|criterion" +
+            "|vers[aã]o[ ._-]?estendida|edi[cç][aã]o[ ._-]?estendida|edici[oó]n[ ._-]?extendida" +
+            "|vers[aã]o[ ._-]?do[ ._-]?diretor|sem[ ._-]?cortes" +
             ")([^a-z0-9]|\$)",
     )
 
@@ -277,6 +287,8 @@ object StreamTraitDetector {
     // The leading boundary is [^a-z] (not [^a-z0-9]) so the "E" in "S01E01-E12" — preceded by the
     // season's digit — still anchors, while a mid-word "…e01e02…" cannot.
     private val EPISODE_RANGE = Regex("(^|[^a-z])e\\d{1,3}[ ._-]?e\\d{1,3}([^a-z0-9]|\$)")
+    /** The same in the "1x01-1x10" form. */
+    private val CROSS_EPISODE_RANGE = Regex("(^|[^a-z0-9])\\d{1,2}x\\d{1,3} ?- ?\\d{1,2}x\\d{1,3}([^a-z0-9]|\$)")
     /**
      * A season named in words — "Season 2", "Temporada 2", "Staffel 3" — or a whole-run phrase that
      * names no number. The number stays capture group 3; every added alternation is non-capturing so
@@ -295,14 +307,14 @@ object StreamTraitDetector {
      * and softsub releases and used to read as bare season tokens, i.e. as packs.
      */
     private val SINGLE_EPISODE = Regex(
-        "(^|[^a-z0-9])s\\d{1,2}(" +
-            "[ ._-]?e\\d{1,3}" +
-            "|[ ._]\\d{1,3}" +
-            "| - \\d{1,3}" +
+        "(^|[^a-z0-9])(" +
+            "[st]\\d{1,2}[ ._-]?e\\d{1,3}" +
+            "|s\\d{1,2}([ ._]\\d{1,3}| - \\d{1,3})" +
+            "|\\d{1,2}x\\d{1,3}" +
             ")([^a-z0-9]|\$)",
     )
-    /** The season half of an S01E05 marker, for naming the season a pack covers. */
-    private val SEASON_OF_EPISODE = Regex("(^|[^a-z0-9])s(\\d{1,2})[ ._-]?e\\d{1,3}")
+    /** The season half of an S01E05 / T01-E04 marker, for naming the season a pack covers. */
+    private val SEASON_OF_EPISODE = Regex("(^|[^a-z0-9])[st](\\d{1,2})[ ._-]?e\\d{1,3}")
 
     /** Seasons a pack covers, and whether it is a pack at all. */
     private data class PackEvidence(val isPack: Boolean, val seasons: Set<Int>)
@@ -510,7 +522,7 @@ object StreamTraitDetector {
         val seasons = mutableSetOf<Int>()
         for (line in lines) {
             var linePack = EXPLICIT_SEASON_PACK.containsMatchIn(line)
-            if (EPISODE_RANGE.containsMatchIn(line)) linePack = true
+            if (EPISODE_RANGE.containsMatchIn(line) || CROSS_EPISODE_RANGE.containsMatchIn(line)) linePack = true
             for (range in listOf(SEASON_RANGE, SEASON_NUMBER_RANGE)) {
                 range.find(line)?.let { match ->
                     linePack = true
@@ -590,16 +602,18 @@ object StreamTraitDetector {
         resolutionRegex("360p?") to DebridStreamResolution.P360,
     )
 
-    // "HD" is also half of "DTS-HD" and "True HD", which say nothing about the picture.
+    // "HD" is also half of "DTS-HD", "True HD", and "Full HD"; Full HD is 1080p, not 720p.
     private val RESOLUTION_ALIASES = listOf(
         resolutionRegex("4k", "uhd") to DebridStreamResolution.P2160,
         resolutionRegex("2k") to DebridStreamResolution.P1440,
-        resolutionRegex("fhd") to DebridStreamResolution.P1080,
-        Regex("(^|[^a-z0-9])(?<!dts[-_. ])(?<!true[-_. ])hd([^a-z0-9]|\$)") to DebridStreamResolution.P720,
+        Regex("(^|[^a-z0-9])(fhd|full[ ._-]?hd)([^a-z0-9]|\$)") to DebridStreamResolution.P1080,
+        Regex("(^|[^a-z0-9])(?<!dts[-_. ])(?<!true[-_. ])(?<!full[-_. ])hd([^a-z0-9]|\$)") to DebridStreamResolution.P720,
         resolutionRegex("sd") to DebridStreamResolution.P480,
     )
     private val DOLBY_VISION_TEXT = Regex("(^|[^a-z0-9])(dv|dovi|dolby[ ._-]?vision)([^a-z0-9]|\$)")
     private val HDR_TEXT = Regex("(^|[^a-z0-9])(hdr|hdr10|hdr10p|hdr10plus|hdr10\\+|hlg)([^a-z0-9]|\$)")
+    // "10bit" also counts run into its neighbours ("10bits", "HEVC10bit").
+    private val TEN_BIT_TEXT = Regex("(?<!\\d)10[ ._-]?bit|(^|[^a-z0-9])hi10p?([^a-z0-9]|\$)")
     private val RELEASE_GROUP_SUFFIX = Regex("-([a-z0-9][a-z0-9._]{1,24})($|\\.)", RegexOption.IGNORE_CASE)
     /**
      * A bare "WEB" where a source tag sits: after a resolution or streaming-service tag
@@ -694,7 +708,7 @@ object StreamTraitDetector {
         if (hasDv) tags += DebridStreamVisualTag.DV
         if (hasHdr) tags += DebridStreamVisualTag.HDR
         if (text.hasToken("hlg")) tags += DebridStreamVisualTag.HLG
-        if (text.contains("10bit") || text.contains("10 bit")) tags += DebridStreamVisualTag.TEN_BIT
+        if (TEN_BIT_TEXT.containsMatchIn(text)) tags += DebridStreamVisualTag.TEN_BIT
         if (releaseNameText.hasToken("3d")) tags += DebridStreamVisualTag.THREE_D
         if (text.hasToken("imax")) tags += DebridStreamVisualTag.IMAX
         // The scorer penalises this tag as an AI upscale, so bare "AI" in the text (an anime title,
@@ -731,10 +745,10 @@ object StreamTraitDetector {
     private fun streamAudioChannels(parsedChannels: List<String>, searchText: String): List<DebridStreamAudioChannel> {
         val text = (parsedChannels + searchText).joinToString(" ").lowercase()
         val channels = mutableListOf<DebridStreamAudioChannel>()
-        if (text.channelDetected("7.1")) channels += DebridStreamAudioChannel.CH_7_1
-        if (text.channelDetected("6.1")) channels += DebridStreamAudioChannel.CH_6_1
-        if (text.channelDetected("5.1") || text.hasToken("6ch")) channels += DebridStreamAudioChannel.CH_5_1
-        if (text.channelDetected("2.0")) channels += DebridStreamAudioChannel.CH_2_0
+        if (text.channelDetected("7.1") || text.hasToken("8ch") || text.hasToken("7.1ch")) channels += DebridStreamAudioChannel.CH_7_1
+        if (text.channelDetected("6.1") || text.hasToken("6.1ch")) channels += DebridStreamAudioChannel.CH_6_1
+        if (text.channelDetected("5.1") || text.hasToken("6ch") || text.hasToken("5.1ch")) channels += DebridStreamAudioChannel.CH_5_1
+        if (text.channelDetected("2.0") || text.hasToken("2ch") || text.hasToken("2.0ch") || text.hasToken("stereo")) channels += DebridStreamAudioChannel.CH_2_0
         return channels.distinct().ifEmpty { listOf(DebridStreamAudioChannel.UNKNOWN) }
     }
 
@@ -768,12 +782,17 @@ object StreamTraitDetector {
         }
     }
 
+    /** The language of a code such as "pt-br"; Latin American Spanish is its own choice, Latino. */
+    private fun reportedLanguage(code: String): DebridStreamLanguage? =
+        if (code.equals("es-419", ignoreCase = true)) DebridStreamLanguage.LA else languageFor(code.substringBefore('-'))
+
     private fun languageFor(value: String): DebridStreamLanguage? {
-        val normalized = value.trim().lowercase()
+        val normalized = stripDiacritics(value.trim()).lowercase()
         return DebridStreamLanguage.entries.firstOrNull {
             normalized == it.code ||
                 normalized == it.label.lowercase() ||
-                normalized in LANGUAGE_ALIASES[it].orEmpty()
+                normalized in LANGUAGE_ALIASES[it].orEmpty() ||
+                LANGUAGE_FLAGS[it].orEmpty().any { flag -> flag in normalized }
         }
     }
 
@@ -784,16 +803,40 @@ object StreamTraitDetector {
         DebridStreamLanguage.HI to listOf("hin", "hindi"),
         DebridStreamLanguage.IT to listOf("ita", "italian", "italiano"),
         DebridStreamLanguage.ES to listOf("spa", "esp", "spanish", "espanol", "castellano"),
-        DebridStreamLanguage.FR to listOf("fre", "french", "truefrench"),
+        DebridStreamLanguage.FR to listOf("fre", "french", "truefrench", "francais"),
         DebridStreamLanguage.DE to listOf("ger", "deu", "german", "deutsch"),
-        DebridStreamLanguage.PT to listOf("portuguese", "portugues"),
-        DebridStreamLanguage.PL to listOf("pol", "polish"),
+        DebridStreamLanguage.PT to listOf("portuguese", "portugues", "pt-br", "pt_br", "pt.br", "ptbr", "pob", "brazilian", "brasileiro", "dublado"),
+        DebridStreamLanguage.PL to listOf("pol", "polish", "polski"),
         DebridStreamLanguage.CS to listOf("cze", "czech"),
-        DebridStreamLanguage.LA to listOf("latino"),
+        DebridStreamLanguage.LA to listOf("latino", "latinoamericano"),
         DebridStreamLanguage.JA to listOf("jpn", "japanese"),
         DebridStreamLanguage.KO to listOf("kor", "korean"),
         DebridStreamLanguage.ZH to listOf("chinese"),
+        DebridStreamLanguage.MULTI to listOf("multi-audio", "multi.audio", "multiaudio", "dual-audio", "dual audio", "dual_audio", "dual.audio", "dualaudio"),
     )
+    private val LANGUAGE_FLAGS = mapOf(
+        DebridStreamLanguage.EN to listOf("🇺🇸", "🇬🇧", "🇦🇺", "🇨🇦"),
+        DebridStreamLanguage.HI to listOf("🇮🇳"),
+        DebridStreamLanguage.IT to listOf("🇮🇹"),
+        DebridStreamLanguage.ES to listOf("🇪🇸"),
+        DebridStreamLanguage.FR to listOf("🇫🇷"),
+        DebridStreamLanguage.DE to listOf("🇩🇪", "🇦🇹"),
+        DebridStreamLanguage.PT to listOf("🇧🇷", "🇵🇹"),
+        DebridStreamLanguage.PL to listOf("🇵🇱"),
+        DebridStreamLanguage.CS to listOf("🇨🇿"),
+        DebridStreamLanguage.LA to listOf("🇲🇽", "🇦🇷", "🇨🇴", "🇨🇱"),
+        DebridStreamLanguage.JA to listOf("🇯🇵"),
+        DebridStreamLanguage.KO to listOf("🇰🇷"),
+        DebridStreamLanguage.ZH to listOf("🇨🇳", "🇹🇼", "🇭🇰"),
+    )
+    /** "Subs: 🇫🇷 🇩🇪" up to the end of the line or an audio list: those flags are not the audio's. */
+    private val SUBTITLE_LIST = Regex(
+        "(?:(?<![a-z0-9])(?:subs?|subtitles?|subtitulos|legendas?|sottotitoli|untertitel|sous-titres)(?![a-z0-9])|💬)" +
+            ".*?(?=(?<![a-z])(?:audios?|dub|dubbed)(?![a-z])|🔊|🎧|\n|$)",
+    )
+    private val COMBINING_DIACRITICS = Regex("\\p{Mn}+")
+    private fun stripDiacritics(text: String): String =
+        java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD).replace(COMBINING_DIACRITICS, "")
     private val LANGUAGE_REGEXES = DebridStreamLanguage.entries.map { language ->
         val tokens = listOf(language.code) + LANGUAGE_ALIASES[language].orEmpty()
         language to Regex("(^|[^a-z0-9])(${tokens.joinToString("|") { Regex.escape(it) }})([^a-z0-9]|\$)")
@@ -842,7 +885,11 @@ object StreamTraitDetector {
      */
     private val CHANNEL_TOKEN_REGEX: Map<String, Regex> =
         listOf("7.1", "6.1", "5.1", "2.0").associateWith { token ->
-            Regex("(^|[^a-z0-9]|$GLUED_AUDIO_CODEC)${Regex.escape(token)}(?!$MEASUREMENT_UNIT)([^a-z0-9]|\$)")
+            Regex(
+                "(^|[^a-z0-9]|$GLUED_AUDIO_CODEC)${Regex.escape(token)}(?!$MEASUREMENT_UNIT)([^a-z0-9]|\$)" +
+                    // Names whose dots became spaces: "TrueHD Atmos 7 1", "DDP5 1".
+                    "|$GLUED_AUDIO_CODEC[ ._-]?${token.replace(".", "[ _]")}(?!$MEASUREMENT_UNIT)([^a-z0-9]|\$)",
+            )
         }
 
     private const val GLUED_AUDIO_CODEC =
@@ -1027,13 +1074,15 @@ object StreamTraitDetector {
             .mapNotNull(::titleRegex)
             .distinctBy { it.pattern }
             .sortedByDescending { it.pattern.length }
-        return streamTexts(stream).joinToString(" ") { text ->
-            titleRegexes.fold(text.lowercase()) { remaining, regex -> regex.replaceFirst(remaining, " ") }
+        // A line each, so a subtitle list in one text does not swallow the next text's flags.
+        return streamTexts(stream).joinToString("\n") { text ->
+            val normalized = stripDiacritics(text).lowercase()
+            titleRegexes.fold(normalized) { remaining, regex -> regex.replaceFirst(remaining, " ") }
         }
     }
 
     private fun titleRegex(title: String): Regex? {
-        val words = title.lowercase().split(NON_ALPHANUMERIC_RUN).filter { it.isNotEmpty() }
+        val words = stripDiacritics(title).lowercase().split(NON_ALPHANUMERIC_RUN).filter { it.isNotEmpty() }
         if (words.isEmpty()) return null
         return Regex("(^|[^a-z0-9])${words.joinToString("[^a-z0-9]+") { Regex.escape(it) }}(?=[^a-z0-9]|\$)")
     }

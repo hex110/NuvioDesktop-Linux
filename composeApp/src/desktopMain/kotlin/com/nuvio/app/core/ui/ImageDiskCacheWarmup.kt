@@ -26,11 +26,15 @@ internal object ImageDiskCacheWarmup {
 
     private var builder: (() -> DiskCache)? = null
 
+    /** [cache] once built; read by the exit hook, which must not build it. */
+    @Volatile private var builtCache: DiskCache? = null
+
     /** Built once, by whichever of the warm-up thread or Coil gets here first. */
     val cache: DiskCache by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         val build = checkNotNull(builder) { "ImageDiskCacheWarmup.install was not called" }
         val startedAt = System.nanoTime()
         build().also {
+            builtCache = it
             warmupLog.i { "built in ${(System.nanoTime() - startedAt) / 1_000_000}ms on ${Thread.currentThread().name}" }
         }
     }
@@ -59,10 +63,18 @@ internal object ImageDiskCacheWarmup {
                         "(build ${(builtAt - startedAt) / 1_000_000}ms, journal ${(openedAt - builtAt) / 1_000_000}ms), " +
                         "${disk.size / (1024 * 1024)} MB cached"
                 }
+                // After the timing above, on this same background thread: usually a marker check and nothing more.
+                (disk as? PartitionedImageDiskCache)?.sweepOrphans()
             }.onFailure { warmupLog.w(it) { "warm-up open failed; Coil will open the cache on the first image" } }
         }, "nuvio-image-cache-open").apply {
             isDaemon = true
             start()
+        }
+        // Exit never shuts the cache down; this hands the last queued journal lines to disk.
+        runCatching {
+            Runtime.getRuntime().addShutdownHook(
+                Thread({ builtCache?.let { runCatching { it.flushJournals() } } }, "nuvio-image-cache-exit"),
+            )
         }
         ImageFetchHangProbe.start()
     }

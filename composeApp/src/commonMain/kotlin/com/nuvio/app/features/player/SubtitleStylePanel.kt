@@ -194,8 +194,8 @@ private fun StyleControlsCard(
             )
             StepperControl(
                 value = style.bottomOffset.toString(),
-                onMinus = { onStyleChanged(style.copy(bottomOffset = (style.bottomOffset - 5).coerceAtLeast(0))) },
-                onPlus = { onStyleChanged(style.copy(bottomOffset = (style.bottomOffset + 5).coerceAtMost(200))) },
+                onMinus = { onStyleChanged(style.copy(bottomOffset = (style.bottomOffset - 5).coerceAtLeast(SUBTITLE_BOTTOM_OFFSET_MIN))) },
+                onPlus = { onStyleChanged(style.copy(bottomOffset = (style.bottomOffset + 5).coerceAtMost(SUBTITLE_BOTTOM_OFFSET_MAX))) },
                 buttonSize = btnSize,
                 buttonRadius = btnRadius,
                 minWidth = 46.dp,

@@ -49,6 +49,40 @@ class SkipDbDumpIndexTest {
     }
 
     @Test
+    fun `an outro far longer than the show's usual credits is dropped`() {
+        // Deep Space Nine: ~70 s credits, but 2x14's "outro" runs from 38:01 to the end of 45:30.
+        val usual = (1..5).map { episode ->
+            segment(imdbId = "tt0106145", season = 1, episode = episode, type = "outro", startMs = 2_660_000, endMs = 2_730_000, durationMs = 2_730_000)
+        }
+        val index = indexOf(
+            *usual.toTypedArray(),
+            segment(imdbId = "tt0106145", season = 2, episode = 14, type = "intro", startMs = 326_900, endMs = 449_100, durationMs = 2_730_000),
+            segment(imdbId = "tt0106145", season = 2, episode = 14, type = "outro", startMs = 2_281_600, endMs = 2_730_000, durationMs = 2_730_000),
+        )
+
+        val segments = assertNotNull(index.lookup("tt0106145", 2, 14, 2730))
+        assertNull(segments.outro)
+        assertEquals(326_900, segments.intro?.startMs)
+        assertEquals(2_660_000, index.lookup("tt0106145", 1, 3, 2730)?.outro?.startMs)
+    }
+
+    @Test
+    fun `a show whose credits are always long keeps them`() {
+        val index = indexOf(
+            *(1..5).map { episode ->
+                segment(imdbId = "tt13443470", season = 1, episode = episode, type = "outro", startMs = 2_640_000, endMs = 3_030_000, durationMs = 3_030_000)
+            }.toTypedArray(),
+        )
+        assertEquals(2_640_000, index.lookup("tt13443470", 1, 2, 3030)?.outro?.startMs)
+    }
+
+    @Test
+    fun `a film's long credits are kept`() {
+        val index = indexOf(segment(imdbId = "tt0120737", season = null, episode = null, type = "outro", startMs = 10_000_000, endMs = 10_680_000, durationMs = 10_680_000))
+        assertEquals(10_000_000, index.lookup("tt0120737", null, null, 10_680)?.outro?.startMs)
+    }
+
+    @Test
     fun `an episode the export does not cover is a miss, not an empty answer`() {
         val index = indexOf(segment())
 

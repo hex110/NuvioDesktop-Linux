@@ -40,6 +40,9 @@ type ArticleBody struct {
 	ExpectedCRC uint32
 	CRCValid    bool // true when a checksum is present (including zero) and matches
 
+	// Provider names the provider group that sent this body (empty if unknown).
+	Provider string
+
 	byteBuf []byte // internal; transferred to Bytes in Body()
 }
 
@@ -287,6 +290,9 @@ func (c *Client) finishBody(messageID string, w io.Writer, respCh <-chan Respons
 		ExpectedCRC:   resp.Meta.ExpectedCRC,
 	}
 	body.CRCValid = resp.Meta.hasCrc && body.CRC == body.ExpectedCRC
+	if resp.Request != nil {
+		body.Provider = resp.Request.providerName
+	}
 
 	// When w was nil, the decoded bytes were buffered in resp.Body.
 	if w == nil {

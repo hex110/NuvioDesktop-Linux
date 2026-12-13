@@ -154,6 +154,24 @@ data class SubtitleStyleState(
     }
 }
 
+/** Bottom offset range. Below 0 is the floor added on Dec 11: see [subtitleMarginY]. */
+const val SUBTITLE_BOTTOM_OFFSET_MIN = -10
+const val SUBTITLE_BOTTOM_OFFSET_MAX = 200
+
+/** mpv's default `sub-margin-y` (720p-relative units): the gap it keeps under a subtitle at offset 0. */
+const val SUBTITLE_MPV_MARGIN_Y_DEFAULT = 22
+
+/**
+ * The `sub-margin-y` for this style, or null to leave mpv's own. Offsets 0..200 move `sub-pos` and
+ * keep that margin, as they always have; offsets below 0 keep `sub-pos` at 100 and shrink the margin
+ * instead, down to 0 at [SUBTITLE_BOTTOM_OFFSET_MIN]: subtitles sitting on the bottom edge.
+ */
+fun SubtitleStyleState.subtitleMarginY(): Int? {
+    if (bottomOffset >= 0) return null
+    val left = (bottomOffset - SUBTITLE_BOTTOM_OFFSET_MIN).coerceAtLeast(0)
+    return SUBTITLE_MPV_MARGIN_Y_DEFAULT * left / -SUBTITLE_BOTTOM_OFFSET_MIN
+}
+
 /**
  * How much of the user's subtitle styling reaches an ASS/SSA track.
  *

@@ -286,6 +286,12 @@ object ProfileRepository {
         SimklSettingsRepository.onProfileChanged()
         SimklAuthRepository.onProfileChanged()
         SimklRewatchRepository.onProfileChanged()
+        com.nuvio.app.features.trakt.TraktCommentsSettings.onProfileChanged()
+        // Before the library, which publishes the cloud files of the accounts these hold. Profile-scoped
+        // keys: left out, the next profile showed the previous one's debrid keys (or none), and a key
+        // typed in was saved to the new profile but never shown.
+        com.nuvio.app.features.debrid.DebridSettingsRepository.onProfileChanged()
+        com.nuvio.app.features.cloud.CloudLibraryRepository.onProfileChanged()
         LibraryRepository.onProfileChanged(profileIndex)
         WatchProgressRepository.onProfileChanged(profileIndex)
         AddonRepository.onProfileChanged(profileIndex)
@@ -318,6 +324,7 @@ object ProfileRepository {
         EpisodeReleaseNotificationsRepository.onProfileChanged()
         TmdbSettingsRepository.onProfileChanged()
         MdbListSettingsRepository.onProfileChanged()
+        com.nuvio.app.features.tvdb.TvdbSettingsRepository.onProfileChanged()
         com.nuvio.app.features.posterservice.CustomPosterSettingsRepository.onProfileChanged()
         DiscoverAiSettingsRepository.onProfileChanged()
         CalendarSourceRepository.onProfileChanged()

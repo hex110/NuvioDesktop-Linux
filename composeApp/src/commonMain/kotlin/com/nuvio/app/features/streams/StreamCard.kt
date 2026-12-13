@@ -276,30 +276,33 @@ internal fun StreamCard(
             val badgeSettings by StreamBadgeSettingsRepository.uiState.collectAsState()
             val usenetSettings by com.nuvio.app.features.usenet.UsenetSettingsRepository.uiState.collectAsState()
             val usenetSubject = LocalUsenetFormatSubject.current
-            val useUsenetFormatter = badgeSettings.useUsenetFormatterForAll
+            val streamFormatter = badgeSettings.streamFormatter
+            val debridSettings by com.nuvio.app.features.debrid.DebridSettingsRepository.uiState.collectAsState()
             val failedUsenetVersion by com.nuvio.app.features.usenet.UsenetFailedReleases.version.collectAsState()
             val displayStream = remember(
                 stream,
-                useUsenetFormatter,
+                streamFormatter,
                 usenetSubject,
                 usenetSettings.sources.showReleaseNames,
+                debridSettings,
                 failedUsenetVersion,
+                scoreProfile,
+                scoreContext,
             ) {
-                val formatted = if (useUsenetFormatter) {
-                    com.nuvio.app.features.usenet.UsenetStreamFormat.formatForAllResults(
-                        stream = stream,
-                        subject = usenetSubject ?: com.nuvio.app.features.usenet.UsenetStreamFormat.Subject(),
-                        showReleaseName = usenetSettings.sources.showReleaseNames,
-                    )
-                } else {
-                    stream
-                }
-                com.nuvio.app.features.usenet.UsenetStreamFormat.markDead(formatted)
+                StreamDisplayFormat.apply(
+                    stream = stream,
+                    mode = streamFormatter,
+                    usenetSubject = usenetSubject ?: com.nuvio.app.features.usenet.UsenetStreamFormat.Subject(),
+                    showReleaseName = usenetSettings.sources.showReleaseNames,
+                    debridSettings = debridSettings,
+                    scoring = StreamScoring(scoreProfile, scoreContext),
+                )
             }
 
             StreamNameWithInstantService(
                 stream = displayStream,
-                appendInstantServiceToDefaultName = appendInstantServiceToDefaultName && !useUsenetFormatter,
+                appendInstantServiceToDefaultName = appendInstantServiceToDefaultName &&
+                    streamFormatter == StreamFormatterMode.ADDON,
             ) {
                 if (marked && !markedLabel.isNullOrBlank()) {
                     Spacer(modifier = Modifier.width(8.dp))

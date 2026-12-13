@@ -196,11 +196,103 @@ class CompactImageDiskCacheTest {
             cache.openSnapshot("hot")?.close()
         }
         val journalLines = Files.readAllLines(dir.resolve("journal"))
-        assertTrue(journalLines.size < 20, "journal should have compacted, got ${journalLines.size} lines")
+        // Without compaction it would hold 2,100+; READ lines since the rewrite reach it in ~4 KB batches.
+        assertTrue(journalLines.size < 200, "journal should have compacted, got ${journalLines.size} lines")
         cache.shutdown()
 
         val reopened = CompactImageDiskCache(dir, dir, maxSize = 10_000_000L)
         assertEquals("m" to "body", reopened.read("hot"))
         reopened.shutdown()
+    }
+
+    private fun Path.appendText(text: String) =
+        Files.write(this, text.toByteArray(), java.nio.file.StandardOpenOption.APPEND)
+
+    @Test
+    fun journalCutOffMidLineKeepsEveryOtherEntry() {
+        val dir = root.resolve("torn")
+        val cache = CompactImageDiskCache(dir, dir, maxSize = 10_000_000L)
+        repeat(5) { i -> cache.put("key-$i", "m-$i", "body-$i") }
+        cache.shutdown()
+        val journal = dir.resolve("journal")
+        val hex = Files.readAllLines(journal).first { it.startsWith("CLEAN ") }.split(' ')[1]
+        // An exit mid-write: a CLEAN that still parses, with half its length and no newline.
+        journal.appendText("CLEAN $hex 3 4")
+
+        val reopened = CompactImageDiskCache(dir, dir, maxSize = 10_000_000L)
+        assertEquals(5, reopened.entryCount)
+        assertEquals(5L * "m-0body-0".length, reopened.size, "the torn line's lengths must not count")
+        repeat(5) { i -> assertEquals("m-$i" to "body-$i", reopened.read("key-$i")) }
+        assertTrue(reopened.journalWasDamaged)
+        val bytes = Files.readAllBytes(journal)
+        assertEquals('\n'.code.toByte(), bytes.last(), "the journal is rewritten whole after a damaged open")
+        reopened.shutdown()
+    }
+
+    @Test
+    fun unreadableLineInTheMiddleCostsOnlyThatLine() {
+        val dir = root.resolve("garbled")
+        val cache = CompactImageDiskCache(dir, dir, maxSize = 10_000_000L)
+        cache.put("a", "m", "a-body")
+        cache.shutdown()
+        dir.resolve("journal").appendText("CLEAN abc12READ 9\n")
+        val again = CompactImageDiskCache(dir, dir, maxSize = 10_000_000L)
+        again.put("b", "m", "b-body")
+        again.shutdown()
+
+        val reopened = CompactImageDiskCache(dir, dir, maxSize = 10_000_000L)
+        assertEquals("m" to "a-body", reopened.read("a"))
+        assertEquals("m" to "b-body", reopened.read("b"))
+        reopened.shutdown()
+    }
+
+    @Test
+    fun queuedReadLinesReachTheJournalOnlyAsWholeLines() {
+        val dir = root.resolve("whole-lines")
+        val cache = CompactImageDiskCache(dir, dir, maxSize = 10_000_000L)
+        cache.put("hot", "m", "body")
+        // ~14 KB of READ lines and no shutdown, as at app exit.
+        repeat(200) { cache.openSnapshot("hot")?.close() }
+        val bytes = Files.readAllBytes(dir.resolve("journal"))
+        assertEquals('\n'.code.toByte(), bytes.last())
+
+        cache.flushJournal()
+        val lines = Files.readAllLines(dir.resolve("journal"))
+        assertEquals(200, lines.count { it.startsWith("READ ") })
+        cache.shutdown()
+    }
+
+    @Test
+    fun orphanSweepPutsUnlistedFilesBackAsTheOldestEntries() {
+        val dir = root.resolve("orphans")
+        val first = CompactImageDiskCache(dir.resolve("old-journal"), dir, maxSize = 10_000_000L)
+        first.put("lost-1", "m", "body")
+        first.put("lost-2", "m", "body")
+        first.shutdown()
+
+        // A cache whose journal knows nothing of them, as after a reset.
+        val cache = CompactImageDiskCache(dir.resolve("new-journal"), dir, maxSize = 10L)
+        cache.put("fresh", "m", "body")
+        assertNull(cache.read("lost-1"))
+        ImageCacheOrphanSweep.sweep(dir, listOf(cache)) { cache }
+
+        // Room for two entries of five bytes: the adopted ones are oldest, so one of them goes.
+        assertEquals(2, cache.entryCount)
+        assertEquals("m" to "body", cache.read("fresh"))
+        assertEquals(1, listOf("lost-1", "lost-2").count { cache.read(it) != null })
+        cache.shutdown()
+
+        val reopened = CompactImageDiskCache(dir.resolve("new-journal"), dir, maxSize = 10L)
+        assertEquals(2, reopened.entryCount, "adopted entries are in the rewritten journal")
+        reopened.shutdown()
+    }
+
+    @Test
+    fun bodyFileHexAcceptsOnlyEntryBodies() {
+        val hex = "0123456789abcdef".repeat(4)
+        assertEquals(hex, ImageCacheOrphanSweep.bodyFileHex("$hex.1"))
+        assertNull(ImageCacheOrphanSweep.bodyFileHex("$hex.0"))
+        assertNull(ImageCacheOrphanSweep.bodyFileHex("$hex.1.tmp"))
+        assertNull(ImageCacheOrphanSweep.bodyFileHex("journal"))
     }
 }

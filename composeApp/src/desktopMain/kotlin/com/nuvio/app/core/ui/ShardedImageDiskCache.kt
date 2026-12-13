@@ -89,6 +89,15 @@ internal class ShardedImageDiskCache(
     override fun clear() = shards.forEach { it.clear() }
     override fun shutdown() = shards.forEach { it.shutdown() }
 
+    fun flushJournals() = shards.forEach { it.flushJournals() }
+
+    /** Lists entry files no shard's journal has back in their shard; see [ImageCacheOrphanSweep]. */
+    fun sweepOrphans() {
+        val compact = shards.filterIsInstance<CompactImageDiskCache>()
+        if (compact.size != shards.size) return
+        ImageCacheOrphanSweep.sweep(directory.toNioPath(), compact) { hex -> compact[shardIndexOfHashedKey(hex)] }
+    }
+
     /** Opens every shard (each replays its journal) in parallel; returns once all are open. */
     fun warmAll() {
         warmStartedAtNs = System.nanoTime()
