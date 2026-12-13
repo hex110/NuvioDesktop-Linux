@@ -192,6 +192,10 @@ void gtkThreadMain() {
     // always provides X11, so this is safe and matches GDK_BACKEND=x11.
     gdk_set_allowed_backends("x11");
     gtk_init(nullptr, nullptr);
+    // Grayscale text antialiasing for the controls page: it is captured with
+    // transparency and scaled by mpv, which turns subpixel (LCD) antialiasing
+    // into colored fringes around the text.
+    g_object_set(gtk_settings_get_default(), "gtk-xft-rgba", "none", nullptr);
     gGtkReady.store(true);
     gtk_main();
 }
@@ -312,8 +316,22 @@ std::string jstringToUtf8(JNIEnv *env, jstring value) {
     return result;
 }
 
+jstring utf8ToJstringChecked(JNIEnv *env, const char *value) {
+    glong length = 0;
+    gunichar2 *utf16 = g_utf8_to_utf16(value ? value : "", -1, nullptr, &length, nullptr);
+    if (!utf16) return nullptr;
+    jstring result = env->NewString(reinterpret_cast<const jchar *>(utf16), (jsize)length);
+    g_free(utf16);
+    return result;
+}
+
 jstring utf8ToJstring(JNIEnv *env, const std::string &value) {
-    return env->NewStringUTF(value.c_str());
+    jstring result = utf8ToJstringChecked(env, value.c_str());
+    if (result || env->ExceptionCheck()) return result;
+    gchar *valid = g_utf8_make_valid(value.c_str(), -1);
+    result = utf8ToJstringChecked(env, valid);
+    g_free(valid);
+    return result;
 }
 
 double mpvGetDouble(mpv_handle *mpv, const char *name) {
@@ -2024,6 +2042,8 @@ JNIEXPORT jlong JNICALL NP(create)(
         mpv_set_option_string(m, "input-cursor", "no");
         mpv_set_option_string(m, "cursor-autohide", "no");
         mpv_set_option_string(m, "keep-open", "yes");
+        // NuvioMedia ae244da72: keep the video when an audio rendition fails to initialise.
+        mpv_set_option_string(m, "stop-playback-on-init-failure", "no");
         mpv_set_option_string(m, "volume-max", "200");
         mpv_set_option_string(m, "idle", "yes");
         mpv_set_option_string(m, "vo", "gpu");
@@ -3032,6 +3052,75 @@ JNIEXPORT void JNICALL NP(addLocalSubtitleFile)(JNIEnv *env, jobject, jlong hand
 JNIEXPORT void JNICALL NP(setAppUserModelId)(JNIEnv *, jobject) {}
 JNIEXPORT void JNICALL NP(repairAppShortcuts)(JNIEnv *, jobject) {}
 JNIEXPORT void JNICALL NP(setWindowCloaked)(JNIEnv *, jobject, jlong, jboolean) {}
+
+// Umbra 2026-12-13 sync. The Linux player has no quick Auto Crop, so a hero trailer has nothing
+// to wait for (the Kotlin side treats a bridge without the call the same way). Basic's hover
+// preview trailer (SoftwareTrailerPlayer) is Windows-only in Kotlin; here create returns 0, which
+// the card treats as "no trailer" and keeps the artwork.
+JNIEXPORT jboolean JNICALL NP(isAutoCropSettled)(JNIEnv *, jobject, jlong) { return JNI_TRUE; }
+JNIEXPORT jlong JNICALL NP(swTrailerCreate)(JNIEnv *, jobject, jstring, jobjectArray) { return 0; }
+JNIEXPORT void JNICALL NP(swTrailerSetSize)(JNIEnv *, jobject, jlong, jint, jint) {}
+JNIEXPORT jlong JNICALL NP(swTrailerCopyFrame)(JNIEnv *, jobject, jlong, jlong, jint, jint, jlong, jlong) { return 0; }
+JNIEXPORT jint JNICALL NP(swTrailerState)(JNIEnv *, jobject, jlong) { return 3; }
+JNIEXPORT jlong JNICALL NP(swTrailerPositionMs)(JNIEnv *, jobject, jlong) { return 0; }
+JNIEXPORT jboolean JNICALL NP(swTrailerCropSettled)(JNIEnv *, jobject, jlong) { return JNI_TRUE; }
+JNIEXPORT void JNICALL NP(swTrailerSetProperty)(JNIEnv *, jobject, jlong, jstring, jstring) {}
+JNIEXPORT void JNICALL NP(swTrailerDestroy)(JNIEnv *, jobject, jlong) {}
+
+// (IoMinute) counters from /proc. Linux's rchar/wchar already include socket traffic, so they go
+// in read/written and "other" stays 0 (Windows puts sockets in OtherTransferCount).
+JNIEXPORT jboolean JNICALL NP(processIoBytes)(JNIEnv *env, jobject, jlong pid, jlongArray out) {
+    if (!out || env->GetArrayLength(out) < 3) return JNI_FALSE;
+    char path[64];
+    if (pid <= 0) snprintf(path, sizeof(path), "/proc/self/io");
+    else snprintf(path, sizeof(path), "/proc/%lld/io", static_cast<long long>(pid));
+    FILE *f = fopen(path, "r");
+    if (!f) return JNI_FALSE;
+    long long rchar = -1, wchar = -1;
+    char key[64];
+    long long value = 0;
+    while (fscanf(f, "%63s %lld", key, &value) == 2) {
+        if (strcmp(key, "rchar:") == 0) rchar = value;
+        else if (strcmp(key, "wchar:") == 0) wchar = value;
+    }
+    fclose(f);
+    if (rchar < 0 || wchar < 0) return JNI_FALSE;
+    jlong values[3] = {static_cast<jlong>(rchar), static_cast<jlong>(wchar), 0};
+    env->SetLongArrayRegion(out, 0, 3, values);
+    return JNI_TRUE;
+}
+
+// Hardware adapters only (those with /sys/class/net/<if>/device), so loopback, bridges, VPN
+// tunnels and container veths don't count the same bytes twice.
+JNIEXPORT jboolean JNICALL NP(networkAdapterBytes)(JNIEnv *env, jobject, jlongArray out) {
+    if (!out || env->GetArrayLength(out) < 2) return JNI_FALSE;
+    FILE *f = fopen("/proc/net/dev", "r");
+    if (!f) return JNI_FALSE;
+    char line[512];
+    long long in = 0, sent = 0;
+    bool any = false;
+    while (fgets(line, sizeof(line), f)) {
+        char *colon = strchr(line, ':');
+        if (!colon) continue;
+        *colon = '\0';
+        char *name = line;
+        while (*name == ' ') ++name;
+        std::string device = std::string("/sys/class/net/") + name + "/device";
+        if (access(device.c_str(), F_OK) != 0) continue;
+        unsigned long long fields[9] = {0};
+        if (sscanf(colon + 1, "%llu %llu %llu %llu %llu %llu %llu %llu %llu",
+                   &fields[0], &fields[1], &fields[2], &fields[3], &fields[4],
+                   &fields[5], &fields[6], &fields[7], &fields[8]) != 9) continue;
+        in += static_cast<long long>(fields[0]);
+        sent += static_cast<long long>(fields[8]);
+        any = true;
+    }
+    fclose(f);
+    if (!any) return JNI_FALSE;
+    jlong values[2] = {static_cast<jlong>(in), static_cast<jlong>(sent)};
+    env->SetLongArrayRegion(out, 0, 2, values);
+    return JNI_TRUE;
+}
 
 #undef NP
 
