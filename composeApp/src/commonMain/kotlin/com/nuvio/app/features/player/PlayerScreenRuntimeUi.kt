@@ -882,6 +882,8 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi() {
         if (playerSurfaceSourceUrl != null) {
             val surfaceAttemptId = playbackAttemptId
             val surfaceSourceUrl = playerSurfaceSourceUrl
+            // Resume and track effects identify a torrent by its logical URL, even after it resolves to HTTP.
+            val controllerSourceUrl = activeSourceUrl
             PlatformPlayerSurface(
                 sourceUrl = surfaceSourceUrl,
                 sourceAudioUrl = activeSourceAudioUrl,
@@ -934,7 +936,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi() {
                         return@PlatformPlayerSurface
                     }
                     playerController = controller
-                    playerControllerSourceUrl = surfaceSourceUrl
+                    playerControllerSourceUrl = controllerSourceUrl
                 },
                 onPlayerAttached = {
                     if (!isCurrentPlaybackAttempt(surfaceAttemptId, playbackAttemptId)) {
