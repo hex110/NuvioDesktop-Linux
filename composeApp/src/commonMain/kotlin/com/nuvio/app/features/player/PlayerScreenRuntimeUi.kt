@@ -39,6 +39,7 @@ import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.MetaVideo
+import com.nuvio.app.features.details.numberedEpisodesInViewingOrder
 import com.nuvio.app.features.details.playbackEpisodeNumber
 import com.nuvio.app.features.details.playbackSeasonNumber
 import com.nuvio.app.features.details.resolveSeriesEpisodePosition
@@ -2511,7 +2512,9 @@ private fun PlayerScreenRuntime.buildPlayerControlEpisodeItems(): List<PlayerCon
             seasonNumber = seasonNumber,
             episodeNumber = episodeNumber,
         )
-        for ((index, video) in videos.withIndex()) {
+        // Addons can send a season's episodes out of order, so list them in viewing order. Each item
+        // keeps its index in playerMetaVideos, which "selectEpisode" uses to find the episode.
+        for ((index, video) in videos.numberedEpisodesInViewingOrder()) {
             val season = video.playbackSeasonNumber() ?: continue
             val episode = video.playbackEpisodeNumber() ?: continue
             val episodeVideoId = buildPlaybackVideoId(

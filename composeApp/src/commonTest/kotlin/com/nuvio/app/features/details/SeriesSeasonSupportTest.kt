@@ -31,4 +31,18 @@ class SeriesSeasonSupportTest {
             meta.sortedPlayableEpisodes().map(MetaVideo::id),
         )
     }
+
+    @Test
+    fun `episodes sent out of order are listed in viewing order with their original index`() {
+        // The order one addon sends How I Met Your Mother season 9 in, plus a special.
+        val sentOrder = listOf(1, 2, 4, 3, 5, 7, 6, 8, 10, 13, 12, 14, 16, 18, 20, 9, 11, 15, 17, 19, 21, 22, 23, 24)
+        val videos = listOf(MetaVideo(id = "special", title = "Special", season = 0, episode = 1)) +
+            sentOrder.map { episode -> MetaVideo(id = "s9e$episode", title = "Episode $episode", season = 9, episode = episode) } +
+            MetaVideo(id = "trailer", title = "Trailer")
+
+        val ordered = videos.numberedEpisodesInViewingOrder()
+
+        assertEquals((1..24).map { "s9e$it" } + "special", ordered.map { it.value.id })
+        ordered.forEach { (index, video) -> assertEquals(video, videos[index]) }
+    }
 }
