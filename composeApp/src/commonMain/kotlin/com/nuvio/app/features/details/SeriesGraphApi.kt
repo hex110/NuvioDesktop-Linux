@@ -16,14 +16,6 @@ internal object SeriesGraphApi {
         )
 }
 
-internal object ImdbTapframeApi {
-    suspend fun getSeasonRatings(imdbId: String): List<SeriesGraphSeasonRatingsDto> =
-        requestSeasonRatings(
-            baseUrl = ImdbEpisodeRatingsConfig.IMDB_TAPFRAME_API_BASE_URL,
-            showId = imdbId,
-        )
-}
-
 /**
  * Direct IMDb fallback for builds that do not have upstream's private ratings proxy configured.
  *

@@ -3,6 +3,7 @@ package com.nuvio.app.core.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -10,7 +11,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.perf.PerfTelemetry
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.player.desktop.DesktopForegroundWatcher
 import com.nuvio.app.features.screensaver.DesktopScreensaver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -68,6 +71,7 @@ private object FrameStallLog {
     private val times = LongArray(collectors.size)
 
     fun onFrame(gapNanos: Long) {
+        if (!PerfTelemetry.enabled) return
         val stalled = gapNanos > StallNanos
         val gc = if (stalled) StringBuilder() else null
         collectors.forEachIndexed { index, bean ->
@@ -111,6 +115,7 @@ private object FrameStallLog {
 internal fun SteadyFramePacingEffect(window: Window) {
     val settings by PlayerSettingsRepository.uiState.collectAsStateWithLifecycle()
     val enabled = settings.desktopSteadyFramePacingEnabled
+    val appInFront by DesktopForegroundWatcher.inForeground.collectAsState()
     var focused by remember(window) { mutableStateOf(window.isFocused) }
 
     DisposableEffect(window, enabled) {
@@ -138,20 +143,20 @@ internal fun SteadyFramePacingEffect(window: Window) {
         }
     }
 
-    LaunchedEffect(enabled, focused) {
+    LaunchedEffect(enabled, focused, appInFront) {
         if (!enabled) {
             if (loggedState != null) logState("off")
             return@LaunchedEffect
         }
-        if (!focused) {
-            logState("paused: window not focused")
+        if (!focused || !appInFront) {
+            logState(if (!appInFront) "paused: another application in front" else "paused: window not focused")
             return@LaunchedEffect
         }
         var lastFrameNanos = 0L
         while (isActive) {
             val idle = System.currentTimeMillis() - lastInputAtMs >= IDLE_STOP_MS
             val inPlayer = DesktopScreensaver.playerActive
-            val running = !idle && !inPlayer
+            val running = !idle && !inPlayer && DesktopForegroundWatcher.inForeground.value
             logState(
                 when {
                     running -> "running: rendering every refresh"

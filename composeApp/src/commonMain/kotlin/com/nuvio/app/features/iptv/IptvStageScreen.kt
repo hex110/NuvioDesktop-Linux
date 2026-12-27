@@ -504,10 +504,13 @@ internal fun IptvStageScreen(
     topChromePadding: Dp? = null,
     onAllChannels: () -> Unit,
     onTriage: () -> Unit,
+    onSelectPlaylist: ((String) -> Unit)? = null,
     /** fork:live-tv-triage - the categories the triage kept; null = all. */
     keptCategories: Set<String>? = null,
 ) {
     val tokens = MaterialTheme.nuvio
+    val contentState by remember(playlist.id) { IptvRepository.contentState(playlist.id) }.collectAsStateWithLifecycle()
+    val guideState by remember(playlist.id) { IptvEpgRepository.guideState(playlist.id) }.collectAsStateWithLifecycle()
     // fork:live-tv-front-door - Live TV opens on the front door. Kept across a switch of playlist and a channel
     // watched from here: coming back lands on the stage that was left.
     var stage by rememberSaveable { mutableStateOf(IptvStage.Door.name) }
@@ -1613,6 +1616,25 @@ internal fun IptvStageScreen(
                     pickStage(strip[index])
                 },
             )
+            if (m != null && m.picks.isEmpty()) {
+                val refreshError = guideState.error ?: contentState.error
+                val showAlert = guideState.failed ||
+                    refreshError != null ||
+                    (!guideState.loading && !contentState.loading && guideState.guide != null)
+                if (showAlert) {
+                    Spacer(Modifier.height(10.dp))
+                    StageGuideAlertBanner(
+                        playlist = playlist,
+                        otherPlaylists = settings.playlists.filter { it.id != playlist.id },
+                        error = refreshError,
+                        failed = guideState.failed || refreshError != null,
+                        loading = guideState.loading || contentState.loading,
+                        onRetry = { IptvRepository.refreshInBackground(playlist.id, force = true) },
+                        onSelectPlaylist = onSelectPlaylist,
+                        onAllChannels = onAllChannels,
+                    )
+                }
+            }
             Spacer(Modifier.height(14.dp))
             BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 // The side panels are always a pair: the same width, narrower on a narrow window.
@@ -5689,5 +5711,110 @@ internal object IptvStageModelCache {
 
     fun clear() {
         entry = null
+    }
+}
+
+@Composable
+private fun StageGuideAlertBanner(
+    playlist: IptvPlaylist,
+    otherPlaylists: List<IptvPlaylist>,
+    error: IptvSourceException?,
+    failed: Boolean,
+    loading: Boolean,
+    onRetry: () -> Unit,
+    onSelectPlaylist: ((String) -> Unit)?,
+    onAllChannels: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val reason = error?.let { iptvErrorText(it) }
+    val message = when {
+        failed && !reason.isNullOrBlank() ->
+            "${playlist.name}: guide failed to refresh ($reason) — no current programmes in cache."
+        failed ->
+            "${playlist.name}: guide failed to refresh — no current programmes in cache."
+        else ->
+            "${playlist.name}: cached guide is out of date — no current programmes."
+    }
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Color(0xFFF59E0B).copy(alpha = 0.10f))
+            .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.30f), shape)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Tv,
+            contentDescription = null,
+            tint = Color(0xFFFBBF24),
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.colors.textPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        StageBannerPill(
+            label = if (loading) "Refreshing…" else "Retry",
+            icon = Icons.Rounded.Replay,
+            enabled = !loading,
+            onClick = onRetry,
+        )
+        if (onSelectPlaylist != null) {
+            otherPlaylists.take(3).forEach { other ->
+                StageBannerPill(
+                    label = other.name.ifBlank { other.type.name },
+                    icon = Icons.Rounded.SwapHoriz,
+                    enabled = true,
+                    onClick = { onSelectPlaylist(other.id) },
+                )
+            }
+        }
+        StageBannerPill(
+            label = stringResource(Res.string.iptv_stage_all_channels),
+            icon = Icons.Rounded.ViewList,
+            enabled = true,
+            onClick = onAllChannels,
+        )
+    }
+}
+
+@Composable
+private fun StageBannerPill(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(Color.White.copy(alpha = if (enabled) 0.10f else 0.05f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) tokens.colors.textPrimary else tokens.colors.textMuted,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) tokens.colors.textPrimary else tokens.colors.textMuted,
+            maxLines = 1,
+        )
     }
 }

@@ -72,10 +72,12 @@ enum class MemoryUse(
     val idleGrowthMb: Int,
     val idleSlowGrowthMb: Int,
     val largeArtworkEntries: Int,
+    /** Maximum CPU-side poster/thumbnail cache in MiB (scaled down further on low-RAM PCs). */
+    val posterCacheMb: Int,
 ) {
-    Lean("lean", idleGrowthMb = 24, idleSlowGrowthMb = 8, largeArtworkEntries = 2),
-    Balanced("balanced", idleGrowthMb = 48, idleSlowGrowthMb = 16, largeArtworkEntries = 3),
-    Generous("generous", idleGrowthMb = 48, idleSlowGrowthMb = 16, largeArtworkEntries = 6),
+    Lean("lean", idleGrowthMb = 24, idleSlowGrowthMb = 8, largeArtworkEntries = 2, posterCacheMb = 32),
+    Balanced("balanced", idleGrowthMb = 48, idleSlowGrowthMb = 16, largeArtworkEntries = 3, posterCacheMb = 48),
+    Generous("generous", idleGrowthMb = 48, idleSlowGrowthMb = 16, largeArtworkEntries = 6, posterCacheMb = 96),
     ;
 
     companion object {

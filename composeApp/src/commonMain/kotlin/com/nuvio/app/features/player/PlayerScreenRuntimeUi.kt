@@ -2512,8 +2512,8 @@ private fun PlayerScreenRuntime.buildPlayerControlEpisodeItems(): List<PlayerCon
             seasonNumber = seasonNumber,
             episodeNumber = episodeNumber,
         )
-        // Addons can send a season's episodes out of order, so list them in viewing order. Each item
-        // keeps its index in playerMetaVideos, which "selectEpisode" uses to find the episode.
+        // Addons can send a season's episodes out of order, so list them in viewing order. Each
+        // item keeps its index in videos, which episode selection uses to find the episode.
         for ((index, video) in videos.numberedEpisodesInViewingOrder()) {
             val season = video.playbackSeasonNumber() ?: continue
             val episode = video.playbackEpisodeNumber() ?: continue

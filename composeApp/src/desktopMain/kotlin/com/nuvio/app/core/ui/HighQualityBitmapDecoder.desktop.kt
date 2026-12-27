@@ -11,6 +11,7 @@ import coil3.request.Options
 import coil3.request.maxBitmapSize
 import coil3.size.Dimension
 import coil3.size.Precision
+import kotlinx.coroutines.ensureActive
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Codec
 import org.jetbrains.skia.Data
@@ -18,6 +19,7 @@ import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.EncodedOrigin
 import org.jetbrains.skia.SamplingMode
 import org.jetbrains.skia.Image as SkiaImage
+import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 import okio.FileSystem
 import java.nio.file.Files
@@ -43,7 +45,25 @@ internal class HighQualityBitmapDecoder(
 ) : Decoder {
 
     override suspend fun decode(): DecodeResult {
+        // Abort early if the row scrolled off-screen while queued for a decode slot.
+        coroutineContext.ensureActive()
         val bytes = source.readAllBytes()
+        coroutineContext.ensureActive()
+
+        // Fast path for non-rotated JPEGs that need reduction: decode directly via libjpeg-turbo
+        // DCT k/8 scaling without duplicating `bytes` through `SkiaImage.makeFromEncoded` or
+        // materializing a full-resolution RGBA bitmap first (e.g. a 2000x3000 24 MB poster decodes
+        // straight to 750x1125 = 3.3 MB before Lanczos).
+        val jpegFast = tryDecodeJpegEighthsFast(bytes, options)
+        if (jpegFast != null) {
+            return finishDecode(
+                bitmap = jpegFast.bitmap,
+                sourceWidth = jpegFast.sourceWidth,
+                sourceHeight = jpegFast.sourceHeight,
+            )
+        }
+
+        coroutineContext.ensureActive()
         val encoded = SkiaImage.makeFromEncoded(bytes)
         try {
             val multiplier = reductionMultiplier(encoded.width, encoded.height, options)
@@ -53,7 +73,6 @@ internal class HighQualityBitmapDecoder(
             val targetHeight = (encoded.height * multiplier).roundToInt().coerceAtLeast(1)
 
             val nothingToReduce = targetWidth >= encoded.width && targetHeight >= encoded.height
-            val jpegScaled = if (nothingToReduce) null else decodeJpegEighths(bytes, targetWidth, targetHeight)
             val maxHeroWidth = ImageCacheSettingsRepository.settings.value.backdropResolution.maxWidthPx
             // Backdrop Resolution governs hero backdrops only; truly unsized (Size.ORIGINAL) decodes
             // above UnsizedMaxDecodePx must also honor their cap instead of staying at source size.
@@ -65,14 +84,8 @@ internal class HighQualityBitmapDecoder(
                     encoded.width > maxHeroWidth && targetWidth < encoded.width)
             val keepSourceSize = nothingToReduce ||
                 (!cappedBelowSource && keepsSourceSizeForGpu(encoded.width, encoded.height, targetWidth, targetHeight))
-            val bitmap = if (jpegScaled != null) {
-                if (keepsSourceSizeForGpu(jpegScaled.width, jpegScaled.height, targetWidth, targetHeight)) {
-                    jpegScaled
-                } else {
-                    // Only a source 16x the slot gets here: 1/8 was still too large to hand the GPU.
-                    jpegScaled.use { SkiaImage.makeFromBitmap(it).use { image -> image.reduceHighQuality(targetWidth, targetHeight) } }
-                }
-            } else if (keepSourceSize) {
+            coroutineContext.ensureActive()
+            val bitmap = if (keepSourceSize) {
                 // Nothing to reduce, or a hero the GPU scales at draw. Rasterise exactly as Coil
                 // would, so the common case (a source already smaller than the request) stays
                 // identical to what shipped before.
@@ -80,24 +93,104 @@ internal class HighQualityBitmapDecoder(
             } else {
                 encoded.reduceHighQuality(targetWidth, targetHeight)
             }
-            bitmap.setImmutable()
-            DesktopArtworkTelemetry.recordDecode(
+            return finishDecode(
+                bitmap = bitmap,
                 sourceWidth = encoded.width,
                 sourceHeight = encoded.height,
-                outWidth = bitmap.width,
-                outHeight = bitmap.height,
-                destinationSized = options.hasDesktopArtworkDestinationSize(),
-                sourceKey = options.diskCacheKey,
-                requested = "${options.size.width}x${options.size.height}",
             )
-            DesktopArtworkTelemetry.maybeLogSummary()
-            // Unsampled lets Coil serve a full-size bitmap to a request of any size. Anything smaller
-            // than its source is sampled, and Coil serves it only to requests it still covers.
-            val sampled = bitmap.width < encoded.width || bitmap.height < encoded.height
-            return DecodeResult(image = bitmap.asImage(), isSampled = sampled)
         } finally {
             encoded.close()
         }
+    }
+
+    private fun finishDecode(bitmap: Bitmap, sourceWidth: Int, sourceHeight: Int): DecodeResult {
+        bitmap.setImmutable()
+        if (options.extras[ManagedBitmapExtra] == true) {
+            ManagedBitmapPool.register(bitmap)
+        }
+        DesktopArtworkTelemetry.recordDecode(
+            sourceWidth = sourceWidth,
+            sourceHeight = sourceHeight,
+            outWidth = bitmap.width,
+            outHeight = bitmap.height,
+            destinationSized = options.hasDesktopArtworkDestinationSize(),
+            sourceKey = options.diskCacheKey,
+            requested = "${options.size.width}x${options.size.height}",
+        )
+        DesktopArtworkTelemetry.maybeLogSummary()
+        // Unsampled lets Coil serve a full-size bitmap to a request of any size. Anything smaller
+        // than its source is sampled, and Coil serves it only to requests it still covers.
+        val sampled = bitmap.width < sourceWidth || bitmap.height < sourceHeight
+        return DecodeResult(image = bitmap.asImage(), isSampled = sampled)
+    }
+
+    private class JpegFastResult(val bitmap: Bitmap, val sourceWidth: Int, val sourceHeight: Int)
+
+    private suspend fun tryDecodeJpegEighthsFast(bytes: ByteArray, options: Options): JpegFastResult? {
+        if (!looksLikeJpeg(bytes)) return null
+        var srcWidth = 0
+        var srcHeight = 0
+        var targetWidth = 0
+        var targetHeight = 0
+        val scaled: Bitmap = runCatching {
+            Data.makeFromBytes(bytes).use { data ->
+                Codec.makeFromData(data).use { codec ->
+                    if (codec.encodedImageFormat != EncodedImageFormat.JPEG) return null
+                    if (codec.encodedOrigin != EncodedOrigin.TOP_LEFT) return null
+                    srcWidth = codec.width
+                    srcHeight = codec.height
+                    val multiplier = reductionMultiplier(srcWidth, srcHeight, options)
+                    targetWidth = (srcWidth * multiplier).roundToInt().coerceAtLeast(1)
+                    targetHeight = (srcHeight * multiplier).roundToInt().coerceAtLeast(1)
+                    if (targetWidth >= srcWidth && targetHeight >= srcHeight) return null
+                    val k = jpegDecodeScaleForTarget(srcWidth, srcHeight, targetWidth, targetHeight)
+                    if (k == 8) return null
+                    val bitmap = Bitmap()
+                    bitmap.allocN32Pixels((srcWidth * k + 7) / 8, (srcHeight * k + 7) / 8)
+                    try {
+                        codec.readPixels(bitmap)
+                    } catch (error: Throwable) {
+                        bitmap.close()
+                        throw error
+                    }
+                    bitmap
+                }
+            }
+        }.getOrNull() ?: return null
+
+        val maxHeroWidth = ImageCacheSettingsRepository.settings.value.backdropResolution.maxWidthPx
+        val unsizedCapped = !options.hasDesktopArtworkDestinationSize() &&
+            maxOf(scaled.width, scaled.height) > UnsizedMaxDecodePx &&
+            (targetWidth < scaled.width || targetHeight < scaled.height)
+        val cappedBelowScaled = unsizedCapped ||
+            (maxHeroWidth != null && options.size.isHeroArtworkSize() &&
+                scaled.width > maxHeroWidth && targetWidth < scaled.width)
+        val finalBitmap = try {
+            coroutineContext.ensureActive()
+            when {
+                scaled.width == targetWidth && scaled.height == targetHeight -> scaled
+                !cappedBelowScaled && keepsSourceSizeForGpu(scaled.width, scaled.height, targetWidth, targetHeight) -> scaled
+                scaled.width < targetWidth * HalveWhileRatioAtLeast * 2 &&
+                    scaled.height < targetHeight * HalveWhileRatioAtLeast * 2 -> {
+                    // DCT k/8 already reduced into the 1.5x-4x Lanczos sweet spot: resample
+                    // directly from the native pixels without wrapping in an extra SkiaImage copy.
+                    scaled.use { it.lanczosResampleTo(targetWidth, targetHeight) }
+                }
+                else -> {
+                    // Only a huge source (e.g. 9504 px -> small card) where 1/8 is still >= 4x
+                    // target needs box-halving before Lanczos.
+                    scaled.use {
+                        SkiaImage.makeFromBitmap(it).use { image ->
+                            image.reduceHighQuality(targetWidth, targetHeight)
+                        }
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            if (!scaled.isClosed) scaled.close()
+            throw error
+        }
+        return JpegFastResult(bitmap = finalBitmap, sourceWidth = srcWidth, sourceHeight = srcHeight)
     }
 
     /**
@@ -194,36 +287,23 @@ internal fun jpegEighthsScale(srcWidth: Int, srcHeight: Int, targetWidth: Int, t
     }
 
 /**
- * Hero-size JPEGs decoded straight at the smallest k/8 scale that still covers the slot, for
- * example a 3840 px TMDB original at 7/8 (3360 px) for a 3264 px slot. libjpeg-turbo does the
- * reduction inside the decode, so it costs nothing extra, the GPU never has to upscale, and the
- * bitmap is 24 MB instead of 33 MB. Measured 2026-10-16: no faster than a full decode (~140 ms for
- * 4K, which is dominated by entropy decoding), so the gain is memory only.
- *
- * Null (the caller decodes as before) for other formats, for a rotated EXIF orientation (a codec
- * decode ignores it, unlike [SkiaImage.makeFromEncoded]), when 8/8 is the only scale that covers the
- * slot, and on any codec failure.
+ * Picks the libjpeg-turbo DCT k/8 decode scale for any JPEG being reduced:
+ * - Hero-size targets (>= 2 MP, GPU-scaled): smallest k/8 covering the target slot directly.
+ * - Poster/card targets (< 2 MP, CPU Lanczos-resampled): smallest k/8 leaving at least 1.5x
+ *   oversampling on both axes so Lanczos keeps full Nyquist sharpness while avoiding full-res
+ *   2000x3000 (24 MB) intermediate RGBA allocations during fast scrolling.
  */
-private fun decodeJpegEighths(bytes: ByteArray, targetWidth: Int, targetHeight: Int): Bitmap? {
-    if (targetWidth.toLong() * targetHeight < GpuScaledMinTargetPixels) return null
-    return runCatching {
-        Codec.makeFromData(Data.makeFromBytes(bytes)).use { codec ->
-            if (codec.encodedImageFormat != EncodedImageFormat.JPEG) return null
-            if (codec.encodedOrigin != EncodedOrigin.TOP_LEFT) return null
-            val k = jpegEighthsScale(codec.width, codec.height, targetWidth, targetHeight)
-            if (k == 8) return null
-            val bitmap = Bitmap()
-            bitmap.allocN32Pixels((codec.width * k + 7) / 8, (codec.height * k + 7) / 8)
-            try {
-                codec.readPixels(bitmap)
-            } catch (error: Throwable) {
-                bitmap.close()
-                throw error
-            }
-            bitmap
-        }
-    }.getOrNull()
+internal fun jpegDecodeScaleForTarget(srcWidth: Int, srcHeight: Int, targetWidth: Int, targetHeight: Int): Int {
+    if (targetWidth.toLong() * targetHeight >= GpuScaledMinTargetPixels) {
+        return jpegEighthsScale(srcWidth, srcHeight, targetWidth, targetHeight)
+    }
+    val minPreWidth = ((targetWidth * 3L + 1L) / 2L).coerceAtMost(srcWidth.toLong()).toInt()
+    val minPreHeight = ((targetHeight * 3L + 1L) / 2L).coerceAtMost(srcHeight.toLong()).toInt()
+    return jpegEighthsScale(srcWidth, srcHeight, minPreWidth, minPreHeight)
 }
+
+private fun looksLikeJpeg(bytes: ByteArray): Boolean =
+    bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()
 
 /**
  * Box-halves while the source is still several times the target, then one area-correct Lanczos pass.

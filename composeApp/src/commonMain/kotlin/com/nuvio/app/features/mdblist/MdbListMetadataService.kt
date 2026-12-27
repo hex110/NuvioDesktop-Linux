@@ -93,9 +93,12 @@ object MdbListMetadataService {
     private const val SWEEP_INTERVAL_MS = 6L * 60L * 60L * 1000L
     private const val SWEEP_QUOTA_RESERVE = 100
     private const val SWEEP_BATCH_GAP_MS = 3_000L
+    internal const val IDLE_EVICT_MS = 90_000L
 
     @kotlin.concurrent.Volatile
     private var cache: MutableMap<String, CachedRatings>? = null
+    @kotlin.concurrent.Volatile
+    private var lastAccessAtMs: Long = 0L
     private var rateLimitedUntilMs: Long = 0L
     private val cacheMutex = Mutex()
     private val inFlightRequests = mutableMapOf<String, CompletableDeferred<MdbListEnrichmentData>>()
@@ -160,6 +163,7 @@ object MdbListMetadataService {
         val loaded = cache ?: return null
         if (!cacheMutex.tryLock()) return null
         try {
+            lastAccessAtMs = LibraryClock.nowEpochMs()
             val entry = loaded["v$CACHE_VERSION:${lookup.provider}:${toMdbListMediaType(meta.type)}:${lookup.id}"] ?: return null
             val enabledProviders = settings.enabledProvidersInPriorityOrder().toSet()
             return entry.ratings.withRottenTomatoesCertification(entry.keywords).filter { it.source in enabledProviders }
@@ -196,6 +200,7 @@ object MdbListMetadataService {
         val now = LibraryClock.nowEpochMs()
         ensureCacheLoadedOffCaller()
         val pending = cacheMutex.withLock {
+            lastAccessAtMs = now
             val loaded = ensureCacheLoaded()
             val cached = loaded[cacheKey]
             cached?.let { entry ->
@@ -297,6 +302,7 @@ object MdbListMetadataService {
         }
 
         cacheMutex.withLock {
+            lastAccessAtMs = LibraryClock.nowEpochMs()
             val loaded = ensureCacheLoaded()
             val entry = CachedRatings(
                 ratings = enrichment.ratings,
@@ -343,6 +349,7 @@ object MdbListMetadataService {
             is MdbListBulkRatings.Outcome.Found -> {
                 val title = outcome.title
                 val updated = cacheMutex.withLock {
+                    lastAccessAtMs = LibraryClock.nowEpochMs()
                     val loaded = ensureCacheLoaded()
                     val base = loaded[cacheKey] ?: stale
                     val entry = base.copy(
@@ -528,6 +535,39 @@ object MdbListMetadataService {
     }
 
     /**
+     * Releases the in-memory ratings map after [idleMs] of inactivity when no writes or network
+     * requests are pending. The next lookup reloads transparently from disk.
+     */
+    internal fun evictIfIdle(
+        nowMs: Long = LibraryClock.nowEpochMs(),
+        idleMs: Long = IDLE_EVICT_MS,
+    ): Int {
+        if (cache == null) return 0
+        if (idleMs > 0L && nowMs - lastAccessAtMs < idleMs) return 0
+        if (persister.hasPendingWrite) {
+            if (idleMs > 0L) persister.flushAsync()
+            return 0
+        }
+        if (!cacheMutex.tryLock()) return 0
+        return try {
+            val current = cache ?: return 0
+            if (inFlightRequests.isNotEmpty()) return 0
+            if (persister.hasPendingWrite) {
+                if (idleMs > 0L) persister.flushAsync()
+                return 0
+            }
+            if (idleMs > 0L && nowMs - lastAccessAtMs < idleMs) return 0
+            val count = current.size
+            cache = null
+            count
+        } finally {
+            cacheMutex.unlock()
+        }
+    }
+
+    internal fun isLoadedInMemory(): Boolean = cache != null
+
+    /**
      * The first-touch parse of the ratings cache (2.7MB of JSON on a well-used install) on a
      * worker, not on whichever dispatcher the caller is on — Home's hero calls this from Main
      * during the launch overlay, and the parse was measured there on 2026-09-14.
@@ -541,6 +581,7 @@ object MdbListMetadataService {
         cache?.let { return it }
         val loaded = mutableMapOf<String, CachedRatings>()
         val now = LibraryClock.nowEpochMs()
+        lastAccessAtMs = now
         val currentPrefix = "v$CACHE_VERSION:"
         // Deduplicate repeated rating sources, statuses, and keywords across thousands of cached
         // titles; the pool itself is dropped as soon as loading finishes (~20 MB saved on 2.6k entries).

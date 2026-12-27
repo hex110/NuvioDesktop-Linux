@@ -2139,6 +2139,21 @@ button svg * {
   }
 }
 
+/* These layers hide by fading to opacity 0 and stay in the page, so their endless animations kept
+   running unseen behind the video, the two loading spinners above all, and kept the page repainting.
+   Each animation now runs only while its layer is shown; the fade-out freezes it in place. */
+.center-status:not(.visible) .center-spinner,
+.opening-overlay:not(.visible) .opening-spinner,
+.opening-overlay:not(.visible) .opening-logo,
+.opening-overlay:not(.visible) .opening-title,
+.opening-overlay:not(.visible) .opening-artwork,
+.opening-overlay:not(.visible)::before,
+.next-episode-card:not(.visible) .next-episode-progress-fill,
+.next-episode-card:not(.visible) .next-episode-thumb::before,
+.skip-submit-toast:not(.visible) .skip-submit-toast-title::before {
+  animation-play-state: paused !important;
+}
+
 .side-control,
 .play-control {
   display: grid;

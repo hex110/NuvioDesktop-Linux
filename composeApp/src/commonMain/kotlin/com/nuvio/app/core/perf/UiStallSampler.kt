@@ -97,11 +97,13 @@ object UiStallSampler {
 
     private fun loop() {
         while (true) {
+            val sleepMs = if (PerfTelemetry.enabled) PeriodMs else 1_000L
             try {
-                Thread.sleep(PeriodMs)
+                Thread.sleep(sleepMs)
             } catch (_: InterruptedException) {
                 return
             }
+            if (!PerfTelemetry.enabled) continue
             runCatching { tick() }
         }
     }

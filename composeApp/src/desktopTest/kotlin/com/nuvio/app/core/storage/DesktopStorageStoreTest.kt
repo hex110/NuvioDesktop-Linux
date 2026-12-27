@@ -214,4 +214,20 @@ class DesktopStorageStoreTest {
         assertEquals(payload, store.getString("keep"))
         assertNull(store.getString("drop"))
     }
+
+    @Test
+    fun `warmFileIntoOsCache reads file bytes without loading a Store into memory`() {
+        val file = tempStoreFile()
+        val store = DesktopStorage.Store(file, flushDelayMs = 60_000L)
+        store.putString("k", "z".repeat(40_000))
+        store.flush()
+
+        val unopened = DesktopStorage.Store(file, flushDelayMs = 60_000L)
+        assertFalse(unopened.isLoadedInMemory)
+
+        DesktopStorage.warmFileIntoOsCache(file)
+        DesktopStorage.warmFileIntoOsCache(file.resolveSibling("missing.properties"))
+        assertFalse(unopened.isLoadedInMemory)
+        assertEquals("z".repeat(40_000), unopened.getString("k"))
+    }
 }

@@ -3502,7 +3502,15 @@ fun HomeScreen(
             rowIndex = tvFocusedRowIndex,
             item = tvFocusedHeroItemLive,
         ),
-        hold = heroAwaitingPointer && mouseActivity.isMouseActive,
+        // Hold while the mouse is actively wheel-scrolling (TV/snap lock or free-scroll motion) or
+        // awaiting the hovered card after a row slide so passed-over rows never flash their backdrops.
+        hold = mouseActivity.isMouseActive && (
+            heroAwaitingPointer ||
+                immersiveWheelLocked ||
+                (!tvModeEnabled && currentListState.isScrollInProgress)
+            ),
+        pointerDriven = mouseActivity.isMouseActive,
+        resetKey = heroModeKey,
     )
     val tvFocusedHeroItemRaw = settledHeroFocus.item
     SideEffect {
@@ -3674,17 +3682,34 @@ fun HomeScreen(
         tvRows.map { row -> row.metaItems.orEmpty().map { canonicalHeroKey(it.type, it.id) } }
     }
     val aheadHomeMode = displayMode is HomeContentMode.Normal
-    val aheadRowWindow = if (aheadHomeMode) -1 else tvFocusedRowIndex
-    if (heroFollowsFocusedItem && !posterCardStyle.catalogLandscapeModeEnabled) {
-        LaunchedEffect(focusRowKeys, enabledAddonCount, tmdbSettingsUiState.heroImageSource, aheadHomeMode, aheadRowWindow) {
+    val aheadRowWindow = tvFocusedRowIndex.coerceAtLeast(0)
+    val aheadItemBucket = tvFocus.itemIndex.coerceAtLeast(0) / AHEAD_ENRICH_BUCKET_SIZE
+    val aheadScreenCovered = com.nuvio.app.core.ui.LocalScreenCovered.current
+    val aheadAppInView by com.nuvio.app.features.home.components.HomeHeroTrailerGate.appInView.collectAsStateWithLifecycle()
+    if (heroFollowsFocusedItem && !posterCardStyle.catalogLandscapeModeEnabled && !aheadScreenCovered && aheadAppInView) {
+        LaunchedEffect(
+            focusRowKeys,
+            enabledAddonCount,
+            tmdbSettingsUiState.heroImageSource,
+            aheadHomeMode,
+            aheadRowWindow,
+            aheadItemBucket,
+        ) {
             val rows = tvRows
+            val rowRadius = if (aheadHomeMode) AHEAD_ENRICH_HOME_ROW_RADIUS else AHEAD_ENRICH_OTHER_ROW_RADIUS
             val nearestFirst = rows.indices
-                .filter { aheadHomeMode || kotlin.math.abs(it - aheadRowWindow) <= 1 }
-                .sortedBy { kotlin.math.abs(it - tvFocusedRowIndex.coerceAtLeast(0)) }
+                .filter { kotlin.math.abs(it - aheadRowWindow) <= rowRadius }
+                .sortedBy { kotlin.math.abs(it - aheadRowWindow) }
             val tvdbForShows = tmdbSettingsUiState.heroImageSource == HeroImageSource.TmdbMoviesTvdbShows
+            val centerItem = tvFocus.itemIndex.coerceAtLeast(0)
             val permits = Semaphore(4)
             for (rowIndex in nearestFirst) {
-                val pending = rows[rowIndex].metaItems.orEmpty()
+                val pending = selectAheadEnrichmentItems(
+                    items = rows[rowIndex].metaItems.orEmpty(),
+                    centerIndex = centerItem,
+                    wholeRow = false,
+                    lookahead = if (aheadHomeMode) AHEAD_ENRICH_HOME_LOOKAHEAD else AHEAD_ENRICH_LOOKAHEAD,
+                )
                     .map { it.withNormalizedHeroBackdrop() }
                     .distinctBy { canonicalHeroKey(it.type, it.id) }
                     .filter { raw ->
@@ -3698,15 +3723,17 @@ fun HomeScreen(
                             )
                     }
                 if (pending.isEmpty()) continue
-                val resolved = pending.map { raw ->
-                    async {
-                        permits.withPermit {
-                            runCatching { resolveFocusedHeroItem(raw, normalHomeMode = aheadHomeMode, tvdbForShows = tvdbForShows) }
-                                .onFailure { if (it is CancellationException) throw it }
-                                .getOrNull()
+                val resolved = withContext(TmdbBackgroundLane) {
+                    pending.map { raw ->
+                        async {
+                            permits.withPermit {
+                                runCatching { resolveFocusedHeroItem(raw, normalHomeMode = aheadHomeMode, tvdbForShows = tvdbForShows) }
+                                    .onFailure { if (it is CancellationException) throw it }
+                                    .getOrNull()
+                            }
                         }
-                    }
-                }.awaitAll()
+                    }.awaitAll()
+                }
                 resolved.filterNotNull().forEach { (enriched, _) ->
                     // The focused pass may have landed first; never replace a fuller answer.
                     val known = heroEnrichmentMap[canonicalHeroKey(enriched.type, enriched.id)]
@@ -3726,12 +3753,20 @@ fun HomeScreen(
     // just Home: Discover served 24% of backdrops from memory against Home's 88% before this
     // (2026-10-16). Outside Home the hero can hold a row's own art until enrichment replaces it,
     // so there only a backdrop that is already final is decoded: an enriched one, or provider art.
-    if (heroFollowsFocusedItem && settledHeroFocus.rowIndex >= 0) {
+    if (heroFollowsFocusedItem && settledHeroFocus.rowIndex >= 0 && !aheadScreenCovered && aheadAppInView) {
         val isHomeMode = displayMode is HomeContentMode.Normal
         val settledRowIndex = settledHeroFocus.rowIndex
         val settledItemIndex = settledHeroFocus.itemIndex
         val lastFocus = remember { intArrayOf(-1, -1, 1, 1) } // row, item, row step, item step
+        DisposableEffect(Unit) {
+            onDispose {
+                com.nuvio.app.core.ui.HeroAmbientWashPrefetch.upcoming.value = emptyList()
+            }
+        }
         LaunchedEffect(settledRowIndex, settledItemIndex, tvRows) {
+            // Clear stale hidden ambient wash prefetches immediately so rapid scrolling never
+            // churns background blur decodes; repopulate only after focus settles.
+            com.nuvio.app.core.ui.HeroAmbientWashPrefetch.upcoming.value = emptyList()
             if (lastFocus[0] == settledRowIndex) {
                 if (settledItemIndex != lastFocus[1]) lastFocus[3] = if (settledItemIndex < lastFocus[1]) -1 else 1
             } else if (lastFocus[0] >= 0) {
@@ -3764,11 +3799,15 @@ fun HomeScreen(
             }
             val models = landingItems.mapNotNull(::heroBackdropModel).distinct()
             HeroBackdropPrefetcher.request(platformContext, imageLoader, models)
-            // The wash's own URL for each (what onActiveItemChanged hands it), so it can decode its
-            // blurred copy ahead too and switch with the hero instead of after it.
-            com.nuvio.app.core.ui.HeroAmbientWashPrefetch.upcoming.value = landingItems
+            // The wash's own URL for each (what onActiveItemChanged hands it), decoded ahead only
+            // after focus settles (matching HeroBackdropPrefetcher) so scrolling doesn't blur unused neighbors.
+            val washModels = landingItems
                 .mapNotNull { it.banner ?: it.poster }
                 .distinct()
+            if (washModels.isNotEmpty()) {
+                delay(HeroBackdropPrefetcher.PrefetchSettleMs)
+                com.nuvio.app.core.ui.HeroAmbientWashPrefetch.upcoming.value = washModels
+            }
         }
     }
 
@@ -7264,6 +7303,33 @@ internal fun MetaPreview.heroNeedsMetadataFetch(
  * artwork prewarm, so what gets warmed is the backdrop and logo the hero would actually show.
  * [onMetaMissing] runs when no provider answered, so the prewarm can hold off retrying it.
  */
+private const val AHEAD_ENRICH_BUCKET_SIZE = 6
+private const val AHEAD_ENRICH_LOOKBEHIND = 4
+private const val AHEAD_ENRICH_LOOKAHEAD = 10
+private const val AHEAD_ENRICH_HOME_LOOKAHEAD = 14
+private const val AHEAD_ENRICH_HOME_ROW_RADIUS = 2
+private const val AHEAD_ENRICH_OTHER_ROW_RADIUS = 1
+
+/**
+ * Slices a row for ahead hero-enrichment around [centerIndex]. Bounding the window prevents long
+ * rows (both on Discover/Search/Library and uncached Home catalog tails past `PrewarmPerRowLimit`)
+ * from crawling hundreds of off-screen titles (including 4,000-7,000 episode series JSONs) in the
+ * background.
+ */
+internal fun selectAheadEnrichmentItems(
+    items: List<MetaPreview>,
+    centerIndex: Int,
+    wholeRow: Boolean = false,
+    lookbehind: Int = AHEAD_ENRICH_LOOKBEHIND,
+    lookahead: Int = AHEAD_ENRICH_LOOKAHEAD,
+): List<MetaPreview> {
+    if (wholeRow || items.isEmpty()) return items
+    val clampedCenter = centerIndex.coerceIn(0, items.lastIndex)
+    val start = (clampedCenter - lookbehind).coerceAtLeast(0)
+    val endExclusive = (clampedCenter + lookahead + 1).coerceAtMost(items.size)
+    return items.subList(start, endExclusive)
+}
+
 internal suspend fun resolveFocusedHeroItem(
     raw: MetaPreview,
     normalHomeMode: Boolean,

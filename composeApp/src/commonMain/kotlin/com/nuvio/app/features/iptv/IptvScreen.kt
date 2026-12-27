@@ -397,6 +397,7 @@ fun IptvScreen(
             topChromePadding = topChromePadding,
             onAllChannels = { stageOpen = false },
             onTriage = { triageOpen = true },
+            onSelectPlaylist = { id -> selectedPlaylistId = id },
             keptCategories = keptCategories,
         )
         return

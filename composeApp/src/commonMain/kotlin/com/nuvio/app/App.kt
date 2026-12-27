@@ -1549,6 +1549,9 @@ private fun NavController.navigateIfResumed(route: Any) {
                 val current = entry.toRoute<DetailRoute>()
                 if (current.type == route.type && current.id == route.id) return
             }
+            // Kick off the detail load right on click so HTTP requests overlap with navigation
+            // and first composition instead of waiting for MetaDetailsScreen's LaunchedEffect.
+            MetaDetailsRepository.load(route.type, route.id)
             navigate(route)
             return
         }

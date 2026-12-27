@@ -143,6 +143,90 @@ internal object MdbListProgressRepository {
     }
 
     /**
+     * Drops any locally cached paused playback sessions covered by items just marked watched on
+     * MDBList (movies, full shows, or individual episodes), returning `true` if any entry was
+     * removed.
+     */
+    internal fun dropSessionsCoveredByWatched(
+        movieIds: Collection<MdbListScrobbleRepository.MdbListIds> = emptyList(),
+        showIds: Collection<MdbListScrobbleRepository.MdbListIds> = emptyList(),
+        episodes: Collection<MdbListScrobbleItem.Episode> = emptyList(),
+    ): Boolean {
+        val current = _uiState.value.entries
+        if (current.isEmpty()) return false
+        val remaining = current.filterNot { entry ->
+            isSessionCoveredByWatched(
+                entry = entry,
+                clearTarget = clearTargetByVideoId[entry.videoId],
+                movieIds = movieIds,
+                showIds = showIds,
+                episodes = episodes,
+            )
+        }
+        if (remaining.size == current.size) return false
+        val remainingIds = remaining.mapTo(mutableSetOf()) { it.videoId }
+        clearTargetByVideoId.keys.retainAll(remainingIds)
+        _uiState.value = _uiState.value.copy(entries = remaining)
+        return true
+    }
+
+    internal fun seedEntriesForTest(
+        entries: List<WatchProgressEntry>,
+        clearTargets: Map<String, MdbListScrobbleItem> = emptyMap(),
+    ) {
+        clearTargetByVideoId.clear()
+        clearTargetByVideoId.putAll(clearTargets)
+        _uiState.value = MdbListProgressUiState(entries = entries, hasLoaded = true)
+    }
+
+    private fun isSessionCoveredByWatched(
+        entry: WatchProgressEntry,
+        clearTarget: MdbListScrobbleItem?,
+        movieIds: Collection<MdbListScrobbleRepository.MdbListIds>,
+        showIds: Collection<MdbListScrobbleRepository.MdbListIds>,
+        episodes: Collection<MdbListScrobbleItem.Episode>,
+    ): Boolean {
+        val isEpisode = entry.seasonNumber != null && entry.episodeNumber != null
+        return if (!isEpisode) {
+            val sessionIds = (clearTarget as? MdbListScrobbleItem.Movie)?.ids
+            movieIds.any { ids -> matchesWatchedIds(ids, sessionIds, entry.parentMetaId) }
+        } else {
+            val sessionIds = (clearTarget as? MdbListScrobbleItem.Episode)?.ids
+            showIds.any { ids -> matchesWatchedIds(ids, sessionIds, entry.parentMetaId) } ||
+                episodes.any { ep ->
+                    ep.season == entry.seasonNumber &&
+                        ep.episode == entry.episodeNumber &&
+                        matchesWatchedIds(ep.ids, sessionIds, entry.parentMetaId)
+                }
+        }
+    }
+
+    private fun matchesWatchedIds(
+        target: MdbListScrobbleRepository.MdbListIds,
+        session: MdbListScrobbleRepository.MdbListIds?,
+        parentMetaId: String,
+    ): Boolean {
+        if (session != null && idsOverlap(target, session)) return true
+        val normalized = parentMetaId.trim()
+        if (normalized.isEmpty()) return false
+        return (target.imdb != null && target.imdb.equals(normalized, ignoreCase = true)) ||
+            (target.tmdb != null && normalized.equals("tmdb:${target.tmdb}", ignoreCase = true)) ||
+            (target.tvdb != null && normalized.equals("tvdb:${target.tvdb}", ignoreCase = true)) ||
+            (target.trakt != null && normalized.equals("trakt:${target.trakt}", ignoreCase = true)) ||
+            (target.mdblist != null && normalized.equals("mdblist:${target.mdblist}", ignoreCase = true))
+    }
+
+    private fun idsOverlap(
+        a: MdbListScrobbleRepository.MdbListIds,
+        b: MdbListScrobbleRepository.MdbListIds,
+    ): Boolean =
+        (a.imdb != null && b.imdb != null && a.imdb.equals(b.imdb, ignoreCase = true)) ||
+            (a.tmdb != null && a.tmdb == b.tmdb) ||
+            (a.tvdb != null && a.tvdb == b.tvdb) ||
+            (a.trakt != null && a.trakt == b.trakt) ||
+            (a.mdblist != null && b.mdblist != null && a.mdblist.equals(b.mdblist, ignoreCase = true))
+
+    /**
      * Removes the paused session upstream.
      *
      * MDBList has no `DELETE /sync/playback/{id}`; the session is dropped by posting the same item

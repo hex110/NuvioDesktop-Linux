@@ -16,10 +16,12 @@ class IdleHeapCollectorTest {
         grownBytes: Long = 200 * mb,
         sinceLastFullMs: Long = 30_000,
         decodedArtworkBytes: Long = 0L,
+        hasEvictedIdleCaches: Boolean = false,
     ) = IdleHeapCollector.shouldCollect(
         memoryUse.idleGrowthMb * mb, memoryUse.idleSlowGrowthMb * mb,
         sinceLastRunMs, sinceInputMs, motionQuietMs, playbackActive, grownBytes, sinceLastFullMs,
         decodedArtworkBytes = decodedArtworkBytes,
+        hasEvictedIdleCaches = hasEvictedIdleCaches,
     )
 
     @Test
@@ -61,5 +63,15 @@ class IdleHeapCollectorTest {
     fun `lean collects sooner than balanced`() {
         assertTrue(collect(memoryUse = MemoryUse.Lean, grownBytes = 30 * mb))
         assertFalse(collect(memoryUse = MemoryUse.Balanced, grownBytes = 30 * mb))
+    }
+
+    @Test
+    fun `evicted idle caches trigger one idle collection even with zero old-gen growth`() {
+        assertFalse(collect(grownBytes = 0, hasEvictedIdleCaches = false))
+        assertTrue(collect(grownBytes = 0, hasEvictedIdleCaches = true))
+        // Still waits out user input, playback, and minimum interval.
+        assertFalse(collect(grownBytes = 0, sinceInputMs = 1_000, hasEvictedIdleCaches = true))
+        assertFalse(collect(grownBytes = 0, playbackActive = true, hasEvictedIdleCaches = true))
+        assertFalse(collect(grownBytes = 0, sinceLastFullMs = 5_000, hasEvictedIdleCaches = true))
     }
 }

@@ -25,6 +25,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.features.player.desktop.DesktopHostOs
 import com.nuvio.app.features.player.desktop.NativePlayerBridge
 import com.nuvio.app.features.trailer.TrailerPlaybackSource
+import com.nuvio.app.features.trailer.isHlsManifestStream
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorInfo
@@ -139,8 +140,8 @@ internal actual fun HomePosterHoverTrailerSurface(
                     }
                     when (NativePlayerBridge.swTrailerState(playerId)) {
                         StateFailed -> {
-                            // Only a direct pair that never played: the fallback is slow to start (see replaceRefused).
-                            val fresh = if (serial == 0L && current.audioUrl != null && !askedForFresh) {
+                            // Only a direct pair that never played: the fallback is slower to start (see replaceRefused).
+                            val fresh = if (serial == 0L && current.audioUrl != null && !current.isHlsManifestStream() && !askedForFresh) {
                                 latestOnRefused.value(current).also { askedForFresh = true }
                             } else {
                                 null

@@ -4,6 +4,15 @@ import androidx.compose.ui.graphics.Color
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+const val MAX_PROFILES = 4
+
+enum class ProfileCreationResult {
+    Created,
+    Failed,
+    LimitReached,
+    SignInRequired,
+}
+
 @Serializable
 data class NuvioProfile(
     val id: String = "",

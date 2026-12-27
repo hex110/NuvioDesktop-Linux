@@ -1,6 +1,23 @@
 package com.nuvio.app.features.updater
 
 /**
+ * Outcome written by the detached update swap helper after it finishes, if available.
+ */
+enum class PendingSwapOutcome {
+    /** No result file was written (older helper, or the helper never ran). */
+    Unknown,
+
+    /** The swap succeeded and replaced one or more files. */
+    Succeeded,
+
+    /** The swap succeeded with zero changed files (the install already matched the offered build). */
+    SucceededUnchanged,
+
+    /** The swap failed (aborted or rolled back); the previous build is still on disk. */
+    Failed,
+}
+
+/**
  * What a launch should do with the stored nightly marker.
  *
  * @param keepMarker false when the marker no longer describes the running build and must be dropped.
@@ -24,6 +41,10 @@ data class NightlyMarkerDecision(
  *
  * Comparing the packaged build stamp against the one seen on the previous launch settles it:
  *
+ * - the stamp on disk contradicts the running executable ([stampMismatch]) -> drop the marker;
+ * - the swap helper reported failure -> drop the marker immediately;
+ * - the swap helper reported success with 0 changed files -> keep the marker (avoids looping when
+ *   a build already matches the remote archive);
  * - the binary changed and the updater was mid-swap -> the nightly landed, keep the marker;
  * - the binary changed with no swap pending -> someone installed a build by hand, drop it;
  * - the binary did not change while a swap was pending -> the swap never happened, drop it;
@@ -36,12 +57,23 @@ fun decideNightlyMarker(
     swapPending: Boolean,
     runningBuildId: String?,
     lastSeenBuildId: String?,
+    swapOutcome: PendingSwapOutcome = PendingSwapOutcome.Unknown,
+    stampMismatch: Boolean = false,
 ): NightlyMarkerDecision {
+    if (stampMismatch) {
+        return NightlyMarkerDecision(keepMarker = false, recordBuildId = null, clearPending = swapPending)
+    }
+    if (swapPending && swapOutcome == PendingSwapOutcome.Failed) {
+        return NightlyMarkerDecision(keepMarker = false, recordBuildId = runningBuildId, clearPending = true)
+    }
     if (runningBuildId == null) {
         return NightlyMarkerDecision(keepMarker = hasMarker, recordBuildId = null, clearPending = false)
     }
     if (!hasMarker) {
         return NightlyMarkerDecision(keepMarker = false, recordBuildId = runningBuildId, clearPending = swapPending)
+    }
+    if (swapPending && swapOutcome == PendingSwapOutcome.SucceededUnchanged) {
+        return NightlyMarkerDecision(keepMarker = true, recordBuildId = runningBuildId, clearPending = true)
     }
     // A swap that landed changes the build; a launch with nothing pending should not. The marker
     // survives when those two agree, and is dropped when they contradict each other.

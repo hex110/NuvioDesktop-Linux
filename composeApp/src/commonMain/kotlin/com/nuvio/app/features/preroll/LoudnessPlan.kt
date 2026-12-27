@@ -132,6 +132,11 @@ internal object StreamLoudnessBook {
     /** Notes [loudnessDb] (YouTube's figure) for each of [urls]. Nothing is kept for a figure that is not believable. */
     fun record(urls: Iterable<String>, loudnessDb: Double?) {
         val lufs = lufsFromYouTube(loudnessDb) ?: return
+        recordLufs(urls, lufs)
+    }
+
+    /** Notes an already-converted integrated loudness ([lufs]) for each of [urls]. */
+    fun recordLufs(urls: Iterable<String>, lufs: Double) {
         val next = LinkedHashMap(lufsByUrl)
         for (url in urls) {
             next.remove(url)

@@ -34,6 +34,14 @@ internal const val HERO_SUSTAINED_SCROLL_SETTLE_MS = 350L
 internal const val HERO_SUSTAINED_SCROLL_STREAK = 2
 
 /**
+ * Dwell time before a mouse-driven focus change updates the hero. Unlike a deliberate keyboard
+ * press, a cursor cannot teleport from card A to card E without crossing B, C and D on the way;
+ * waiting briefly keeps intermediate cards from triggering throwaway 4K backdrop crossfades while
+ * still reacting crisply once the pointer settles.
+ */
+internal const val HERO_POINTER_SETTLE_MS = 150L
+
+/**
  * [target], except while it is changing fast: then the last settled value, until [target] has
  * stayed put for [settleMs] (or [sustainedSettleMs] during sustained scrolling).
  *
@@ -62,9 +70,17 @@ internal fun <T> rememberSettledHeroFocus(
     sustainedStreak: Int = HERO_SUSTAINED_SCROLL_STREAK,
     nowMs: () -> Long = { System.currentTimeMillis() },
     hold: Boolean = false,
+    pointerDriven: Boolean = false,
+    pointerSettleMs: Long = HERO_POINTER_SETTLE_MS,
+    /**
+     * Scope identity (e.g. active tab key). Changing it snaps [settled] straight to the new scope's
+     * [target] on frame 0 so switching tabs never replays the previous tab's settled item (or null,
+     * which falls back to the Basic rotating hero) during the pointer dwell window.
+     */
+    resetKey: Any? = Unit,
 ): T {
-    val tracker = remember { SettleTracker() }
-    var settled by remember { mutableStateOf(target) }
+    val tracker = remember(resetKey) { SettleTracker() }
+    var settled by remember(resetKey) { mutableStateOf(target) }
     val now = nowMs()
     val changed = target != tracker.lastTarget
     val gap = now - tracker.lastChangeAtMs
@@ -75,8 +91,16 @@ internal fun <T> rememberSettledHeroFocus(
         tracker.streak
     }
     val sustainedScroll = !hold && changed && nextStreak >= sustainedStreak
-    val fast = fastRepeat || sustainedScroll
-    val delayMs = if (fastRepeat) settleMs else sustainedSettleMs
+    val pointerDwell = !hold && pointerDriven && target != settled
+    val fast = fastRepeat || sustainedScroll || pointerDwell
+    // During pointer sweeps/scrolls, cap the post-stop wait at pointerSettleMs/settleMs so once
+    // the cursor stops (or scrolling ends) the final backdrop appears promptly without waiting 350 ms.
+    val delayMs = when {
+        pointerDriven -> if (fastRepeat) maxOf(pointerSettleMs, settleMs) else pointerSettleMs
+        fastRepeat -> settleMs
+        sustainedScroll -> sustainedSettleMs
+        else -> 0L
+    }
     SideEffect {
         if (!hold && target != tracker.lastTarget) {
             tracker.lastTarget = target
@@ -84,7 +108,7 @@ internal fun <T> rememberSettledHeroFocus(
             tracker.streak = nextStreak
         }
     }
-    LaunchedEffect(target, hold) {
+    LaunchedEffect(resetKey, target, hold, pointerDriven) {
         if (hold) return@LaunchedEffect
         // Restarted (so the wait starts over) by every further change of target.
         if (fast) delay(delayMs)

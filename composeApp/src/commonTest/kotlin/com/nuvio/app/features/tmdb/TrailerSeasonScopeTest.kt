@@ -53,6 +53,14 @@ class TrailerSeasonScopeTest {
     }
 
     @Test
+    fun `show only asks for zero season requests`() {
+        val showOnly = TmdbMetadataService.TrailerScope.ShowOnly
+        assertEquals(emptyList(), trailerSeasonsFor(showOnly, 0))
+        assertEquals(emptyList(), trailerSeasonsFor(showOnly, 1))
+        assertEquals(emptyList(), trailerSeasonsFor(showOnly, 12))
+    }
+
+    @Test
     fun `single season never asks for more than one request`() {
         (1..50).forEach { count ->
             assertEquals(1, trailerSeasonsFor(single(7), count).size, "failed at seasonCount=$count")

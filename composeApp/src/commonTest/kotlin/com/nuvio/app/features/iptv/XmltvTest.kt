@@ -205,6 +205,37 @@ class XmltvTest {
     }
 
     @Test
+    fun `display names with trailing country suffixes and superscripts still match`() {
+        assertEquals("hbo", XmltvGuide.normalizeName("HBO.br"))
+        assertEquals("hbo2", XmltvGuide.normalizeName("HBO HD 2 ³.br"))
+        assertEquals("hbofamily", XmltvGuide.normalizeName("HBO Family HD ³.br"))
+        assertEquals("telecineaction", XmltvGuide.normalizeName("Telecine Action.br"))
+        assertEquals("megapix", XmltvGuide.normalizeName("Megapix.br@HD"))
+
+        val from = XmltvParser.parseTime("20261018000000")!!
+        val to = XmltvParser.parseTime("20261021000000")!!
+        val openEpgXml = """
+            <tv>
+              <channel id="HBO.br"><display-name>HBO.br</display-name></channel>
+              <channel id="HBOFamily.br"><display-name>HBO Family HD ³.br</display-name></channel>
+              <channel id="TelecineAction.br"><display-name>Telecine Action.br</display-name></channel>
+              <programme start="20261019180000 +0000" stop="20261019200000 +0000" channel="HBO.br"><title>Dune</title></programme>
+              <programme start="20261019180000 +0000" stop="20261019194000 +0000" channel="HBOFamily.br"><title>Paddington</title></programme>
+              <programme start="20261019180000 +0000" stop="20261019201000 +0000" channel="TelecineAction.br"><title>Heat</title></programme>
+            </tv>
+        """.trimIndent()
+        val hbo = channel(1, "HBO")
+        val hboFamily = channel(2, "HBO Family")
+        val tcAction = channel(3, "Telecine Action")
+        val guide = XmltvGuide.build("u", listOf(hbo, hboFamily, tcAction), from, to, fetchedAt = 1L) {
+            it.parse(StringReader(openEpgXml))
+        }
+        assertEquals(listOf("Dune"), guide.entriesFor(hbo).map { it.title })
+        assertEquals(listOf("Paddington"), guide.entriesFor(hboFamily).map { it.title })
+        assertEquals(listOf("Heat"), guide.entriesFor(tcAction).map { it.title })
+    }
+
+    @Test
     fun `refresh policy`() {
         val h = 3600_000L
         // Never downloaded: always.

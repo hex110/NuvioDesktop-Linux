@@ -63,7 +63,22 @@ object TmdbMetadataService {
     // fork:hardening - these four are written from Dispatchers.Default (several callers at once), so they are
     // synchronized bounded LRU maps; the season cache below keeps its mutex because its get-then-fetch-then-put
     // must not interleave.
-    private val enrichmentCache = boundedConcurrentLruMap<String, TmdbEnrichment>(200)
+    private val enrichmentCache = boundedConcurrentLruMap<String, TmdbEnrichment>(120)
+    /** Full enrichment keyed by `"<tmdbId>:<mediaType>:<language>:"` regardless of trailer scope,
+     *  so upgrading from `SingleSeason` to `AllSeasons` reuses details/credits/images/collection
+     *  and only fetches the remaining seasons' trailers instead of re-fetching `tv/{id}`. */
+    private val fullEnrichmentByPrefix = boundedConcurrentLruMap<String, TmdbEnrichment>(120)
+    private val enrichmentFetchLocks = mutableMapOf<String, Mutex>()
+    private val enrichmentLocksMutex = Mutex()
+    private suspend fun enrichmentFetchLock(key: String): Mutex =
+        enrichmentLocksMutex.withLock {
+            if (enrichmentFetchLocks.size > 256) {
+                enrichmentFetchLocks.entries.removeAll { (k, mutex) -> k != key && !mutex.isLocked }
+            }
+            enrichmentFetchLocks.getOrPut(key) { Mutex() }
+        }
+    private val primaryVideosCache = boundedConcurrentLruMap<String, List<TmdbVideoResult>>(120)
+    private val seasonVideosCache = boundedConcurrentLruMap<String, List<TmdbVideoResult>>(240)
     /**
      * Episode enrichment keyed **per season**, as `"<tmdbId>:<season>:<language>"`.
      *
@@ -75,7 +90,7 @@ object TmdbMetadataService {
     private val episodeCache = object : LinkedHashMap<String, Map<Pair<Int, Int>, TmdbEpisodeEnrichment>>(64, 0.75f, true) {
         override fun removeEldestEntry(
             eldest: MutableMap.MutableEntry<String, Map<Pair<Int, Int>, TmdbEpisodeEnrichment>>?,
-        ): Boolean = size > 250
+        ): Boolean = size > 80
     }
 
     /**
@@ -88,9 +103,9 @@ object TmdbMetadataService {
 
     private suspend fun episodeFetchLock(key: String): Mutex =
         episodeCacheMutex.withLock { episodeFetchLocks.getOrPut(key) { Mutex() } }
-    private val moreLikeThisCache = boundedConcurrentLruMap<String, List<MetaPreview>>(120)
-    private val collectionCache = boundedConcurrentLruMap<String, Pair<String?, List<MetaPreview>>>(80)
-    private val trailerCache = boundedConcurrentLruMap<String, List<MetaTrailer>>(200)
+    private val moreLikeThisCache = boundedConcurrentLruMap<String, List<MetaPreview>>(48)
+    private val collectionCache = boundedConcurrentLruMap<String, Pair<String?, List<MetaPreview>>>(32)
+    private val trailerCache = boundedConcurrentLruMap<String, List<MetaTrailer>>(80)
 
     /**
      * One lock per trailer lookup.
@@ -119,11 +134,15 @@ object TmdbMetadataService {
 
         data class SingleSeason(val preferred: Int?) : TrailerScope
 
+        /** Show-level videos only (from `tv/{id}?append_to_response=videos`): zero extra season/videos calls. */
+        data object ShowOnly : TrailerScope
+
         /** Part of both cache keys, so a Home fetch can never satisfy a details-page request. */
         val cacheTag: String
             get() = when (this) {
                 AllSeasons -> "all"
                 is SingleSeason -> "s${preferred ?: 1}"
+                ShowOnly -> "show"
             }
     }
 
@@ -138,11 +157,11 @@ object TmdbMetadataService {
      * stand in for the hero summary or the details page, which keep [Full].
      */
     enum class EnrichmentDepth { Full, Card }
-    private val personCache = mutableMapOf<String, PersonDetail>()
-    private val entityBrowseCache = mutableMapOf<String, TmdbEntityBrowseData>()
-    private val entityHeaderCache = mutableMapOf<String, TmdbEntityHeader>()
-    private val entityRailCache = mutableMapOf<String, TmdbEntityRailPageResult>()
-    private val badgeRailCache = mutableMapOf<String, TmdbEntityRailPageResult>()
+    private val personCache = boundedConcurrentLruMap<String, PersonDetail>(64)
+    private val entityBrowseCache = boundedConcurrentLruMap<String, TmdbEntityBrowseData>(32)
+    private val entityHeaderCache = boundedConcurrentLruMap<String, TmdbEntityHeader>(64)
+    private val entityRailCache = boundedConcurrentLruMap<String, TmdbEntityRailPageResult>(64)
+    private val badgeRailCache = boundedConcurrentLruMap<String, TmdbEntityRailPageResult>(64)
     private val entityPosterIdSemaphore = Semaphore(4)
 
     suspend fun fetchPersonDetail(
@@ -1155,6 +1174,38 @@ object TmdbMetadataService {
         }
     }
 
+    /**
+     * Pre-warms per-season episode decoration into [episodeCache] so the details page can kick off
+     * `tv/{id}/season/{S}` as soon as the addon payload arrives (while `tmdbWarm` is still running)
+     * without duplicating work for `SourceAware` TVDB/Kitsu records that don't need TMDB episodes.
+     */
+    suspend fun warmSeasonEpisodes(
+        meta: MetaDetails,
+        fallbackItemId: String,
+        settings: TmdbSettings,
+        episodeSeasons: Set<Int>? = null,
+    ) {
+        if (!settings.enabled || !settings.hasApiKey) return
+        if (!meta.imdbTmdbIdentityTrusted) return
+        val tmdbType = normalizeMetaType(meta.type)
+        if (tmdbType != "tv") return
+        val keepAddon = settings.keepsAddonRecord(meta)
+        val needsEpisodes = (settings.useEpisodes || settings.useSeasonPosters) &&
+            (!keepAddon || meta.videos.any { it.title.isBlank() || it.thumbnail.isNullOrBlank() })
+        if (!needsEpisodes) return
+        val seasons = meta.videos.mapNotNull { it.season }.distinct()
+            .filter { season -> episodeSeasons == null || season in episodeSeasons }
+        if (seasons.isEmpty()) return
+        val tmdbId = TmdbService.ensureTmdbId(meta.id, tmdbType)
+            ?: TmdbService.ensureTmdbId(fallbackItemId, tmdbType)
+            ?: return
+        fetchEpisodeEnrichment(
+            tmdbId = tmdbId,
+            seasonNumbers = seasons,
+            language = settings.language,
+        )
+    }
+
     suspend fun enrichMeta(
         meta: MetaDetails,
         fallbackItemId: String,
@@ -1585,14 +1636,26 @@ object TmdbMetadataService {
         depth: EnrichmentDepth = EnrichmentDepth.Full,
     ): TmdbEnrichment? = withContext(Dispatchers.Default) {
         val normalizedLanguage = normalizeTmdbLanguage(language)
+        // Movies have no seasons, so SingleSeason and AllSeasons are identical; normalizing here
+        // avoids a cache miss and redundant movie/{id} round trip between tmdbWarm and fullDecoration.
+        val effectiveTrailerScope = if (mediaType == "tv") trailerScope else TrailerScope.AllSeasons
         // The scope is in the key because the payload differs: a Home entry holds one season's
         // trailers, and serving that to a details page would silently hide the rest. A card has no
         // trailers at all, so it is its own key - but any full record answers a card request.
         val keyPrefix = "$tmdbId:$mediaType:$normalizedLanguage:"
-        val cacheKey = keyPrefix + if (depth == EnrichmentDepth.Card) "card" else trailerScope.cacheTag
-        enrichmentCache[cacheKey]?.let { return@withContext it }
+        val cacheKey = keyPrefix + if (depth == EnrichmentDepth.Card) "card" else effectiveTrailerScope.cacheTag
+        val full = depth == EnrichmentDepth.Full
+        val wantMoreLikeThis = full && settings.useMoreLikeThis && (mediaType == "movie" || mediaType == "tv")
+        val wantTrailers = full && settings.useTrailers && (mediaType == "movie" || mediaType == "tv")
+        val wantCollections = full && settings.useCollections
+        fun TmdbEnrichment.satisfiesOptionalSections(): Boolean =
+            (!wantMoreLikeThis || moreLikeThisFetched) &&
+                (!wantCollections || collectionFetched) &&
+                (!wantTrailers || trailersFetched)
+
+        enrichmentCache[cacheKey]?.takeIf { !full || it.satisfiesOptionalSections() }?.let { return@withContext it }
         if (depth == EnrichmentDepth.Card) {
-            (enrichmentCache[keyPrefix + "all"] ?: enrichmentCache[keyPrefix + "s1"])
+            (fullEnrichmentByPrefix[keyPrefix] ?: enrichmentCache[keyPrefix + "all"] ?: enrichmentCache[keyPrefix + "s1"])
                 ?.let { return@withContext it }
             // Card records outlive the session (TmdbCardDiskCache): the launch's Continue Watching and
             // Up Next sweep asks for the same titles every time.
@@ -1603,138 +1666,262 @@ object TmdbMetadataService {
         }
 
         val numericId = tmdbId.toIntOrNull() ?: return@withContext null
-        val includeImageLanguage = buildString {
-            append(normalizedLanguage.substringBefore("-"))
-            append(",")
-            append(normalizedLanguage)
-            append(",en,null")
-        }
-        val full = depth == EnrichmentDepth.Full
-        val wantMoreLikeThis = full && settings.useMoreLikeThis && (mediaType == "movie" || mediaType == "tv")
-        val wantTrailers = full && settings.useTrailers && (mediaType == "movie" || mediaType == "tv")
-        val moreLikeThisKey = moreLikeThisCacheKey(numericId, mediaType, normalizedLanguage)
-        val trailerKey = trailerCacheKey(numericId, mediaType, normalizedLanguage, trailerScope)
 
-        // One request instead of six or seven. Everything that used to be its own call - credits,
-        // images, the age rating, recommendations, videos - rides on the details call; TMDB applies
-        // `language` to the appended videos/recommendations and `include_image_language` to the
-        // appended images exactly as it did to the standalone endpoints. Parts already cached
-        // (recommendations, trailers) are not asked for again.
-        val appended = buildList {
-            add("keywords")
-            add("images")
-            add(if (mediaType == "tv") "content_ratings" else "release_dates")
-            if (full) add(if (mediaType == "tv") "aggregate_credits" else "credits")
-            if (wantMoreLikeThis && moreLikeThisCache[moreLikeThisKey] == null) add("recommendations")
-            if (wantTrailers && cachedTrailers(trailerKey, numericId, mediaType, normalizedLanguage, trailerScope) == null) {
-                add("videos")
-            }
-        }
-        PerfTelemetry.count("TmdbMetadataService.fetchEnrichment.$depth")
-        val details = fetch<TmdbDetailsResponse>(
-            endpoint = "$mediaType/$numericId",
-            query = mapOf(
-                "language" to normalizedLanguage,
-                "append_to_response" to appended.joinToString(","),
-                "include_image_language" to includeImageLanguage,
-            ),
-        ) ?: return@withContext null
-
-        val credits = when {
-            !full -> null
-            // A series' /credits is only its latest season's cast, so anyone who left earlier
-            // was missing. aggregate_credits covers every season.
-            mediaType == "tv" -> details.aggregateCredits?.toStandard()
-            else -> details.credits
-        }
-        val images = details.images
-        val ageRating = when (mediaType) {
-            "tv" -> details.contentRatings?.results.orEmpty().selectTvAgeRating(normalizedLanguage)
-            else -> details.releaseDates?.results.orEmpty().selectMovieAgeRating(normalizedLanguage)
-        }
-        val (moreLikeThis, trailers) = coroutineScope {
-            val moreLikeThis = async {
-                if (wantMoreLikeThis) {
-                    fetchMoreLikeThis(
-                        tmdbId = numericId,
-                        mediaType = mediaType,
-                        language = normalizedLanguage,
-                        prefetched = details.recommendations,
-                    )
-                } else {
-                    emptyList()
-                }
-            }
-            val trailers = async {
-                if (wantTrailers) {
-                    fetchTrailers(
-                        tmdbId = numericId,
-                        mediaType = mediaType,
-                        language = normalizedLanguage,
-                        scope = trailerScope,
-                        prefetchedVideos = details.videos?.results,
-                        knownSeasonCount = details.numberOfSeasons,
-                    )
-                } else {
-                    emptyList()
-                }
-            }
-            moreLikeThis.await() to trailers.await()
-        }
-
-        val genres = details.genres.mapNotNull { it.name?.trim()?.takeIf(String::isNotBlank) }
-        val description = details.overview?.trim()?.takeIf(String::isNotBlank)
-        val releaseInfo = details.releaseDate ?: details.firstAirDate
-        val localizedTitle = listOf(details.title, details.name).firstNotNullOfOrNull { it?.trim()?.takeIf(String::isNotBlank) }
-        val people = buildPeople(details = details, credits = credits, mediaType = mediaType)
-        val directors = buildDirectors(details = details, credits = credits, mediaType = mediaType)
-        val producers = buildProducers(credits = credits)
-        val writers = buildWriters(credits = credits)
-        val lastAirDate = details.lastAirDate?.trim()?.takeIf(String::isNotBlank)
-            ?.takeIf { mediaType == "tv" }
-        val enrichment = TmdbEnrichment(
-            tmdbId = numericId,
-            localizedTitle = localizedTitle,
-            description = description,
-            genres = genres,
-            backdrop = buildImageUrl(details.backdropPath, "original"),
-            logo = buildImageUrl(images?.logos.orEmpty().selectBestLocalizedImagePath(normalizedLanguage), "w500"),
-            poster = buildImageUrl(details.posterPath, "w500"),
-            people = people,
-            director = directors,
-            producer = producers,
-            writer = writers,
-            releaseInfo = releaseInfo,
-            lastAirDate = lastAirDate,
-            rating = details.voteAverage,
-            runtimeMinutes = details.runtime ?: details.episodeRunTime.firstOrNull(),
-            ageRating = ageRating,
-            status = details.status?.trim()?.takeIf(String::isNotBlank),
-            seriesType = details.type?.trim()?.takeIf(String::isNotBlank)?.takeIf { mediaType == "tv" },
-            countries = details.productionCountries
-                .mapNotNull { it.iso31661?.trim()?.takeIf(String::isNotBlank) }
-                .ifEmpty { details.originCountry.filter(String::isNotBlank) },
-            language = details.originalLanguage?.trim()?.takeIf(String::isNotBlank),
-            productionCompanies = details.productionCompanies.mapNotNull { it.toMetaCompany() },
-            networks = details.networks.mapNotNull { it.toMetaCompany() },
-            collectionName = details.belongsToCollection?.name?.trim()?.takeIf(String::isNotBlank),
-            collectionItems = if (full && settings.useCollections && details.belongsToCollection?.id != null) {
-                fetchCollection(
-                    collectionId = details.belongsToCollection.id,
-                    language = normalizedLanguage,
-                ).second
+        // Single-flight per title + depth so concurrent warm/hero/full callers share one TMDB
+        // details trip instead of racing and duplicating the payload.
+        val lockKey = keyPrefix + if (full) "full" else "card"
+        enrichmentFetchLock(lockKey).withLock {
+            enrichmentCache[cacheKey]?.takeIf { !full || it.satisfiesOptionalSections() }?.let { return@withLock it }
+            if (!full) {
+                (fullEnrichmentByPrefix[keyPrefix] ?: enrichmentCache[keyPrefix + "all"] ?: enrichmentCache[keyPrefix + "s1"])
+                    ?.let { return@withLock it }
             } else {
-                emptyList()
-            },
-            moreLikeThis = moreLikeThis,
-            trailers = trailers,
-            keywords = details.keywords?.names().orEmpty(),
-        )
+                // Already fetched full details under another trailer scope (e.g. tmdbWarm's
+                // ShowOnly/SingleSeason followed by AllSeasons): reuse all base data and only
+                // expand season trailers when the requested scope needs them.
+                fullEnrichmentByPrefix[keyPrefix]?.takeIf { it.satisfiesOptionalSections() }?.let { existing ->
+                    val needsMoreTrailers = wantTrailers &&
+                        mediaType == "tv" &&
+                        effectiveTrailerScope !is TrailerScope.ShowOnly &&
+                        (existing.numberOfSeasons ?: 0) > 0 &&
+                        cachedTrailers(
+                            trailerCacheKey(numericId, mediaType, normalizedLanguage, effectiveTrailerScope),
+                            numericId,
+                            mediaType,
+                            normalizedLanguage,
+                            effectiveTrailerScope,
+                        ) == null
+                    val upgraded = if (needsMoreTrailers) {
+                        val allTrailers = fetchTrailers(
+                            tmdbId = numericId,
+                            mediaType = mediaType,
+                            language = normalizedLanguage,
+                            scope = effectiveTrailerScope,
+                            knownSeasonCount = existing.numberOfSeasons,
+                        )
+                        existing.copy(trailers = allTrailers)
+                    } else if (wantTrailers && mediaType == "tv") {
+                        val cached = cachedTrailers(
+                            trailerCacheKey(numericId, mediaType, normalizedLanguage, effectiveTrailerScope),
+                            numericId,
+                            mediaType,
+                            normalizedLanguage,
+                            effectiveTrailerScope,
+                        )
+                        if (cached != null) existing.copy(trailers = cached) else existing
+                    } else {
+                        existing
+                    }
+                    enrichmentCache[cacheKey] = upgraded
+                    if (effectiveTrailerScope is TrailerScope.AllSeasons) {
+                        fullEnrichmentByPrefix[keyPrefix] = upgraded
+                    }
+                    return@withLock upgraded
+                }
+            }
 
-        if (!enrichment.hasContent()) return@withContext null
-        enrichmentCache[cacheKey] = enrichment
-        if (depth == EnrichmentDepth.Card) TmdbCardDiskCache.putCard(cacheKey, enrichment)
-        enrichment
+            val includeImageLanguage = buildString {
+                append(normalizedLanguage.substringBefore("-"))
+                append(",")
+                append(normalizedLanguage)
+                append(",en,null")
+            }
+            val moreLikeThisKey = moreLikeThisCacheKey(numericId, mediaType, normalizedLanguage)
+            val trailerKey = trailerCacheKey(numericId, mediaType, normalizedLanguage, effectiveTrailerScope)
+
+            // One request instead of six or seven. Everything that used to be its own call - credits,
+            // images, the age rating, external_ids, recommendations, videos - rides on the details
+            // call; TMDB applies `language` to the appended videos/recommendations and
+            // `include_image_language` to the appended images exactly as it did to the standalone
+            // endpoints. Parts already cached (recommendations, trailers) are not asked for again.
+            val appended = buildList {
+                add("keywords")
+                add("images")
+                add("external_ids")
+                add(if (mediaType == "tv") "content_ratings" else "release_dates")
+                if (full) add(if (mediaType == "tv") "aggregate_credits" else "credits")
+                if (wantMoreLikeThis && moreLikeThisCache[moreLikeThisKey] == null) add("recommendations")
+                if (wantTrailers && cachedTrailers(trailerKey, numericId, mediaType, normalizedLanguage, effectiveTrailerScope) == null) {
+                    add("videos")
+                }
+            }
+            PerfTelemetry.count("TmdbMetadataService.fetchEnrichment.$depth")
+            val details = fetch<TmdbDetailsResponse>(
+                endpoint = "$mediaType/$numericId",
+                query = mapOf(
+                    "language" to normalizedLanguage,
+                    "append_to_response" to appended.joinToString(","),
+                    "include_image_language" to includeImageLanguage,
+                ),
+            ) ?: return@withLock null
+
+            details.externalIds?.let { ext ->
+                TmdbService.rememberExternalIds(
+                    tmdbId = numericId,
+                    mediaType = mediaType,
+                    imdbId = ext.imdbId,
+                    tvdbId = ext.tvdbId,
+                )
+            }
+            if (mediaType == "movie") {
+                details.releaseDates?.results?.takeIf { it.isNotEmpty() }?.let { countries ->
+                    TmdbService.rememberReleaseDates(
+                        tmdbId = numericId,
+                        body = TmdbReleaseStatusDatesResponse(
+                            results = countries.mapNotNull { country ->
+                                val iso = country.iso31661?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                                TmdbReleaseStatusDatesCountry(
+                                    country = iso,
+                                    releaseDates = country.releaseDates.mapNotNull { item ->
+                                        val date = item.releaseDate?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                                        TmdbReleaseStatusDate(releaseDate = date, type = item.type)
+                                    },
+                                )
+                            },
+                        ),
+                    )
+                }
+            }
+            if (full) {
+                val precomputedLeads: List<SameCastLead>? = when (mediaType) {
+                    "tv" -> details.aggregateCredits?.cast?.let { castList ->
+                        val needed = ceil((details.numberOfEpisodes ?: 0) * 0.4).toInt().coerceIn(1, 50)
+                        castList
+                            .filter { (it.totalEpisodeCount ?: 0) >= needed && (it.order ?: 999) < 30 && it.id != null }
+                            .map { SameCastLead(it.id!!, it.name.orEmpty(), it.roles.mapNotNull { role -> role.character }) }
+                            .take(SAME_CAST_PEOPLE)
+                    }
+                    "movie" -> details.credits?.cast?.let { castList ->
+                        castList
+                            .filter { (it.order ?: 99) < SAME_CAST_MOVIE_BILLING && it.id != null }
+                            .map { SameCastLead(it.id!!, it.name.orEmpty(), listOfNotNull(it.character)) }
+                            .take(SAME_CAST_PEOPLE)
+                    }
+                    else -> null
+                }
+                if (precomputedLeads != null) {
+                    sameCastLeadsCache["$numericId:$mediaType:$normalizedLanguage"] = precomputedLeads
+                }
+            }
+            details.videos?.results?.let { primary ->
+                primaryVideosCache["$numericId:$mediaType:$normalizedLanguage"] = primary
+            }
+
+            val credits = when {
+                !full -> null
+                // A series' /credits is only its latest season's cast, so anyone who left earlier
+                // was missing. aggregate_credits covers every season.
+                mediaType == "tv" -> details.aggregateCredits?.toStandard()
+                else -> details.credits
+            }
+            val images = details.images
+            val ageRating = when (mediaType) {
+                "tv" -> details.contentRatings?.results.orEmpty().selectTvAgeRating(normalizedLanguage)
+                else -> details.releaseDates?.results.orEmpty().selectMovieAgeRating(normalizedLanguage)
+            }
+            val collectionId = if (full && settings.useCollections) details.belongsToCollection?.id else null
+            val (moreLikeThis, trailers, collectionItems) = coroutineScope {
+                val moreLikeThisDeferred = async {
+                    if (wantMoreLikeThis) {
+                        fetchMoreLikeThis(
+                            tmdbId = numericId,
+                            mediaType = mediaType,
+                            language = normalizedLanguage,
+                            prefetched = details.recommendations,
+                        )
+                    } else {
+                        emptyList()
+                    }
+                }
+                val trailersDeferred = async {
+                    if (wantTrailers) {
+                        fetchTrailers(
+                            tmdbId = numericId,
+                            mediaType = mediaType,
+                            language = normalizedLanguage,
+                            scope = effectiveTrailerScope,
+                            prefetchedVideos = details.videos?.results,
+                            knownSeasonCount = details.numberOfSeasons,
+                        )
+                    } else {
+                        emptyList()
+                    }
+                }
+                val collectionDeferred = async {
+                    if (collectionId != null) {
+                        fetchCollection(
+                            collectionId = collectionId,
+                            language = normalizedLanguage,
+                        ).second
+                    } else {
+                        emptyList()
+                    }
+                }
+                Triple(
+                    moreLikeThisDeferred.await(),
+                    trailersDeferred.await(),
+                    collectionDeferred.await(),
+                )
+            }
+
+            val genres = details.genres.mapNotNull { it.name?.trim()?.takeIf(String::isNotBlank) }
+            val description = details.overview?.trim()?.takeIf(String::isNotBlank)
+            val releaseInfo = details.releaseDate ?: details.firstAirDate
+            val localizedTitle = listOf(details.title, details.name).firstNotNullOfOrNull { it?.trim()?.takeIf(String::isNotBlank) }
+            val people = buildPeople(details = details, credits = credits, mediaType = mediaType)
+            val directors = buildDirectors(details = details, credits = credits, mediaType = mediaType)
+            val producers = buildProducers(credits = credits)
+            val writers = buildWriters(credits = credits)
+            val lastAirDate = details.lastAirDate?.trim()?.takeIf(String::isNotBlank)
+                ?.takeIf { mediaType == "tv" }
+            val enrichment = TmdbEnrichment(
+                tmdbId = numericId,
+                localizedTitle = localizedTitle,
+                description = description,
+                genres = genres,
+                backdrop = buildImageUrl(details.backdropPath, "original"),
+                logo = buildImageUrl(images?.logos.orEmpty().selectBestLocalizedImagePath(normalizedLanguage), "w500"),
+                poster = buildImageUrl(details.posterPath, "w500"),
+                people = people,
+                director = directors,
+                producer = producers,
+                writer = writers,
+                releaseInfo = releaseInfo,
+                lastAirDate = lastAirDate,
+                rating = details.voteAverage,
+                runtimeMinutes = details.runtime ?: details.episodeRunTime.firstOrNull(),
+                ageRating = ageRating,
+                status = details.status?.trim()?.takeIf(String::isNotBlank),
+                seriesType = details.type?.trim()?.takeIf(String::isNotBlank)?.takeIf { mediaType == "tv" },
+                countries = details.productionCountries
+                    .mapNotNull { it.iso31661?.trim()?.takeIf(String::isNotBlank) }
+                    .ifEmpty { details.originCountry.filter(String::isNotBlank) },
+                language = details.originalLanguage?.trim()?.takeIf(String::isNotBlank),
+                productionCompanies = details.productionCompanies.mapNotNull { it.toMetaCompany() },
+                networks = details.networks.mapNotNull { it.toMetaCompany() },
+                collectionName = details.belongsToCollection?.name?.trim()?.takeIf(String::isNotBlank),
+                collectionItems = collectionItems,
+                moreLikeThis = moreLikeThis,
+                trailers = trailers,
+                keywords = details.keywords?.names().orEmpty(),
+                numberOfSeasons = details.numberOfSeasons,
+                moreLikeThisFetched = wantMoreLikeThis,
+                collectionFetched = wantCollections,
+                trailersFetched = wantTrailers,
+            )
+
+            if (!enrichment.hasContent()) return@withLock null
+            enrichmentCache[cacheKey] = enrichment
+            if (full) {
+                fullEnrichmentByPrefix[keyPrefix] = enrichment
+                // A 1-season show's SingleSeason(1) result is already the AllSeasons result.
+                if (mediaType == "tv" && details.numberOfSeasons == 1 && effectiveTrailerScope is TrailerScope.SingleSeason) {
+                    enrichmentCache[keyPrefix + "all"] = enrichment
+                }
+            }
+            if (depth == EnrichmentDepth.Card) TmdbCardDiskCache.putCard(cacheKey, enrichment)
+            enrichment
+        }
     }
 
     private suspend fun fetchEpisodeEnrichment(
@@ -1869,7 +2056,8 @@ object TmdbMetadataService {
         return items
     }
 
-    private val sameCastCache = mutableMapOf<String, List<MetaPreview>>()
+    private val sameCastCache = boundedConcurrentLruMap<String, List<MetaPreview>>(64)
+    private val sameCastLeadsCache = boundedConcurrentLruMap<String, List<SameCastLead>>(120)
     private val sameCastMutex = Mutex()
 
     /**
@@ -1895,23 +2083,26 @@ object TmdbMetadataService {
         val cacheKey = "$tmdbId:$mediaType:$language"
         sameCastMutex.withLock { sameCastCache[cacheKey] }?.let { return@withContext it }
 
-        val leads: List<SameCastLead> = if (mediaType == "tv") {
-            val details = fetch<TmdbSameCastShowDetails>(
-                endpoint = "tv/$tmdbId",
-                query = mapOf("language" to language, "append_to_response" to "aggregate_credits"),
-            ) ?: return@withContext emptyList()
-            val needed = ceil((details.numberOfEpisodes ?: 0) * 0.4).toInt().coerceIn(1, 50)
-            details.aggregateCredits?.cast.orEmpty()
-                .filter { (it.totalEpisodeCount ?: 0) >= needed && (it.order ?: 999) < 30 && it.id != null }
-                .map { SameCastLead(it.id!!, it.name.orEmpty(), it.roles.mapNotNull { role -> role.character }) }
-        } else {
-            fetch<TmdbSameCastMovieCredits>(
-                endpoint = "movie/$tmdbId/credits",
-                query = mapOf("language" to language),
-            )?.cast.orEmpty()
-                .filter { (it.order ?: 99) < SAME_CAST_MOVIE_BILLING && it.id != null }
-                .map { SameCastLead(it.id!!, it.name.orEmpty(), listOfNotNull(it.character)) }
-        }.take(SAME_CAST_PEOPLE)
+        val leads: List<SameCastLead> = sameCastLeadsCache[cacheKey] ?: (
+            if (mediaType == "tv") {
+                val details = fetch<TmdbSameCastShowDetails>(
+                    endpoint = "tv/$tmdbId",
+                    query = mapOf("language" to language, "append_to_response" to "aggregate_credits"),
+                ) ?: return@withContext emptyList()
+                val needed = ceil((details.numberOfEpisodes ?: 0) * 0.4).toInt().coerceIn(1, 50)
+                details.aggregateCredits?.cast.orEmpty()
+                    .filter { (it.totalEpisodeCount ?: 0) >= needed && (it.order ?: 999) < 30 && it.id != null }
+                    .map { SameCastLead(it.id!!, it.name.orEmpty(), it.roles.mapNotNull { role -> role.character }) }
+            } else {
+                val credits = fetch<TmdbSameCastMovieCredits>(
+                    endpoint = "movie/$tmdbId/credits",
+                    query = mapOf("language" to language),
+                ) ?: return@withContext emptyList()
+                credits.cast
+                    .filter { (it.order ?: 99) < SAME_CAST_MOVIE_BILLING && it.id != null }
+                    .map { SameCastLead(it.id!!, it.name.orEmpty(), listOfNotNull(it.character)) }
+            }.take(SAME_CAST_PEOPLE).also { sameCastLeadsCache[cacheKey] = it }
+            )
         if (leads.isEmpty()) return@withContext emptyList()
 
         val today = CurrentDateProvider.todayIsoDate()
@@ -2018,8 +2209,8 @@ object TmdbMetadataService {
         items
     }
 
-    private val titleProfileCache = mutableMapOf<String, TmdbTitleProfile>()
-    private val personWorksCache = mutableMapOf<String, List<TmdbSearchResult>>()
+    private val titleProfileCache = boundedConcurrentLruMap<String, TmdbTitleProfile>(128)
+    private val personWorksCache = boundedConcurrentLruMap<String, List<TmdbSearchResult>>(64)
     private val peopleCacheMutex = Mutex()
 
     /**
@@ -2174,9 +2365,9 @@ object TmdbMetadataService {
         scope: TrailerScope,
     ): List<MetaTrailer>? {
         trailerCache[cacheKey]?.let { return it }
-        // An all-seasons result is a superset, so it answers a single-season request too. The
-        // reverse is not true and must never be served the other way round.
-        if (scope is TrailerScope.SingleSeason) {
+        // An all-seasons result is a superset, so it answers a single-season or show-only request
+        // too. The reverse is not true and must never be served the other way round.
+        if (scope !is TrailerScope.AllSeasons) {
             trailerCache["$tmdbId:$mediaType:$language:trailers:all"]?.let { return it }
         }
         return null
@@ -2192,13 +2383,14 @@ object TmdbMetadataService {
         /** The show's season count, when the caller already holds its details. */
         knownSeasonCount: Int? = null,
     ): List<MetaTrailer> {
-        val cacheKey = trailerCacheKey(tmdbId, mediaType, language, scope)
-        cachedTrailers(cacheKey, tmdbId, mediaType, language, scope)?.let { return it }
+        val effectiveScope = if (mediaType == "tv") scope else TrailerScope.AllSeasons
+        val cacheKey = trailerCacheKey(tmdbId, mediaType, language, effectiveScope)
+        cachedTrailers(cacheKey, tmdbId, mediaType, language, effectiveScope)?.let { return it }
 
         val lock = episodeCacheMutex.withLock { trailerFetchLocks.getOrPut(cacheKey) { Mutex() } }
         return lock.withLock {
-            trailerCache[cacheKey]?.let { return@withLock it }
-            fetchTrailersUncached(tmdbId, mediaType, language, cacheKey, scope, prefetchedVideos, knownSeasonCount)
+            cachedTrailers(cacheKey, tmdbId, mediaType, language, effectiveScope)?.let { return@withLock it }
+            fetchTrailersUncached(tmdbId, mediaType, language, cacheKey, effectiveScope, prefetchedVideos, knownSeasonCount)
         }
     }
 
@@ -2213,10 +2405,13 @@ object TmdbMetadataService {
     ): List<MetaTrailer> {
         val allVideos = mutableListOf<MetaTrailer>()
 
-        val primaryVideos = prefetchedVideos ?: fetchTmdbVideos(
-            endpoint = "$mediaType/$tmdbId/videos",
-            language = language,
-        )
+        val primaryKey = "$tmdbId:$mediaType:$language"
+        val primaryVideos = prefetchedVideos
+            ?: primaryVideosCache[primaryKey]
+            ?: fetchTmdbVideos(
+                endpoint = "$mediaType/$tmdbId/videos",
+                language = language,
+            ).also { primaryVideosCache[primaryKey] = it }
         allVideos += primaryVideos.map { video ->
             video.toMetaTrailer(
                 seasonNumber = null,
@@ -2224,7 +2419,8 @@ object TmdbMetadataService {
             )
         }
 
-        if (mediaType == "tv") {
+        var resolvedSeasonCount: Int? = null
+        if (mediaType == "tv" && scope !is TrailerScope.ShowOnly) {
             // The enrichment's own details call already carries the season count; re-fetching the
             // show's details just for it was one extra request per show.
             val seasonCount = (
@@ -2233,15 +2429,19 @@ object TmdbMetadataService {
                     query = mapOf("language" to language),
                 )?.numberOfSeasons ?: 0
                 ).coerceAtLeast(0)
+            resolvedSeasonCount = seasonCount
             val wantedSeasons = trailerSeasonsFor(scope, seasonCount)
-            if (seasonCount > 0) {
+            if (seasonCount > 0 && wantedSeasons.isNotEmpty()) {
                 val seasonVideos = coroutineScope {
                     wantedSeasons.map { seasonNumber ->
                         async {
-                            seasonNumber to fetchTmdbVideos(
+                            val seasonVideoKey = "$tmdbId:$seasonNumber:$language"
+                            val cached = seasonVideosCache[seasonVideoKey]
+                            val videos = cached ?: fetchTmdbVideos(
                                 endpoint = "tv/$tmdbId/season/$seasonNumber/videos",
                                 language = language,
-                            )
+                            ).also { seasonVideosCache[seasonVideoKey] = it }
+                            seasonNumber to videos
                         }
                     }.awaitAll()
                 }
@@ -2305,6 +2505,9 @@ object TmdbMetadataService {
 
         val result = sortedCategories.flatMap { byCategory[it].orEmpty() }
         trailerCache[cacheKey] = result
+        if (mediaType == "tv" && scope is TrailerScope.SingleSeason && resolvedSeasonCount == 1) {
+            trailerCache[trailerCacheKey(tmdbId, mediaType, language, TrailerScope.AllSeasons)] = result
+        }
         return result
     }
 
@@ -2348,6 +2551,10 @@ internal data class TmdbEnrichment(
     val moreLikeThis: List<MetaPreview> = emptyList(),
     val trailers: List<MetaTrailer> = emptyList(),
     val keywords: List<String> = emptyList(),
+    val numberOfSeasons: Int? = null,
+    val moreLikeThisFetched: Boolean = false,
+    val collectionFetched: Boolean = false,
+    val trailersFetched: Boolean = false,
 ) {
     fun hasContent(): Boolean =
         localizedTitle != null ||
@@ -2701,6 +2908,7 @@ private data class TmdbDetailsResponse(
     val networks: List<TmdbCompany> = emptyList(),
     @SerialName("belongs_to_collection") val belongsToCollection: TmdbCollectionRef? = null,
     @SerialName("number_of_seasons") val numberOfSeasons: Int? = null,
+    @SerialName("number_of_episodes") val numberOfEpisodes: Int? = null,
     /** Present only with `append_to_response=keywords`. */
     val keywords: TmdbAppendedKeywords? = null,
     // The rest are present only when appended; see fetchEnrichment.
@@ -2711,6 +2919,13 @@ private data class TmdbDetailsResponse(
     @SerialName("content_ratings") val contentRatings: TmdbTvContentRatingsResponse? = null,
     val recommendations: TmdbRecommendationResponse? = null,
     val videos: TmdbVideosResponse? = null,
+    @SerialName("external_ids") val externalIds: TmdbAppendedExternalIds? = null,
+)
+
+@Serializable
+private data class TmdbAppendedExternalIds(
+    @SerialName("imdb_id") val imdbId: String? = null,
+    @SerialName("tvdb_id") val tvdbId: Int? = null,
 )
 
 /** TMDB puts a movie's keywords under `keywords` and a show's under `results`. */
@@ -2836,6 +3051,7 @@ private data class TmdbAggregateCreditsResponse(
 private data class TmdbAggregateCastMember(
     val id: Int? = null,
     val name: String? = null,
+    val order: Int? = null,
     val roles: List<TmdbAggregateRole> = emptyList(),
     @SerialName("total_episode_count") val totalEpisodeCount: Int? = null,
     @SerialName("profile_path") val profilePath: String? = null,
@@ -2866,6 +3082,7 @@ private data class TmdbAggregateJob(
 private data class TmdbCastMember(
     val id: Int? = null,
     val name: String? = null,
+    val order: Int? = null,
     val character: String? = null,
     @SerialName("profile_path") val profilePath: String? = null,
     @SerialName("total_episode_count") val episodeCount: Int? = null,
@@ -2908,6 +3125,8 @@ private data class TmdbMovieReleaseDateCountry(
 @Serializable
 private data class TmdbReleaseDate(
     val certification: String? = null,
+    @SerialName("release_date") val releaseDate: String? = null,
+    val type: Int = 0,
 )
 
 @Serializable
@@ -3317,6 +3536,7 @@ internal fun trailerSeasonsFor(
     seasonCount: Int,
 ): List<Int> = when {
     seasonCount <= 0 -> emptyList()
+    scope is TmdbMetadataService.TrailerScope.ShowOnly -> emptyList()
     scope is TmdbMetadataService.TrailerScope.AllSeasons -> (1..seasonCount).toList()
     // The season the user is on, clamped into range, or the first — one request instead of one
     // per season, which is the whole point of the scope.

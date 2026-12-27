@@ -64,6 +64,8 @@ class XmltvGuide(
         const val WINDOW_AFTER_MS = 36 * 3600_000L
 
         private val PREFIX = Regex("""^[a-z]{2,3}\s*[:|]\s*""")
+        private val COUNTRY_SUFFIX = Regex("""\.([a-z]{2,3})(?:@[^\s]+)?$""")
+        private val SUPERSCRIPTS = Regex("""[⁰¹²³⁴⁵⁶⁷⁸⁹]+""")
         private val QUALITY = Regex("""\b(uhd|fhd|hd|sd|4k|hevc|h265|1080p?|720p?)\b""")
         private val NON_ALNUM = Regex("""[^a-z0-9]""")
         private val ACCENTS = Regex("""\p{Mn}+""")
@@ -125,10 +127,12 @@ class XmltvGuide(
         /** fork:live-tv-guide-loose - [normalizeName] with "Sports" for "Sport" and "+" read as "plus": "Sky Sports +" is "skysportplus". */
         fun looseName(name: String): String = SPORTS.replace(normalizeName(name.replace("+", " plus ")), "sport")
 
-        /** "PT: RTP 1 HD" → "rtp1": the same channel spelt differently in the playlist and the guide. */
+        /** "PT: RTP 1 HD" → "rtp1", "HBO Family HD ³.br" → "hbofamily": the same channel spelt differently in the playlist and the guide. */
         fun normalizeName(name: String): String {
-            val plain = ACCENTS.replace(Normalizer.normalize(name.lowercase(), Normalizer.Form.NFD), "")
-            return NON_ALNUM.replace(QUALITY.replace(PREFIX.replace(plain.trim(), ""), ""), "")
+            val plain = ACCENTS.replace(Normalizer.normalize(name.lowercase(), Normalizer.Form.NFD), "").trim()
+            val noCountry = COUNTRY_SUFFIX.replace(plain) { m -> if (country(m.groupValues[1]) != null) "" else m.value }
+            val noSup = SUPERSCRIPTS.replace(noCountry, "")
+            return NON_ALNUM.replace(QUALITY.replace(PREFIX.replace(noSup.trim(), ""), ""), "")
         }
 
         /**

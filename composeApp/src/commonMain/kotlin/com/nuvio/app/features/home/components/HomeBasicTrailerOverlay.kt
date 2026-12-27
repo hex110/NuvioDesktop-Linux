@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -24,6 +25,8 @@ import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.trailer.HeroTrailerMetadataService
 import com.nuvio.app.features.trailer.TrailerPlaybackSource
+import com.nuvio.app.features.trailer.isHlsManifestStream
+import com.nuvio.app.features.trailer.resolveNextTrailerSourceAfterError
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 
@@ -80,6 +83,8 @@ internal fun HomeBasicTrailerOverlay(
     var source by remember { mutableStateOf<TrailerPlaybackSource?>(null) }
     var playing by remember { mutableStateOf(false) }
     var surfaceReady by remember { mutableStateOf(false) }
+    var errorToken by remember { mutableIntStateOf(0) }
+    var freshSessionTried by remember { mutableStateOf(false) }
     // The hero title auto-play has already had its turn at, so dismissing a trailer does not simply
     // arm the same timer to start it again a few seconds later.
     var autoplaySpentKey by remember { mutableStateOf<String?>(null) }
@@ -89,6 +94,8 @@ internal fun HomeBasicTrailerOverlay(
     fun stop() {
         playing = false
         surfaceReady = false
+        errorToken = 0
+        freshSessionTried = false
         source = null
         subject = null
     }
@@ -155,6 +162,8 @@ internal fun HomeBasicTrailerOverlay(
         subject = target
         source = resolved
         surfaceReady = false
+        errorToken = 0
+        freshSessionTried = false
         playing = true
     }
 
@@ -182,7 +191,37 @@ internal fun HomeBasicTrailerOverlay(
         subject = item
         source = resolved
         surfaceReady = false
+        errorToken = 0
+        freshSessionTried = false
         playing = true
+    }
+
+    LaunchedEffect(errorToken) {
+        if (errorToken == 0) return@LaunchedEffect
+        val failedSubject = subject ?: return@LaunchedEffect
+        val failedSource = source ?: return@LaunchedEffect
+        val recovery = resolveNextTrailerSourceAfterError(
+            failedSource = failedSource,
+            triedFreshSession = freshSessionTried,
+        ) { refused ->
+            HeroTrailerMetadataService.replaceRefused(failedSubject.type, failedSubject.id, refused)
+        }
+        if (recovery != null) {
+            freshSessionTried = recovery.triedFreshSession
+            val how = when {
+                recovery.usedFreshSession -> "fresh session"
+                recovery.nextSource.isHlsManifestStream() -> "HLS fallback"
+                else -> "fallback"
+            }
+            log.i { "retrying ${failedSubject.type}:${failedSubject.id} ($how)" }
+            source = recovery.nextSource
+            surfaceReady = false
+        } else {
+            log.i { "exhausted trailer fallbacks for ${failedSubject.type}:${failedSubject.id}" }
+            HeroTrailerMetadataService.invalidate(failedSubject.type, failedSubject.id)
+            stop()
+            onDismissed()
+        }
     }
 
     val activeSubject = subject
@@ -229,8 +268,8 @@ internal fun HomeBasicTrailerOverlay(
             },
             onError = {
                 log.i { "playback error for ${activeSubject.type}:${activeSubject.id}" }
-                stop()
-                onDismissed()
+                surfaceReady = false
+                errorToken += 1
             },
             onVolumeChange = { HeroTrailerAudioState.setVolume(it) },
             onSurfaceDisposed = onDismissed,

@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -12,9 +13,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import java.io.Closeable
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -223,23 +227,24 @@ internal actual object DownloadsPlatformDownloader {
             tempFile.takeIf { it.exists() }?.length()?.coerceAtLeast(0L) ?: 0L
         }
         var attemptedRangeRequest = resumeFromBytes > 0L
-        var response = sendDownloadRequest(
+        var activeRequest = sendDownloadRequest(
             request = request,
             rangeStart = if (attemptedRangeRequest) resumeFromBytes else null,
         )
 
         // A 206 that starts at another byte than the one asked for would be appended in the wrong place.
         if (attemptedRangeRequest &&
-            (response.code == 416 || !resumesAt(response.code, response.header("Content-Range"), resumeFromBytes))
+            (activeRequest.response.code == 416 || !resumesAt(activeRequest.response.code, activeRequest.response.header("Content-Range"), resumeFromBytes))
         ) {
-            response.close()
+            activeRequest.close()
             tempFile.delete()
             resumeFromBytes = 0L
             attemptedRangeRequest = false
-            response = sendDownloadRequest(request = request)
+            activeRequest = sendDownloadRequest(request = request)
         }
 
-        return response.use { currentResponse ->
+        return activeRequest.use { cancellable ->
+            val currentResponse = cancellable.response
             validateSuccessfulResponse(currentResponse)
             if (!attemptedRangeRequest && (contentRangeStart(currentResponse.header("Content-Range")) ?: 0L) != 0L) {
                 throw IOException("The server sent the file from the middle")
@@ -287,7 +292,8 @@ internal actual object DownloadsPlatformDownloader {
                     removeSegmentFiles(tempFile)
                 }
 
-                return sendDownloadRequest(request = request).use { fallbackResponse ->
+                return sendDownloadRequest(request = request).use { fallbackCancellable ->
+                    val fallbackResponse = fallbackCancellable.response
                     validateSuccessfulResponse(fallbackResponse)
                     val fallbackTotal = resolveTotalBytes(
                         startingBytes = 0L,
@@ -347,7 +353,12 @@ internal actual object DownloadsPlatformDownloader {
                 val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
                 while (true) {
                     currentCoroutineContext().ensureActive()
-                    val read = input.read(buffer)
+                    val read = try {
+                        runInterruptible { input.read(buffer) }
+                    } catch (error: IOException) {
+                        currentCoroutineContext().ensureActive()
+                        throw error
+                    }
                     if (read <= 0) break
                     request.maximumSizeBytes?.takeIf { it > 0L }?.let { maximum ->
                         if (downloadedBytes + read.toLong() > maximum) {
@@ -378,12 +389,13 @@ internal actual object DownloadsPlatformDownloader {
         }
     }
 
-    private fun supportsByteRanges(request: DownloadPlatformRequest, totalBytes: Long): Boolean {
+    private suspend fun supportsByteRanges(request: DownloadPlatformRequest, totalBytes: Long): Boolean {
         return sendDownloadRequest(
             request = request,
             rangeStart = 0L,
             rangeEndInclusive = 0L,
-        ).use { response ->
+        ).use { cancellable ->
+            val response = cancellable.response
             when {
                 response.code == 206 -> {
                     val range = parseContentRange(response.header("Content-Range"))
@@ -508,7 +520,8 @@ internal actual object DownloadsPlatformDownloader {
             request = request,
             rangeStart = requestStart,
             rangeEndInclusive = range.endInclusive,
-        ).use { response ->
+        ).use { cancellable ->
+            val response = cancellable.response
             if (response.code != 206) {
                 if (
                     response.code == 408 ||
@@ -541,7 +554,12 @@ internal actual object DownloadsPlatformDownloader {
                 val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
                 while (true) {
                     currentCoroutineContext().ensureActive()
-                    val read = input.read(buffer)
+                    val read = try {
+                        runInterruptible { input.read(buffer) }
+                    } catch (error: IOException) {
+                        currentCoroutineContext().ensureActive()
+                        throw error
+                    }
                     if (read <= 0) break
                     if (segmentBytes + read.toLong() > range.length) {
                         throw RangeDownloadRejectedException("Server sent bytes beyond the requested range")
@@ -590,11 +608,21 @@ internal actual object DownloadsPlatformDownloader {
         }
     }
 
-    private fun sendDownloadRequest(
+    private class CancellableDownloadResponse(
+        val response: Response,
+        private val cancelHandle: DisposableHandle,
+    ) : Closeable {
+        override fun close() {
+            cancelHandle.dispose()
+            response.close()
+        }
+    }
+
+    private suspend fun sendDownloadRequest(
         request: DownloadPlatformRequest,
         rangeStart: Long? = null,
         rangeEndInclusive: Long? = null,
-    ): Response {
+    ): CancellableDownloadResponse {
         val builder = Request.Builder()
             .url(request.sourceUrl)
             .get()
@@ -610,7 +638,20 @@ internal actual object DownloadsPlatformDownloader {
             val end = rangeEndInclusive?.toString().orEmpty()
             builder.header("Range", "bytes=$rangeStart-$end")
         }
-        return desktopDownloadHttpClient.newCall(builder.build()).execute()
+        val call = desktopDownloadHttpClient.newCall(builder.build())
+        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { error ->
+            if (error is CancellationException) {
+                call.cancel()
+            }
+        }
+        val response = try {
+            runInterruptible { call.execute() }
+        } catch (error: Throwable) {
+            cancelHandle.dispose()
+            currentCoroutineContext().ensureActive()
+            throw error
+        }
+        return CancellableDownloadResponse(response, cancelHandle)
     }
 
     // Initial request plus three retries at 1s/2s/4s. A debrid endpoint that briefly 5xxes is
@@ -889,11 +930,15 @@ private object AggregateDownloadRateLimiter {
     private const val BURST_WINDOW_NANOS = 1_000_000_000L
 }
 
-private class DesktopDownloadsTaskHandle(
+internal class DesktopDownloadsTaskHandle(
     private val job: Job,
 ) : DownloadsTaskHandle {
     override fun cancel() {
         job.cancel()
+    }
+
+    internal suspend fun awaitCompletion() {
+        job.join()
     }
 }
 

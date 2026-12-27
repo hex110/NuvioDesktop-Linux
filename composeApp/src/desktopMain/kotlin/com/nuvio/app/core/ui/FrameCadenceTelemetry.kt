@@ -2,8 +2,11 @@ package com.nuvio.app.core.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.withFrameNanos
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.player.desktop.DesktopForegroundWatcher
 
 /**
  * Frame cadence, measured whenever Performance logging is on - with steady pacing on or OFF.
@@ -26,6 +29,18 @@ private object FrameCadence {
     private var previousGapNanos = 0L
     private var swings = 0
     private var worstSwingNanos = 0L
+
+    fun reset() {
+        lastFrameNanos = 0L
+        windowStartedNanos = 0L
+        frames = 0
+        totalGapNanos = 0L
+        maxGapNanos = 0L
+        longGaps = 0
+        previousGapNanos = 0L
+        swings = 0
+        worstSwingNanos = 0L
+    }
 
     fun onFrame(nowNanos: Long) {
         if (lastFrameNanos != 0L) {
@@ -82,8 +97,10 @@ internal fun FrameCadenceTelemetry() {
     // FrameClockProbes for why a permanent awaiter is suspected of keeping the app rendering.
     // Gated, not merely toggleable: an always-on frame-clock awaiter costs 25% of the GPU on an
     // idle window. See FrameClockProbes.
-    val enabled = FrameBenchMode.probesEnabled && FrameClockProbes.enabled
+    val appForeground by DesktopForegroundWatcher.inForeground.collectAsState()
+    val enabled = FrameBenchMode.probesEnabled && FrameClockProbes.enabled && FrameClockProbes.windowFocused && appForeground
     LaunchedEffect(enabled) {
+        FrameCadence.reset()
         if (!enabled) return@LaunchedEffect
         while (true) {
             withFrameNanos { FrameCadence.onFrame(it) }

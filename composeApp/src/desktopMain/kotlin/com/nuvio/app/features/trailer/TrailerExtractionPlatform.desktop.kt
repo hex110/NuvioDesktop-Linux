@@ -108,11 +108,25 @@ internal object TrailerExtractionPlatform {
         // If that client preference is ever dropped, adaptive playback breaks again.
         val manifestUrl = bestManifest?.manifestUrl
         val progressiveUrl = bestProgressive?.url
-        // Fallback chain used when the preferred source is refused at open time: HLS manifest,
-        // then the muxed progressive stream.
+        // Fallback chain used when the preferred source is refused at open time: narrowed HLS
+        // video+audio variant (when already parsed), then full HLS master manifest, then progressive.
         val progressiveSource = progressiveUrl?.let { TrailerPlaybackSource(videoUrl = it) }
-        val manifestSource = manifestUrl?.let {
+        val masterManifestSource = manifestUrl?.let {
             TrailerPlaybackSource(videoUrl = it, fallback = progressiveSource)
+        }
+        val manifestSource = if (
+            bestManifest != null &&
+            bestManifest.selectedVariantUrl.isNotBlank() &&
+            bestManifest.selectedVariantUrl != manifestUrl
+        ) {
+            TrailerPlaybackSource(
+                videoUrl = bestManifest.selectedVariantUrl,
+                audioUrl = bestManifest.selectedAudioUrl,
+                extraAudioTracks = bestManifest.extraAudioTracks,
+                fallback = masterManifestSource ?: progressiveSource,
+            )
+        } else {
+            masterManifestSource
         }
         val fallbackChain = manifestSource ?: progressiveSource
 
@@ -124,13 +138,8 @@ internal object TrailerExtractionPlatform {
             )
         }
 
-        val videoUrl = manifestUrl ?: progressiveUrl
-        return videoUrl?.let {
-            TrailerPlaybackSource(
-                videoUrl = it,
-                audioUrl = null,
-                fallback = if (manifestUrl != null) progressiveSource else null,
-            )
-        } ?: bestVideo?.url?.let { TrailerPlaybackSource(videoUrl = it, audioUrl = null) }
+        return manifestSource
+            ?: progressiveSource
+            ?: bestVideo?.url?.let { TrailerPlaybackSource(videoUrl = it, audioUrl = null) }
     }
 }

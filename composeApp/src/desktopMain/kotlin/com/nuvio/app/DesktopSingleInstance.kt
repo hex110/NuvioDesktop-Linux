@@ -50,18 +50,50 @@ object DesktopSingleInstance {
     private const val ActivateCommand = "activate"
     private const val OpenCommandPrefix = "open "
     private const val AcknowledgeReply = "ok"
+    private const val ExitingReply = "exiting"
+    private const val NoWindowReply = "no-window"
     private const val ConnectTimeoutMs = 1_000
     private const val ReplyTimeoutMs = 3_000
     private const val PortFileRetries = 15
     private const val PortFileRetryDelayMs = 200L
+    private const val ActivateWaitMaxMs = 1_500L
+    private const val ActivateWaitPollMs = 50L
+    private const val LockRetryAttempts = 24
+    private const val ExitingLockRetryAttempts = 60
+    private const val MaxNoWindowRetries = 3
+    private const val LockRetryDelayMs = 250L
+
+    private enum class SignalOutcome { Acknowledged, Exiting, NoWindow, NotReachable }
 
     // Held for the life of the process so the lock is never garbage-collected away.
     @Volatile private var lockChannel: FileChannel? = null
     @Volatile private var lock: FileLock? = null
     @Volatile private var server: ServerSocket? = null
+    @Volatile private var exiting: Boolean = false
 
     /** Installed by Main once the window exists; runs on whatever thread received the signal. */
     @Volatile var onActivate: (() -> Unit)? = null
+
+    /**
+     * Marks this instance as shutting down so a concurrent relaunch (e.g. an update swap or
+     * restart) waits for [LockFileName] to clear instead of treating this dying process as an
+     * active primary and exiting.
+     */
+    fun markExiting() {
+        exiting = true
+    }
+
+    /** Releases the lock and listener cleanly; for tests and explicit teardown. */
+    internal fun releaseForTests() {
+        exiting = false
+        onActivate = null
+        runCatching { server?.close() }
+        server = null
+        runCatching { lock?.release() }
+        lock = null
+        runCatching { lockChannel?.close() }
+        lockChannel = null
+    }
 
     /**
      * Claims [dataDir] for this process, or hands the launch to the process that already owns it.
@@ -76,25 +108,60 @@ object DesktopSingleInstance {
     private fun claimOrThrow(dataDir: Path, launchUrl: String?): Outcome {
         Files.createDirectories(dataDir)
         val lockPath = dataDir.resolve(LockFileName)
-        val channel = FileChannel.open(
-            lockPath,
-            StandardOpenOption.CREATE,
-            StandardOpenOption.READ,
-            StandardOpenOption.WRITE,
-        )
-        val acquired = try {
-            channel.tryLock()
-        } catch (_: OverlappingFileLockException) {
-            null
-        }
-        if (acquired == null) {
+        val portFile = dataDir.resolve(PortFileName)
+        var lastOutcome: SignalOutcome = SignalOutcome.NotReachable
+        var noWindowCount = 0
+        var sawExiting = false
+        var attempt = 0
+        while (attempt < if (sawExiting) ExitingLockRetryAttempts else LockRetryAttempts) {
+            val channel = FileChannel.open(
+                lockPath,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.READ,
+                StandardOpenOption.WRITE,
+            )
+            val acquired = try {
+                channel.tryLock()
+            } catch (_: OverlappingFileLockException) {
+                null
+            }
+            if (acquired != null) {
+                exiting = false
+                lockChannel = channel
+                lock = acquired
+                startListener(portFile)
+                return Outcome.Primary
+            }
             channel.close()
-            return Outcome.Secondary(signalled = signalPrimary(dataDir.resolve(PortFileName), launchUrl))
+            // Wait only briefly for the port file on retries after an "exiting" reply so we
+            // re-poll the lock promptly once the old process finishes terminating.
+            val portRetries = if (attempt == 0) PortFileRetries else 1
+            val signal = signalPrimary(portFile, launchUrl, portRetries)
+            lastOutcome = signal
+            when (signal) {
+                SignalOutcome.Acknowledged -> return Outcome.Secondary(signalled = true)
+                SignalOutcome.Exiting -> {
+                    sawExiting = true
+                    attempt++
+                    if (attempt < ExitingLockRetryAttempts) Thread.sleep(LockRetryDelayMs)
+                }
+                SignalOutcome.NoWindow -> {
+                    noWindowCount++
+                    if (noWindowCount >= MaxNoWindowRetries) break
+                    attempt++
+                    Thread.sleep(LockRetryDelayMs)
+                }
+                SignalOutcome.NotReachable -> {
+                    attempt++
+                    val limit = if (sawExiting) ExitingLockRetryAttempts else LockRetryAttempts
+                    if (attempt < limit) Thread.sleep(LockRetryDelayMs)
+                }
+            }
         }
-        lockChannel = channel
-        lock = acquired
-        startListener(dataDir.resolve(PortFileName))
-        return Outcome.Primary
+        if (lastOutcome == SignalOutcome.NoWindow) {
+            System.err.println("Warn: (SingleInstance) primary instance holds lock but has no active window")
+        }
+        return Outcome.Secondary(signalled = false)
     }
 
     private fun startListener(portFile: Path) {
@@ -112,6 +179,7 @@ object DesktopSingleInstance {
             }
         }, "nuvio-single-instance").apply { isDaemon = true }.start()
         Runtime.getRuntime().addShutdownHook(Thread {
+            exiting = true
             runCatching { socket.close() }
             runCatching { Files.deleteIfExists(portFile) }
             runCatching { lock?.release() }
@@ -124,17 +192,48 @@ object DesktopSingleInstance {
             it.soTimeout = ReplyTimeoutMs
             val reader = BufferedReader(InputStreamReader(it.getInputStream(), StandardCharsets.UTF_8))
             val command = reader.readLine()?.trim()
-            if (command != null && command.startsWith(OpenCommandPrefix)) {
-                val url = command.removePrefix(OpenCommandPrefix).trim()
-                System.out.println("Info: (SingleInstance) second launch with a link; opening it here")
-                runCatching { com.nuvio.app.core.deeplink.handleAppUrl(url) }
-                runCatching { onActivate?.invoke() }
-            } else if (command == ActivateCommand) {
-                System.out.println("Info: (SingleInstance) second launch detected; bringing this window forward")
-                runCatching { onActivate?.invoke() }
+            val reply = when {
+                exiting -> ExitingReply
+                else -> {
+                    // During early startup the lock is claimed before Window {} mounts onActivate.
+                    // Wait briefly so a quick second click doesn't report no-window unnecessarily.
+                    var activate = onActivate
+                    if (activate == null && (command == ActivateCommand || command?.startsWith(OpenCommandPrefix) == true)) {
+                        val deadline = System.nanoTime() + ActivateWaitMaxMs * 1_000_000L
+                        while (activate == null && !exiting && System.nanoTime() < deadline) {
+                            runCatching { Thread.sleep(ActivateWaitPollMs) }
+                            activate = onActivate
+                        }
+                    }
+                    when {
+                        exiting -> ExitingReply
+                        command != null && command.startsWith(OpenCommandPrefix) -> {
+                            val url = command.removePrefix(OpenCommandPrefix).trim()
+                            System.out.println("Info: (SingleInstance) second launch with a link; opening it here")
+                            runCatching { com.nuvio.app.core.deeplink.handleAppUrl(url) }
+                            if (activate != null) {
+                                runCatching { activate.invoke() }
+                            }
+                            // The deep link is already queued by handleAppUrl; always acknowledge so
+                            // the second process doesn't retry and deliver the same URL repeatedly.
+                            AcknowledgeReply
+                        }
+                        command == ActivateCommand -> {
+                            if (activate != null) {
+                                System.out.println("Info: (SingleInstance) second launch detected; bringing this window forward")
+                                runCatching { activate.invoke() }
+                                AcknowledgeReply
+                            } else {
+                                System.err.println("Warn: (SingleInstance) activate received but no window is active")
+                                NoWindowReply
+                            }
+                        }
+                        else -> AcknowledgeReply
+                    }
+                }
             }
             OutputStreamWriter(it.getOutputStream(), StandardCharsets.UTF_8).apply {
-                write(AcknowledgeReply)
+                write(reply)
                 write("\n")
                 flush()
             }
@@ -152,13 +251,13 @@ object DesktopSingleInstance {
      * Asks the owning process to show itself. The port file may not exist yet if the owner is itself
      * still starting up (lock taken, socket not yet bound), so this waits a few seconds for it.
      */
-    private fun signalPrimary(portFile: Path, launchUrl: String?): Boolean {
+    private fun signalPrimary(portFile: Path, launchUrl: String?, retries: Int): SignalOutcome {
         // One line on the wire: a link can't contain a raw newline, but strip any to be sure.
         val command = launchUrl?.replace(Regex("[\\r\\n]"), "")?.let { OpenCommandPrefix + it } ?: ActivateCommand
-        repeat(PortFileRetries) { attempt ->
+        repeat(retries) { attempt ->
             val port = runCatching { Files.readString(portFile).trim().toInt() }.getOrNull()
             if (port != null) {
-                val delivered = runCatching {
+                val reply = runCatching {
                     Socket().use { socket ->
                         socket.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), ConnectTimeoutMs)
                         socket.soTimeout = ReplyTimeoutMs
@@ -167,16 +266,19 @@ object DesktopSingleInstance {
                             write("\n")
                             flush()
                         }
-                        val reply = BufferedReader(
+                        BufferedReader(
                             InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8),
-                        ).readLine()
-                        reply?.trim() == AcknowledgeReply
+                        ).readLine()?.trim()
                     }
-                }.getOrDefault(false)
-                if (delivered) return true
+                }.getOrNull()
+                when (reply) {
+                    AcknowledgeReply -> return SignalOutcome.Acknowledged
+                    ExitingReply -> return SignalOutcome.Exiting
+                    NoWindowReply -> return SignalOutcome.NoWindow
+                }
             }
-            if (attempt < PortFileRetries - 1) Thread.sleep(PortFileRetryDelayMs)
+            if (attempt < retries - 1) Thread.sleep(PortFileRetryDelayMs)
         }
-        return false
+        return SignalOutcome.NotReachable
     }
 }

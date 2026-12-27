@@ -193,4 +193,29 @@ class CoalescingCachePersisterTest {
         // this, so it must return without waiting on the write or on anything holding its lock.
         assertTrue(elapsedMs < WINDOW_MS, "schedule() took ${elapsedMs}ms for 200 calls")
     }
+
+    @Test
+    fun `hasPendingWrite tracks unwritten state across schedule, failure, and flush`() = runBlocking {
+        var shouldFail = true
+        val persister = CoalescingCachePersister("test-pending", writeDelayMs = 60_000L) {
+            if (shouldFail) {
+                shouldFail = false
+                error("transient")
+            }
+        }
+        kotlin.test.assertFalse(persister.hasPendingWrite)
+
+        persister.schedule()
+        assertTrue(persister.hasPendingWrite, "must flip synchronously on schedule")
+        delay(SETTLE_MS)
+        assertTrue(persister.hasPendingWrite)
+
+        // First flush fails -> remains pending so callers won't evict unwritten state.
+        persister.flush()
+        assertTrue(persister.hasPendingWrite, "failed write must remain pending")
+
+        // Second flush succeeds -> clears pending flag.
+        persister.flush()
+        kotlin.test.assertFalse(persister.hasPendingWrite)
+    }
 }

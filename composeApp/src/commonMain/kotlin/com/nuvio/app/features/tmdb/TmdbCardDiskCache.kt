@@ -41,9 +41,13 @@ internal object TmdbCardDiskCache {
     private val log = Logger.withTag("TmdbCardDisk")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
     private val mutex = Mutex()
+    @kotlin.concurrent.Volatile
     private var entries: MutableMap<String, StoredTmdbCardEntry>? = null
+    @kotlin.concurrent.Volatile
+    private var lastAccessAtMs: Long = 0L
 
     private const val MAX_ENTRIES = 3_000
+    internal const val IDLE_EVICT_MS = 60_000L
     private const val WRITE_DELAY_MS = 30_000L
     private const val HOUR_MS = 60L * 60L * 1000L
     private const val AIRING_SEASON_LIMIT_MS = 12L * HOUR_MS
@@ -88,12 +92,49 @@ internal object TmdbCardDiskCache {
         withContext(Dispatchers.Default) { TmdbCardCacheStorage.clear() }
     }
 
+    /**
+     * Releases the in-memory copy of the disk-backed map after [idleMs] of inactivity when no
+     * unwritten changes are pending. The next lookup reloads transparently from disk.
+     */
+    internal fun evictIfIdle(
+        nowMs: Long = System.currentTimeMillis(),
+        idleMs: Long = IDLE_EVICT_MS,
+    ): Int {
+        if (entries == null) return 0
+        if (idleMs > 0L && nowMs - lastAccessAtMs < idleMs) return 0
+        if (persister.hasPendingWrite) {
+            if (idleMs > 0L) persister.flushAsync()
+            return 0
+        }
+        if (!mutex.tryLock()) return 0
+        return try {
+            val current = entries ?: return 0
+            if (persister.hasPendingWrite) {
+                if (idleMs > 0L) persister.flushAsync()
+                return 0
+            }
+            if (idleMs > 0L && nowMs - lastAccessAtMs < idleMs) return 0
+            val count = current.size
+            entries = null
+            count
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    internal suspend fun flushPendingWrites() {
+        persister.flush()
+    }
+
+    internal fun isLoadedInMemory(): Boolean = entries != null
+
     private suspend fun read(key: String): StoredTmdbCardEntry? {
         val lifetime = lifetimeMs()
         if (lifetime <= 0L) return null
         val now = System.currentTimeMillis()
         return withContext(Dispatchers.Default) {
             mutex.withLock {
+                lastAccessAtMs = now
                 val stored = ensureLoaded()[key] ?: return@withLock null
                 val limit = if (stored.airing) minOf(lifetime, AIRING_SEASON_LIMIT_MS) else lifetime
                 stored.takeIf { now - it.savedAtMs <= limit }
@@ -103,10 +144,12 @@ internal object TmdbCardDiskCache {
 
     private suspend fun write(key: String, build: (Long) -> StoredTmdbCardEntry) {
         if (lifetimeMs() <= 0L) return
-        val stored = build(System.currentTimeMillis())
-        val wrote = withContext(Dispatchers.Default) {
+        val now = System.currentTimeMillis()
+        val stored = build(now)
+        withContext(Dispatchers.Default) {
             mutex.withLock {
-                if (lifetimeMs() <= 0L) return@withLock false
+                if (lifetimeMs() <= 0L) return@withLock
+                lastAccessAtMs = now
                 val map = ensureLoaded()
                 map.remove(key)
                 map[key] = stored
@@ -115,16 +158,16 @@ internal object TmdbCardDiskCache {
                         .take(map.size - MAX_ENTRIES)
                         .forEach { map.remove(it.key) }
                 }
-                true
+                persister.schedule()
             }
         }
-        if (wrote) persister.schedule()
     }
 
     private fun ensureLoaded(): MutableMap<String, StoredTmdbCardEntry> {
         entries?.let { return it }
         val lifetime = lifetimeMs()
         val now = System.currentTimeMillis()
+        lastAccessAtMs = now
         val loaded = runCatching {
             TmdbCardCacheStorage.read { input -> json.decodeJsonMap(input, StoredTmdbCardEntry.serializer()) }.orEmpty()
         }.onFailure { error ->

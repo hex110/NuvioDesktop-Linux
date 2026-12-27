@@ -17,10 +17,8 @@ import coil3.memory.MemoryCache
  */
 internal class DesktopArtworkMemoryCache(
     private val delegate: MemoryCache,
-    /** Read on every insert, so a change to Settings -> Advanced -> Memory use applies at once. */
-    private val maxLargeEntries: () -> Int = {
-        ImageCacheSettingsRepository.settings.value.memoryUse.largeArtworkEntries
-    },
+    /** Read on every insert, so changes to Memory use or Home display mode apply at once. */
+    private val maxLargeEntries: () -> Int = ::currentLargeArtworkEntriesCap,
 ) : MemoryCache by delegate {
 
     /**
@@ -35,11 +33,23 @@ internal class DesktopArtworkMemoryCache(
      */
     private val largeKeys = LinkedHashSet<MemoryCache.Key>()
 
+    init {
+        (delegate as? StrongLruMemoryCache)?.onKeyEvicted = { evictedKey ->
+            synchronized(largeKeys) { largeKeys.remove(evictedKey) }
+        }
+    }
+
     override fun get(key: MemoryCache.Key): MemoryCache.Value? {
         val value = delegate[key] ?: run {
             synchronized(largeKeys) { largeKeys.remove(key) }
             return null
         }
+        if (ManagedBitmapPool.isImageClosed(value.image)) {
+            synchronized(largeKeys) { largeKeys.remove(key) }
+            delegate.remove(key)
+            return null
+        }
+        ManagedBitmapPool.touchImage(value.image)
         synchronized(largeKeys) {
             if (largeKeys.remove(key)) largeKeys.add(key)
         }
@@ -50,6 +60,7 @@ internal class DesktopArtworkMemoryCache(
         val storedBodyVersion = value.extras[BodyVersionExtra] as? Int
         val superseded = storedBodyVersion != null && storedBodyVersion != freshness.bodyVersion
         if (superseded || ImageFreshnessRegistry.nowMillis() >= freshness.expiresAtMillis) {
+            synchronized(largeKeys) { largeKeys.remove(key) }
             delegate.remove(key)
             return null
         }
@@ -58,18 +69,27 @@ internal class DesktopArtworkMemoryCache(
 
     override fun set(key: MemoryCache.Key, value: MemoryCache.Value) {
         if (value.image is SkiaAnimatedImage) return
+        if (ManagedBitmapPool.isImageClosed(value.image)) return
         val diskCacheKey = value.extras[CoilDiskCacheKeyExtra] as? String
         val freshness = diskCacheKey?.let(ImageFreshnessRegistry::get)
-        delegate[key] = if (freshness == null) {
+        val wrapped = if (freshness == null) {
             value
         } else {
             value.copy(extras = value.extras + (BodyVersionExtra to freshness.bodyVersion))
+        }
+        val stored = (delegate as? StrongLruMemoryCache)?.putIfAccepted(key, wrapped) ?: run {
+            delegate[key] = wrapped
+            true
+        }
+        if (!stored) {
+            synchronized(largeKeys) { largeKeys.remove(key) }
+            return
         }
         if (value.image.size >= LargeEntryBytes) {
             val evict = synchronized(largeKeys) {
                 largeKeys.remove(key)
                 largeKeys.add(key)
-                val cap = maxLargeEntries()
+                val cap = maxLargeEntries().coerceAtLeast(0)
                 buildList {
                     while (largeKeys.size > cap) {
                         val oldest = largeKeys.first()
@@ -79,6 +99,8 @@ internal class DesktopArtworkMemoryCache(
                 }
             }
             evict.forEach(delegate::remove)
+        } else {
+            synchronized(largeKeys) { largeKeys.remove(key) }
         }
     }
 
@@ -90,6 +112,21 @@ internal class DesktopArtworkMemoryCache(
     override fun clear() {
         synchronized(largeKeys) { largeKeys.clear() }
         delegate.clear()
+    }
+
+    /** Re-enforces [maxLargeEntries] immediately after settings or display mode change. */
+    internal fun trimLargeEntriesToCap() {
+        val evict = synchronized(largeKeys) {
+            val cap = maxLargeEntries().coerceAtLeast(0)
+            buildList {
+                while (largeKeys.size > cap) {
+                    val oldest = largeKeys.first()
+                    largeKeys.remove(oldest)
+                    add(oldest)
+                }
+            }
+        }
+        evict.forEach(delegate::remove)
     }
 
     internal companion object {
@@ -105,7 +142,8 @@ internal class DesktopArtworkMemoryCache(
     }
 }
 
-internal const val PlaybackArtworkCacheBytes = 64L * 1024 * 1024
+internal const val PlaybackArtworkCacheBytes = 24L * 1024 * 1024
+internal const val BackgroundArtworkCacheBytes = 0L
 internal const val PlaybackScaledCacheBytes = 8L * 1024 * 1024
 
 /**
@@ -126,6 +164,7 @@ internal class DesktopArtworkCacheCoordinator(
     private var memoryCache: MemoryCache? = null
     private var browsingMaxBytes = 0L
     private var windowVisible = true
+    private var appBackgrounded = false
     private val playbackSessions = mutableSetOf<Any>()
     private var restricted = false
 
@@ -135,6 +174,19 @@ internal class DesktopArtworkCacheCoordinator(
         memoryCache = cache
         browsingMaxBytes = cache.maxSize
         applyMemoryBudget()
+    }
+
+    /**
+     * Updates the browsing-mode artwork budget live (e.g. after switching Memory use, Backdrop
+     * Resolution, or Home display mode). Evicts surplus entries immediately when shrinking.
+     */
+    @Synchronized
+    fun updateBrowsingBudget(maxBytes: Long) {
+        val next = maxBytes.coerceAtLeast(0L)
+        if (browsingMaxBytes == next) return
+        browsingMaxBytes = next
+        applyMemoryBudget()
+        (memoryCache as? DesktopArtworkMemoryCache)?.trimLargeEntriesToCap()
     }
 
     /** The artwork memory cache's size and budget in bytes; null until Coil has built it. */
@@ -171,19 +223,34 @@ internal class DesktopArtworkCacheCoordinator(
         update()
     }
 
+    /**
+     * Deeper background trim for an unfocused/minimised idle window (no active playback): drops
+     * the CPU artwork cache to [BackgroundArtworkCacheBytes] (0 MB) so evicted bitmaps are closed
+     * deterministically while another app (game/renderer) is in front.
+     */
+    @Synchronized
+    fun onAppBackgrounded(backgrounded: Boolean) {
+        if (appBackgrounded == backgrounded) return
+        appBackgrounded = backgrounded
+        update()
+    }
+
     private fun update() {
-        val next = !windowVisible || playbackSessions.isNotEmpty()
+        val next = !windowVisible || appBackgrounded || playbackSessions.isNotEmpty()
+        applyMemoryBudget()
         if (restricted == next) return
         restricted = next
-        applyMemoryBudget()
         limitAnimations(restricted)
         limitScaledBitmaps(restricted)
     }
 
     private fun applyMemoryBudget() {
-        memoryCache?.maxSize = if (restricted) {
-            minOf(browsingMaxBytes, PlaybackArtworkCacheBytes)
-        } else browsingMaxBytes
+        memoryCache?.maxSize = when {
+            playbackSessions.isNotEmpty() -> minOf(browsingMaxBytes, PlaybackArtworkCacheBytes)
+            appBackgrounded -> BackgroundArtworkCacheBytes
+            !windowVisible -> minOf(browsingMaxBytes, PlaybackArtworkCacheBytes)
+            else -> browsingMaxBytes
+        }
     }
 }
 

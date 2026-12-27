@@ -1,9 +1,14 @@
 package com.nuvio.app.core.ui
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import co.touchlab.kermit.Logger
+import java.awt.Window
+import java.awt.event.WindowEvent
+import java.awt.event.WindowFocusListener
 
 /**
  * Runtime switch for the two `withFrameNanos` loops that drive [FrameCadenceTelemetry] and
@@ -31,6 +36,10 @@ internal object FrameClockProbes {
     var enabled by mutableStateOf(true)
         private set
 
+    /** Tracks whether the main window has AWT focus so diagnostic frame probes pause in the background. */
+    var windowFocused by mutableStateOf(true)
+        internal set
+
     /** Returns the new state, or null when diagnostics are off and nothing changed. */
     fun toggle(): Boolean? {
         if (!FrameBenchMode.probesEnabled) return null
@@ -40,5 +49,30 @@ internal object FrameClockProbes {
                 " — with them off, any frames still being produced while idle belong to the app"
         }
         return enabled
+    }
+}
+
+@Composable
+internal fun FrameClockProbeFocusObserver(window: Window) {
+    val active = FrameBenchMode.probesEnabled
+    DisposableEffect(window, active) {
+        if (!active) {
+            FrameClockProbes.windowFocused = true
+            return@DisposableEffect onDispose { }
+        }
+        FrameClockProbes.windowFocused = window.isFocused
+        val listener = object : WindowFocusListener {
+            override fun windowGainedFocus(event: WindowEvent) {
+                FrameClockProbes.windowFocused = true
+            }
+
+            override fun windowLostFocus(event: WindowEvent) {
+                FrameClockProbes.windowFocused = false
+            }
+        }
+        window.addWindowFocusListener(listener)
+        onDispose {
+            window.removeWindowFocusListener(listener)
+        }
     }
 }

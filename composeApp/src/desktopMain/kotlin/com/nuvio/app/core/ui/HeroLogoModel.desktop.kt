@@ -42,59 +42,72 @@ private object TrimTransparentEdgesTransformation : Transformation() {
  * still a logo.
  */
 internal fun trimTransparentEdges(input: Bitmap): Bitmap {
-    val width = input.width
-    val height = input.height
-    if (width <= 0 || height <= 0 || input.imageInfo.colorInfo.alphaType == ColorAlphaType.OPAQUE) return input
-    return runCatching {
-        val alpha = input.readPixels(
-            ImageInfo(width, height, ColorType.ALPHA_8, ColorAlphaType.PREMUL),
-            width,
-            0,
-            0,
-        ) ?: return input
-        var top = -1
-        var bottom = -1
-        var left = width
-        var right = -1
-        for (y in 0 until height) {
-            val row = y * width
-            var rowLeft = -1
-            var rowRight = -1
-            for (x in 0 until width) {
-                if ((alpha[row + x].toInt() and 0xFF) > LOGO_ALPHA_THRESHOLD) {
-                    if (rowLeft < 0) rowLeft = x
-                    rowRight = x
+    val inputManaged = ManagedBitmapPool.isManaged(input)
+    return ManagedBitmapPool.withPin(input) { pinnedInput ->
+        val width = pinnedInput.width
+        val height = pinnedInput.height
+        if (width <= 0 || height <= 0 || pinnedInput.imageInfo.colorInfo.alphaType == ColorAlphaType.OPAQUE) {
+            return@withPin pinnedInput
+        }
+        runCatching {
+            val alpha = pinnedInput.readPixels(
+                ImageInfo(width, height, ColorType.ALPHA_8, ColorAlphaType.PREMUL),
+                width,
+                0,
+                0,
+            ) ?: return@withPin pinnedInput
+            var top = -1
+            var bottom = -1
+            var left = width
+            var right = -1
+            for (y in 0 until height) {
+                val row = y * width
+                var rowLeft = -1
+                var rowRight = -1
+                for (x in 0 until width) {
+                    if ((alpha[row + x].toInt() and 0xFF) > LOGO_ALPHA_THRESHOLD) {
+                        if (rowLeft < 0) rowLeft = x
+                        rowRight = x
+                    }
+                }
+                if (rowLeft >= 0) {
+                    if (top < 0) top = y
+                    bottom = y
+                    if (rowLeft < left) left = rowLeft
+                    if (rowRight > right) right = rowRight
                 }
             }
-            if (rowLeft >= 0) {
-                if (top < 0) top = y
-                bottom = y
-                if (rowLeft < left) left = rowLeft
-                if (rowRight > right) right = rowRight
-            }
-        }
-        if (top < 0) return input
-        val cropWidth = right - left + 1
-        val cropHeight = bottom - top + 1
-        // A margin of a pixel or two is not worth a second bitmap.
-        if (width - cropWidth <= MIN_TRIM_PX && height - cropHeight <= MIN_TRIM_PX) return input
+            if (top < 0) return@withPin pinnedInput
+            val cropWidth = right - left + 1
+            val cropHeight = bottom - top + 1
+            // A margin of a pixel or two is not worth a second bitmap.
+            if (width - cropWidth <= MIN_TRIM_PX && height - cropHeight <= MIN_TRIM_PX) return@withPin pinnedInput
 
-        val surface = Surface.makeRaster(input.imageInfo.withWidthHeight(cropWidth, cropHeight))
-        try {
-            Image.makeFromBitmap(input).use { image ->
-                surface.canvas.drawImage(image, -left.toFloat(), -top.toFloat())
+            val surface = Surface.makeRaster(pinnedInput.imageInfo.withWidthHeight(cropWidth, cropHeight))
+            try {
+                Image.makeFromBitmap(pinnedInput).use { image ->
+                    surface.canvas.drawImage(image, -left.toFloat(), -top.toFloat())
+                }
+                val output = Bitmap().apply { allocPixels(pinnedInput.imageInfo.withWidthHeight(cropWidth, cropHeight)) }
+                val ok = try {
+                    surface.readPixels(output, 0, 0)
+                } catch (error: Throwable) {
+                    output.close()
+                    throw error
+                }
+                if (ok) {
+                    output.setImmutable()
+                    if (inputManaged) ManagedBitmapPool.register(output)
+                    output
+                } else {
+                    output.close()
+                    pinnedInput
+                }
+            } finally {
+                surface.close()
             }
-            val output = Bitmap().apply { allocPixels(input.imageInfo.withWidthHeight(cropWidth, cropHeight)) }
-            if (surface.readPixels(output, 0, 0)) {
-                output.setImmutable()
-                output
-            } else {
-                input
-            }
-        } finally {
-            surface.close()
-        }
-    }.getOrDefault(input)
+        }.getOrDefault(pinnedInput)
+    } ?: input
 }
 
 /** Out of 255: faint enough to keep soft shadows and glows, firm enough to ignore stray noise. */

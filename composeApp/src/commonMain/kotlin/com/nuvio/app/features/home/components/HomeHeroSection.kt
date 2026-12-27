@@ -174,6 +174,8 @@ import com.nuvio.app.features.mdblist.MdbListSettingsRepository
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.trailer.HeroTrailerMetadataService
 import com.nuvio.app.features.trailer.TrailerPlaybackSource
+import com.nuvio.app.features.trailer.isHlsManifestStream
+import com.nuvio.app.features.trailer.resolveNextTrailerSourceAfterError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -1133,11 +1135,11 @@ internal fun HeroBackdropCrossfade(
 /**
  * How many backdrops may be on screen at once.
  *
- * Every layer past the first is a live image being composited every frame, so the stack is capped
- * rather than left to grow with however fast the user is scrolling. Four leaves room for three
- * overlapping fades, which is more than a settled hero ever needs.
+ * Every layer past the first is a live 4K image being composited and pinned in [ManagedBitmapPool]
+ * (plus a GPU texture), so the stack is capped at three (base + up to two overlapping fades)
+ * rather than letting rapid focus changes stack four full-screen backdrops simultaneously.
  */
-private const val MAX_HERO_BACKDROP_LAYERS = 4
+private const val MAX_HERO_BACKDROP_LAYERS = 3
 
 /**
  * Every layer under [id] fades out together, for a backdrop that resolved with nothing to draw.
@@ -1537,10 +1539,11 @@ private fun DesktopHomeHeroFrame(
     var heroTrailerSurfaceReady by remember { mutableStateOf(false) }
     var heroTrailerPlaybackRequested by remember { mutableStateOf(false) }
     var heroTrailerFinished by remember { mutableStateOf(false) }
-    // Bumped by the surface's onError; the effect below turns one failure into a single fresh
-    // re-extraction rather than letting a rejected media URL silence the item.
+    // Bumped by the surface's onError; the effect below recovers by trying at most one fresh
+    // YouTube session (gated by TrailerSessionGate) and then walking the source's fallback chain
+    // (narrowed single-variant HLS -> full HLS master -> progressive).
     var heroTrailerErrorToken by remember { mutableIntStateOf(0) }
-    var heroTrailerRetriedKey by remember { mutableStateOf<String?>(null) }
+    var heroTrailerFreshSessionTried by remember { mutableStateOf(false) }
     var peoplePanelTab by remember { mutableStateOf(HeroPeoplePanelTab.Starring) }
     // Adaptive-hero crop: automatic framing per backdrop (HeroBackdropFraming.kt) by default,
     // or one user-set vertical bias for every backdrop. The manual bias is also automatic
@@ -1573,7 +1576,7 @@ private fun DesktopHomeHeroFrame(
         // Clearing the token first matters: the retry effect keys on it, and a leftover non-zero
         // token plus a cleared marker would read as "this newly focused item just failed".
         heroTrailerErrorToken = 0
-        heroTrailerRetriedKey = null
+        heroTrailerFreshSessionTried = false
         heroTrailerLog.i {
             "gate autoplay=$heroTrailerAutoplayEnabled homeActive=$heroTrailerHomeActive " +
                 "adaptiveHeroMode=$adaptiveHeroMode immersive=$immersiveMode " +
@@ -1597,22 +1600,37 @@ private fun DesktopHomeHeroFrame(
         heroTrailerLog.i { "caching trailer stream for $heroTrailerFocusKey" }
         HeroTrailerMetadataService.resolve(currentItem.type, currentItem.id)
     }
-    // A rejected media URL (YouTube 403s them often enough) is worth exactly one fresh extraction:
-    // the cached resolution is dropped and re-resolved, which is what the details screen effectively
-    // does every time and why a trailer could play there while the home hero stayed silent. One
-    // retry per focused item — a second failure means the item really has nothing playable.
+    // Recover from a refused stream URL (YouTube often 403s direct adaptive /videoplayback URLs
+    // while the same video's narrowed HLS variant plays cleanly). Tries at most one fresh YouTube
+    // session (shared 10-minute cooldown in HeroTrailerMetadataService), then steps down
+    // TrailerPlaybackSource.fallback (narrowed HLS -> master HLS -> progressive) before giving up.
     LaunchedEffect(heroTrailerErrorToken, heroTrailerFocusKey) {
-        if (heroTrailerErrorToken == 0 || heroTrailerRetriedKey == heroTrailerFocusKey) {
-            return@LaunchedEffect
+        if (heroTrailerErrorToken == 0) return@LaunchedEffect
+        val failedSource = heroTrailerSource ?: return@LaunchedEffect
+        val recovery = resolveNextTrailerSourceAfterError(
+            failedSource = failedSource,
+            triedFreshSession = heroTrailerFreshSessionTried,
+        ) { refused ->
+            HeroTrailerMetadataService.replaceRefused(currentItem.type, currentItem.id, refused)
         }
-        heroTrailerRetriedKey = heroTrailerFocusKey
-        heroTrailerLog.i { "retrying trailer after playback error for $heroTrailerFocusKey" }
-        HeroTrailerMetadataService.invalidate(currentItem.type, currentItem.id)
-        val resolved = HeroTrailerMetadataService.resolve(currentItem.type, currentItem.id)
-        if (resolved == null) return@LaunchedEffect
-        heroTrailerSource = resolved
-        heroTrailerFinished = false
-        heroTrailerPlaybackRequested = true
+        if (recovery != null) {
+            heroTrailerFreshSessionTried = recovery.triedFreshSession
+            val how = when {
+                recovery.usedFreshSession -> "fresh session"
+                recovery.nextSource.isHlsManifestStream() -> "HLS fallback"
+                else -> "fallback"
+            }
+            heroTrailerLog.i { "retrying trailer after playback error for $heroTrailerFocusKey ($how)" }
+            heroTrailerSource = recovery.nextSource
+            heroTrailerFinished = false
+            heroTrailerPlaybackRequested = true
+        } else {
+            heroTrailerLog.i { "trailer exhausted all fallbacks for $heroTrailerFocusKey" }
+            heroTrailerSurfaceReady = false
+            heroTrailerPlaybackRequested = false
+            heroTrailerFinished = true
+            HeroTrailerMetadataService.invalidate(currentItem.type, currentItem.id)
+        }
     }
     // At the configured delay, mount and play using the cached stream. The desktop surface stays
     // at 1px until its first frame, so the artwork remains visible instead of flashing black.
@@ -1666,6 +1684,8 @@ private fun DesktopHomeHeroFrame(
         }
         heroTrailerFinished = false
         heroTrailerSurfaceReady = false
+        heroTrailerErrorToken = 0
+        heroTrailerFreshSessionTried = false
         heroTrailerLog.i { "resolving (manual) trailer for $heroTrailerFocusKey" }
         val resolved = HeroTrailerMetadataService.resolve(currentItem.type, currentItem.id)
         if (resolved == null) {
@@ -2059,10 +2079,8 @@ private fun DesktopHomeHeroFrame(
                     onError = {
                         heroTrailerLog.i { "trailer playback error for $heroTrailerFocusKey" }
                         heroTrailerSurfaceReady = false
-                        heroTrailerPlaybackRequested = false
-                        heroTrailerFinished = true
-                        // Hands the item to the retry effect above, which re-extracts once before
-                        // accepting that it has no playable trailer.
+                        // Keep the surface mounted while the recovery effect steps to a fresh
+                        // session or the fallback chain (narrowed HLS -> master HLS -> progressive).
                         heroTrailerErrorToken += 1
                     },
                     onVolumeChange = { newVolume -> HeroTrailerAudioState.setVolume(newVolume) },

@@ -48,6 +48,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -678,6 +679,7 @@ private fun SearchRecentRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .focusProperties { canFocus = !com.nuvio.app.isDesktop }
             .clickable(onClick = onSearchPress)
             .padding(vertical = 2.dp)
             .background(
@@ -711,7 +713,10 @@ private fun SearchRecentRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        IconButton(onClick = onRemovePress) {
+        IconButton(
+            onClick = onRemovePress,
+            modifier = Modifier.focusProperties { canFocus = !com.nuvio.app.isDesktop },
+        ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = stringResource(Res.string.compose_search_remove_recent_search),

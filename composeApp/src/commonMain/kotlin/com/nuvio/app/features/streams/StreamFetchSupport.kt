@@ -148,6 +148,7 @@ internal fun PluginRuntimeResult.toStreamItem(
         infoHash = infoHash,
         sourceName = scraper.name,
         audioLanguages = listOfNotNull(language?.takeIf { it.isNotBlank() }),
+        addonLogo = scraper.logo?.trim()?.takeIf { it.isNotEmpty() },
         addonName = addonName,
         addonId = addonId,
         streamType = normalizeStreamType(type),

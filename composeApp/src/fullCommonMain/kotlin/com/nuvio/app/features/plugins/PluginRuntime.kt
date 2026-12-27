@@ -679,7 +679,8 @@ internal object PluginRuntime {
     ): String {
         val headers = sanitizePluginRequestHeaders(parseHeaders(headersJson)).toMutableMap()
         if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-            headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+            headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                com.nuvio.app.core.build.appUserAgent
         }
 
         val response = httpRequestRaw(

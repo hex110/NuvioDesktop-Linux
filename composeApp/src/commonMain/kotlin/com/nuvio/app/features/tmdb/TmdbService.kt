@@ -21,6 +21,9 @@ object TmdbService {
     private val json = Json { ignoreUnknownKeys = true }
     private val imdbToTmdbCache = linkedMapOf<String, String>()
     private val tmdbToImdbCache = linkedMapOf<String, String>()
+    private val tmdbToTvdbCache = object : LinkedHashMap<String, Int>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > 2_000
+    }
 
     /**
      * External-id lookups that came back with nothing, keyed as their positive cache would be.
@@ -359,6 +362,19 @@ object TmdbService {
     private val releaseDatesCache = mutableMapOf<Int, Pair<TmdbReleaseStatusDatesResponse, Long>>()
 
     /**
+     * Seeds [releaseDatesCache] from `movie/{id}?append_to_response=release_dates` so
+     * [fetchMovieReleaseStatus], [fetchMovieAvailabilityDate] and [fetchMovieCalendarDate]
+     * hit the cache with zero extra HTTP calls.
+     */
+    internal suspend fun rememberReleaseDates(tmdbId: Int, body: TmdbReleaseStatusDatesResponse) {
+        if (tmdbId <= 0 || body.results.isEmpty()) return
+        val now = com.nuvio.app.features.watchprogress.WatchProgressClock.nowEpochMs()
+        releaseDatesMutex.withLock {
+            releaseDatesCache[tmdbId] = body to now
+        }
+    }
+
+    /**
      * Shared, TTL-cached fetch of `movie/{id}/release_dates` — [fetchMovieReleaseStatus] and
      * [fetchMovieAvailabilityDate] both derive their answer from the same payload, so hero
      * discovery evaluating both facts for one movie (the default priority list includes both)
@@ -540,7 +556,44 @@ object TmdbService {
         return lookupImdbToTmdb(imdbId, mediaType, apiKey)
     }
 
+    /**
+     * Seeds the external-ID caches from a TMDB `append_to_response=external_ids` payload so
+     * follow-up TVDB / IMDb lookups never pay a separate `/external_ids` round trip.
+     */
+    internal suspend fun rememberExternalIds(
+        tmdbId: Int,
+        mediaType: String,
+        imdbId: String?,
+        tvdbId: Int?,
+    ) {
+        if (tmdbId <= 0) return
+        val normalizedType = normalizeMediaType(mediaType)
+        val cleanImdb = imdbId?.trim()?.takeIf { it.startsWith("tt", ignoreCase = true) }
+        val cleanTvdb = tvdbId?.takeIf { it > 0 }
+        if (cleanImdb == null && cleanTvdb == null) return
+        // Always hydrate before mutating tmdbToImdbCache and scheduling a full-map disk write,
+        // otherwise an early TMDB enrichment would overwrite the persisted disk cache with only
+        // the few entries learned so far.
+        if (cleanImdb != null) hydrateExternalIdCache()
+        val learnedImdb = cacheMutex.withLock {
+            if (cleanTvdb != null) {
+                tmdbToTvdbCache["$tmdbId:$normalizedType"] = cleanTvdb
+            }
+            if (cleanImdb != null) {
+                val tmdbKey = "$tmdbId:$normalizedType"
+                val isNew = tmdbToImdbCache.put(tmdbKey, cleanImdb) != cleanImdb
+                imdbToTmdbCache["$cleanImdb:$normalizedType"] = tmdbId.toString()
+                if (isNew) externalIdCacheDirty = true
+                isNew
+            } else {
+                false
+            }
+        }
+        if (learnedImdb) scheduleExternalIdCacheWrite()
+    }
+
     private suspend fun lookupImdbToTmdb(imdbId: String, mediaType: String, apiKey: String): ImdbToTmdbLookup {
+        hydrateExternalIdCache()
         val normalizedType = normalizeMediaType(mediaType)
         val cacheKey = "$imdbId:$normalizedType"
         cachedTmdbId(cacheKey)?.let { return ImdbToTmdbLookup.Found(it) }
@@ -602,11 +655,20 @@ object TmdbService {
         val tmdbId = imdbToTmdb(imdbId = imdbId, mediaType = mediaType, apiKey = apiKey)
             ?.toIntOrNull() ?: return null
         val normalizedType = normalizeMediaType(mediaType)
+        val tvdbKey = "$tmdbId:$normalizedType"
+        cacheMutex.withLock { tmdbToTvdbCache[tvdbKey] }?.let { return it }
         val endpoint = when (normalizedType) {
             "tv" -> "tv/$tmdbId/external_ids"
             else -> "movie/$tmdbId/external_ids"
         }
-        return fetch<TmdbExternalIdsResponse>(endpoint = endpoint, apiKey = apiKey)?.tvdbId
+        val body = fetch<TmdbExternalIdsResponse>(endpoint = endpoint, apiKey = apiKey) ?: return null
+        rememberExternalIds(
+            tmdbId = tmdbId,
+            mediaType = normalizedType,
+            imdbId = body.imdbId ?: imdbId,
+            tvdbId = body.tvdbId,
+        )
+        return body.tvdbId
     }
 
     /**
@@ -1136,18 +1198,18 @@ private fun isStaleReleaseStatusDate(date: String?, todayIso: String): Boolean {
 }
 
 @Serializable
-private data class TmdbReleaseStatusDatesResponse(
+internal data class TmdbReleaseStatusDatesResponse(
     val results: List<TmdbReleaseStatusDatesCountry> = emptyList(),
 )
 
 @Serializable
-private data class TmdbReleaseStatusDatesCountry(
+internal data class TmdbReleaseStatusDatesCountry(
     @SerialName("iso_3166_1") val country: String = "",
     @SerialName("release_dates") val releaseDates: List<TmdbReleaseStatusDate> = emptyList(),
 )
 
 @Serializable
-private data class TmdbReleaseStatusDate(
+internal data class TmdbReleaseStatusDate(
     @SerialName("release_date") val releaseDate: String = "",
     val type: Int = 0,
 )

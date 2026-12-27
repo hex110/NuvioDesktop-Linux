@@ -220,8 +220,9 @@ internal object DesktopArtworkTelemetry {
         }
         val loadLine = "loads=$loads reloads=$reloads"
         val cacheLine = DesktopArtworkCaches.memorySummary() ?: "cache=unregistered"
+        val poolLine = ManagedBitmapPool.drainTelemetrySummary()?.let { " | $it" }.orEmpty()
         reset()
-        return "${windowSeconds}s $decodeLine | $drawLine | $loadLine | $cacheLine"
+        return "${windowSeconds}s $decodeLine | $drawLine | $loadLine | $cacheLine$poolLine"
     }
 
     @Synchronized

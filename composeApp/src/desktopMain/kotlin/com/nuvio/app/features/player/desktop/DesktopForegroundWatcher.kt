@@ -2,6 +2,9 @@ package com.nuvio.app.features.player.desktop
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.home.components.HomeHeroTrailerGate
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.concurrent.thread
 
 /**
@@ -22,6 +25,10 @@ internal object DesktopForegroundWatcher {
     @Volatile
     private var started = false
 
+    private val _inForeground = MutableStateFlow(true)
+    /** True while any Nuvio window is Windows' foreground process (immune to stale AWT focus). */
+    val inForeground: StateFlow<Boolean> = _inForeground.asStateFlow()
+
     fun start() {
         if (started) return
         started = true
@@ -41,8 +48,10 @@ internal object DesktopForegroundWatcher {
                 val next = inFront || awayPolls < 2
                 if (next != published) {
                     published = next
+                    _inForeground.value = next
                     log.i { if (next) "Nuvio in front" else "another application in front" }
                     HomeHeroTrailerGate.setAppForeground(next)
+                    DesktopIdleHeapTrim.onAppForegroundChanged(next)
                 }
                 try {
                     Thread.sleep(PollMillis)

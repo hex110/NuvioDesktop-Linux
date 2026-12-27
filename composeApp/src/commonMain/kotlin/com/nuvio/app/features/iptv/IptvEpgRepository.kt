@@ -36,7 +36,12 @@ object IptvEpgRepository {
     // fork:live-tv-stage - 2: descriptions, episodes, pictures. fork:live-tv-guide-loose - 3: near-miss ids and names.
     private const val CACHE_VERSION = 3
 
-    data class GuideState(val guide: XmltvGuide? = null, val loading: Boolean = false, val failed: Boolean = false)
+    data class GuideState(
+        val guide: XmltvGuide? = null,
+        val loading: Boolean = false,
+        val failed: Boolean = false,
+        val error: IptvSourceException? = null,
+    )
 
     private val guides = ConcurrentHashMap<String, MutableStateFlow<GuideState>>()
 
@@ -150,12 +155,14 @@ object IptvEpgRepository {
             }
             if (!due) return
             checkedThisLaunch += playlistId
-            state.update { it.copy(loading = true, failed = false) }
+            state.update { it.copy(loading = true, failed = false, error = null) }
+            var failure: IptvSourceException? = null
             val fresh = try {
                 IptvSources.loadGuide(url, content.channels).takeIf { it.programmes.isNotEmpty() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                failure = e as? IptvSourceException
                 log.w { "IPTV guide load failed: ${describeIptvFailure(e)}" }
                 null
             }
@@ -165,7 +172,7 @@ object IptvEpgRepository {
                 _version.value++
                 log.i { "Loaded IPTV guide: ${fresh.programmes.size} channels with programmes" }
             } else {
-                state.update { it.copy(failed = true) }
+                state.update { it.copy(failed = true, error = failure) }
             }
         } finally {
             state.update { it.copy(loading = false) }

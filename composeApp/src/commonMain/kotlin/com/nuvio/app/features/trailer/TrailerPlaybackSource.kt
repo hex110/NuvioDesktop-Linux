@@ -80,3 +80,16 @@ fun encodePlayerAudioSources(audioUrl: String?, extra: List<TrailerAudioTrack>):
 
 /** The first audio URL of a source string [encodePlayerAudioSources] built (the original track). */
 fun primaryPlayerAudioUrl(sources: String?): String? = sources?.substringBefore('\n')
+
+/** True when this source opens an HLS playlist (narrowed variant or master manifest) rather than a direct media URL. */
+internal fun TrailerPlaybackSource.isHlsManifestStream(): Boolean {
+    val path = videoUrl.substringBefore('?').substringBefore('#').lowercase()
+    return "/manifest/" in path || path.endsWith(".m3u8")
+}
+
+/**
+ * True when this source is a terminal muxed progressive fallback (which YouTube caps at 360p)
+ * rather than an adaptive pair or an HLS manifest carrying the full quality ladder.
+ */
+internal fun TrailerPlaybackSource.isLowQualityProgressiveFallback(): Boolean =
+    fallback == null && audioUrl == null && !isHlsManifestStream()

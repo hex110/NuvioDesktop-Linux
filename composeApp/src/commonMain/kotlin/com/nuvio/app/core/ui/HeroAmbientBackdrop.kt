@@ -72,7 +72,7 @@ private const val AmbientBlurDownsampleFactor = 6
 private const val AmbientPreloadTimeoutMs = 1_500L
 private const val AmbientWashMinFadeMs = 120
 private const val AmbientWashMaxFadeMs = 650
-private const val MaxAmbientWashLayers = 4
+private const val MaxAmbientWashLayers = 3
 
 @Stable
 private class AmbientWashLayer(

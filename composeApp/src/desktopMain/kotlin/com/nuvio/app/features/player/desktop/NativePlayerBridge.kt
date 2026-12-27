@@ -364,6 +364,13 @@ internal object NativePlayerBridge {
     external fun initGtkEarly(): Boolean
 
     /**
+     * Asks Windows (`SetProcessWorkingSetSizeEx(-1, -1)`) to move cold private pages out of the
+     * active working set onto the Standby list while Nuvio is minimised or unfocused in the
+     * background, freeing physical RAM for foreground games/renderers.
+     */
+    external fun trimWorkingSet(): Boolean
+
+    /**
      * Whether Windows HDR is on for the monitor [windowHwnd] sits on. False when that monitor
      * cannot be matched, never a guess from another display. See `DesktopHdrUiCompensation`.
      */

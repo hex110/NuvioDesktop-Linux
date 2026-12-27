@@ -104,11 +104,13 @@ internal fun isHdrYouTubeFormat(transferCharacteristics: String?, qualityLabel: 
     transferCharacteristics?.let { "SMPTEST2084" in it || "ARIB_STD_B67" in it } == true ||
         qualityLabel?.contains("HDR", ignoreCase = true) == true
 
-private data class ManifestBestVariant(
+internal data class ManifestBestVariant(
     val url: String,
     val width: Int,
     val height: Int,
     val bandwidth: Long,
+    val audioUrl: String? = null,
+    val extraAudioTracks: List<TrailerAudioTrack> = emptyList(),
 )
 
 internal data class ManifestCandidate(
@@ -119,6 +121,8 @@ internal data class ManifestCandidate(
     val height: Int,
     val bandwidth: Long,
     val width: Int = 0,
+    val selectedAudioUrl: String? = null,
+    val extraAudioTracks: List<TrailerAudioTrack> = emptyList(),
 )
 
 internal data class TrailerRequestResponse(
@@ -753,13 +757,39 @@ class InAppYouTubeExtractor internal constructor(
                 bestManifest = ManifestCandidate(clientKey, priority, manifestUrl, selectedVariantUrl = manifestUrl, height = 0, bandwidth = 0L)
             }
         }
+        val caller = com.nuvio.app.features.music.youTubeCaller()
+        val preferHdr = caller?.preferHdr == true
+        val maxShortSide = caller?.maxShortSide
+        val allAudioTracks = caller?.allAudioTracks == true
         val ladders = when {
             skipLadder -> emptyList()
             // Trailers and music read the ladders one after another, as before; only the YouTube tab reads them at once.
-            com.nuvio.app.features.music.youTubeCaller()?.parallelClients == true -> coroutineScope {
-                manifestUrls.map { (_, _, manifestUrl) -> async { runCatching { parseHlsManifest(manifestUrl) }.getOrNull() } }.awaitAll()
+            caller?.parallelClients == true -> coroutineScope {
+                manifestUrls.map { (_, _, manifestUrl) ->
+                    async {
+                        runCatching {
+                            parseHlsManifest(
+                                manifestUrl = manifestUrl,
+                                preferredHeights = TrailerExtractionPlatform.preferredSeparateVideoHeights,
+                                preferHdr = preferHdr,
+                                maxShortSide = maxShortSide,
+                                allAudioTracks = allAudioTracks,
+                            )
+                        }.getOrNull()
+                    }
+                }.awaitAll()
             }
-            else -> manifestUrls.map { (_, _, manifestUrl) -> runCatching { parseHlsManifest(manifestUrl) }.getOrNull() }
+            else -> manifestUrls.map { (_, _, manifestUrl) ->
+                runCatching {
+                    parseHlsManifest(
+                        manifestUrl = manifestUrl,
+                        preferredHeights = TrailerExtractionPlatform.preferredSeparateVideoHeights,
+                        preferHdr = preferHdr,
+                        maxShortSide = maxShortSide,
+                        allAudioTracks = allAudioTracks,
+                    )
+                }.getOrNull()
+            }
         }
         for ((index, variant) in ladders.withIndex()) {
             val (clientKey, priority, manifestUrl) = manifestUrls[index]
@@ -773,6 +803,8 @@ class InAppYouTubeExtractor internal constructor(
                     height = variant.height,
                     bandwidth = variant.bandwidth,
                     width = variant.width,
+                    selectedAudioUrl = variant.audioUrl,
+                    extraAudioTracks = variant.extraAudioTracks,
                 )
                 if (
                     bestManifest == null ||
@@ -797,14 +829,13 @@ class InAppYouTubeExtractor internal constructor(
             } ?: TrailerResolution.Unavailable(TrailerUnavailableReason.UNKNOWN)
         }
         // Only for whoever asked for it (the YouTube tab's videos): trailers and music keep choosing as before.
-        val preferHdr = com.nuvio.app.features.music.youTubeCaller()?.preferHdr == true
         val bestVideo = pickBestVideoForClient(
             items = adaptiveVideo,
             clientKey = PREFERRED_SEPARATE_CLIENT,
             preferredHeights = TrailerExtractionPlatform.preferredSeparateVideoHeights,
             preferClient = TrailerExtractionPlatform.preferSeparateVideoClient,
             preferHdr = preferHdr,
-            maxShortSide = com.nuvio.app.features.music.youTubeCaller()?.maxShortSide,
+            maxShortSide = maxShortSide,
         )
         // Multi-language uploads (studio trailers, and anything YouTube has auto-dubbed) carry one
         // audio format per language, and the highest-bitrate one was as likely to be a dub as the
@@ -865,7 +896,11 @@ class InAppYouTubeExtractor internal constructor(
                 reliable = reliable,
                 portrait = portrait,
                 // Only beside a separate original track: a manifest or progressive stream has its own audio.
-                extraAudioTracks = if (it.audioUrl != null && it.audioUrl == bestAudio?.url) otherAudioTracks else emptyList(),
+                extraAudioTracks = when {
+                    it.audioUrl != null && it.audioUrl == bestAudio?.url -> otherAudioTracks
+                    it.extraAudioTracks.isNotEmpty() -> it.extraAudioTracks
+                    else -> emptyList()
+                },
             )
             // fork:loudness - what YouTube says the audio's loudness is, kept for the player to plan its gain from.
             StreamLoudnessBook.record(finished.streamUrls(), bestAudio?.loudnessDb ?: playerLoudnessDb)
@@ -960,7 +995,69 @@ class InAppYouTubeExtractor internal constructor(
         return parsed as? JsonObject ?: JsonObject(emptyMap())
     }
 
-    private suspend fun parseHlsManifest(manifestUrl: String): ManifestBestVariant? {
+    /**
+     * True when [url] looks like an HLS master manifest (e.g. YouTube's `/api/manifest/hls_variant/.../index.m3u8`)
+     * rather than an already-narrowed variant media playlist (`/api/manifest/hls_playlist/...`).
+     */
+    internal fun isHlsMasterManifestUrl(url: String): Boolean {
+        val normalized = url.substringBefore('?').substringBefore('#').lowercase()
+        if (!normalized.startsWith("http://") && !normalized.startsWith("https://")) return false
+        if ("/hls_playlist/" in normalized) return false
+        return "/hls_variant/" in normalized || normalized.endsWith(".m3u8")
+    }
+
+    /**
+     * When playback falls back to a YouTube HLS master playlist (which lists 25+ video/audio variants),
+     * FFmpeg's HLS demuxer probes every variant sequentially before `fileLoaded` (taking 6–14s).
+     * Narrowing the master playlist lazily to the single best video variant + its matching audio
+     * rendition hands mpv 2 playlists via `edl://` instead of 27+, cutting startup to ~1s while
+     * keeping the original master manifest as [TrailerPlaybackSource.fallback].
+     */
+    internal suspend fun narrowHlsManifestSource(source: TrailerPlaybackSource): TrailerPlaybackSource {
+        if (source.audioUrl != null || !isHlsMasterManifestUrl(source.videoUrl)) return source
+        val caller = com.nuvio.app.features.music.youTubeCaller()
+        val variant = try {
+            parseHlsManifest(
+                manifestUrl = source.videoUrl,
+                preferredHeights = TrailerExtractionPlatform.preferredSeparateVideoHeights,
+                preferHdr = caller?.preferHdr == true,
+                maxShortSide = caller?.maxShortSide,
+                allAudioTracks = caller?.allAudioTracks == true,
+            )
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            log.w { "Could not narrow HLS master manifest; keeping master playlist: ${error.message}" }
+            null
+        } ?: return source
+
+        if (variant.url == source.videoUrl) return source
+        val shortSide = if (variant.width > 0 && variant.height > 0) minOf(variant.width, variant.height) else variant.height
+        val narrowed = source.copy(
+            videoUrl = variant.url,
+            audioUrl = variant.audioUrl,
+            extraAudioTracks = variant.extraAudioTracks,
+            heightPx = maxOf(source.heightPx, shortSide),
+            fallback = source,
+        )
+        StreamLoudnessBook.lufsFor(source.videoUrl)?.let { lufs ->
+            // Re-index the known loudness under the narrowed variant URLs so gain normalization still hits.
+            StreamLoudnessBook.recordLufs(narrowed.streamUrls(), lufs)
+        }
+        log.i {
+            "Narrowed HLS master manifest to ${variant.width}x${variant.height} " +
+                "(separateAudio=${variant.audioUrl != null}, extraAudio=${variant.extraAudioTracks.size})"
+        }
+        return narrowed
+    }
+
+    private suspend fun parseHlsManifest(
+        manifestUrl: String,
+        preferredHeights: List<Int> = emptyList(),
+        preferHdr: Boolean = false,
+        maxShortSide: Int? = null,
+        allAudioTracks: Boolean = false,
+    ): ManifestBestVariant? {
         val response = performRequest(
             manifestUrl,
             "GET",
@@ -971,14 +1068,76 @@ class InAppYouTubeExtractor internal constructor(
         if (!response.ok) {
             throw IllegalStateException("Failed to fetch HLS manifest (${response.status})")
         }
+        return selectHlsVariantFromMaster(
+            manifestUrl = manifestUrl,
+            body = response.body,
+            preferredHeights = preferredHeights,
+            preferHdr = preferHdr,
+            maxShortSide = maxShortSide,
+            allAudioTracks = allAudioTracks,
+        )
+    }
 
-        val lines = response.body
+    private data class HlsAudioRendition(
+        val groupId: String,
+        val uri: String,
+        val name: String,
+        val language: String,
+        val isDefault: Boolean,
+        val isAutoSelect: Boolean,
+        val isOriginal: Boolean,
+    )
+
+    private data class HlsVideoVariant(
+        val url: String,
+        val width: Int,
+        val height: Int,
+        val shortSide: Int,
+        val fps: Int,
+        val bandwidth: Long,
+        val isHdr: Boolean,
+        val audioGroupId: String?,
+    )
+
+    internal fun selectHlsVariantFromMaster(
+        manifestUrl: String,
+        body: String,
+        preferredHeights: List<Int> = emptyList(),
+        preferHdr: Boolean = false,
+        maxShortSide: Int? = null,
+        allAudioTracks: Boolean = false,
+    ): ManifestBestVariant? {
+        val lines = body
             .lineSequence()
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .toList()
 
-        var bestVariant: ManifestBestVariant? = null
+        val audioByGroup = LinkedHashMap<String, MutableList<HlsAudioRendition>>()
+        var hasAnyAudioMedia = false
+        for (line in lines) {
+            if (!line.startsWith("#EXT-X-MEDIA:")) continue
+            val attrs = parseHlsAttributeList(line)
+            if (!attrs["TYPE"].equals("AUDIO", ignoreCase = true)) continue
+            hasAnyAudioMedia = true
+            val groupId = attrs["GROUP-ID"]?.takeIf { it.isNotBlank() } ?: continue
+            val rawUri = attrs["URI"]?.takeIf { it.isNotBlank() } ?: continue
+            val name = attrs["NAME"].orEmpty()
+            val characteristics = attrs["CHARACTERISTICS"].orEmpty()
+            val rendition = HlsAudioRendition(
+                groupId = groupId,
+                uri = absolutizeUrl(manifestUrl, rawUri),
+                name = name,
+                language = attrs["LANGUAGE"].orEmpty(),
+                isDefault = attrs["DEFAULT"].equals("YES", ignoreCase = true),
+                isAutoSelect = attrs["AUTOSELECT"].equals("YES", ignoreCase = true),
+                isOriginal = name.contains("original", ignoreCase = true) ||
+                    characteristics.contains("original", ignoreCase = true),
+            )
+            audioByGroup.getOrPut(groupId) { mutableListOf() }.add(rendition)
+        }
+
+        val variants = mutableListOf<HlsVideoVariant>()
         for (index in lines.indices) {
             val line = lines[index]
             if (!line.startsWith("#EXT-X-STREAM-INF:")) continue
@@ -987,33 +1146,108 @@ class InAppYouTubeExtractor internal constructor(
             val nextLine = lines.getOrNull(index + 1) ?: continue
             if (nextLine.startsWith("#")) continue
 
-            val resolution = attrs["RESOLUTION"].orEmpty()
-            val (width, height) = parseResolution(resolution)
-            val bandwidth = attrs["BANDWIDTH"]?.toLongOrNull() ?: 0L
+            val variantUrl = absolutizeUrl(manifestUrl, nextLine)
+            // Skip YouTube Premium enhanced-bitrate HLS itag 616, which 403s without Premium.
+            if (isPremiumHlsUrl(variantUrl)) continue
 
-            val candidate = ManifestBestVariant(
-                url = absolutizeUrl(manifestUrl, nextLine),
+            val (width, height) = parseResolution(attrs["RESOLUTION"].orEmpty())
+            val shortSide = if (width > 0 && height > 0) minOf(width, height) else height
+            val fps = attrs["FRAME-RATE"]?.toDoubleOrNull()?.toInt() ?: 0
+            val bandwidth = attrs["BANDWIDTH"]?.toLongOrNull() ?: 0L
+            val audioGroupId = attrs["AUDIO"]?.takeIf { it.isNotBlank() }
+            // Never pick a video-only variant whose audio group has no resolvable URI.
+            if (audioGroupId != null && audioByGroup[audioGroupId].isNullOrEmpty()) continue
+            if (audioGroupId == null && hasAnyAudioMedia) continue
+
+            val videoRange = attrs["VIDEO-RANGE"].orEmpty().uppercase()
+            val codecs = attrs["CODECS"].orEmpty().lowercase()
+            val isHdr = videoRange == "PQ" ||
+                videoRange == "HLG" ||
+                codecs.contains("vp09.02") ||
+                codecs.contains("hvc1.2") ||
+                (codecs.startsWith("av01.") && codecs.contains(".10"))
+
+            variants += HlsVideoVariant(
+                url = variantUrl,
                 width = width,
                 height = height,
+                shortSide = shortSide,
+                fps = fps,
                 bandwidth = bandwidth,
+                isHdr = isHdr,
+                audioGroupId = audioGroupId,
             )
-
-            if (
-                bestVariant == null ||
-                candidate.height > bestVariant.height ||
-                (candidate.height == bestVariant.height && candidate.bandwidth > bestVariant.bandwidth) ||
-                (
-                    candidate.height == bestVariant.height &&
-                        candidate.bandwidth == bestVariant.bandwidth &&
-                        candidate.width > bestVariant.width
-                    )
-            ) {
-                bestVariant = candidate
-            }
         }
 
-        return bestVariant
+        if (variants.isEmpty()) return null
+
+        val cappedPool = if (maxShortSide != null && maxShortSide > 0) {
+            variants.filter { it.shortSide in 1..maxShortSide }
+                .ifEmpty {
+                    val smallest = variants.filter { it.shortSide > 0 }.minOfOrNull { it.shortSide }
+                    if (smallest != null) variants.filter { it.shortSide == smallest } else variants
+                }
+        } else {
+            variants
+        }
+
+        val rangePool = if (preferHdr) {
+            cappedPool
+        } else {
+            cappedPool.filterNot { it.isHdr }.ifEmpty { cappedPool }
+        }
+
+        val heightPool = preferredHeights
+            .asSequence()
+            .filter { maxShortSide == null || maxShortSide <= 0 || it <= maxShortSide }
+            .map { preferred -> rangePool.filter { it.shortSide == preferred } }
+            .firstOrNull { it.isNotEmpty() }
+            ?: rangePool
+
+        val bestVideo = heightPool.sortedWith(
+            compareByDescending<HlsVideoVariant> { it.shortSide }
+                .thenByDescending { if (preferHdr && it.isHdr) 1 else 0 }
+                .thenByDescending { it.fps }
+                .thenByDescending { it.bandwidth }
+                .thenByDescending { it.width },
+        ).first()
+
+        val groupRenditions = bestVideo.audioGroupId?.let { audioByGroup[it] }.orEmpty()
+        val primaryAudio = groupRenditions.firstOrNull { it.isOriginal }
+            ?: groupRenditions.firstOrNull { it.isDefault }
+            ?: groupRenditions.firstOrNull { it.isAutoSelect }
+            ?: groupRenditions.firstOrNull()
+
+        val extras = if (allAudioTracks && primaryAudio != null && groupRenditions.size > 1) {
+            groupRenditions
+                .asSequence()
+                .filter { it.uri != primaryAudio.uri }
+                .distinctBy { it.language.lowercase().ifBlank { it.name.lowercase() } to it.name.lowercase() }
+                .map { rendition ->
+                    TrailerAudioTrack(
+                        url = rendition.uri,
+                        language = rendition.language.substringBefore('-').lowercase(),
+                        title = rendition.name.ifBlank { rendition.language },
+                    )
+                }
+                .sortedBy { it.title }
+                .toList()
+        } else {
+            emptyList()
+        }
+
+        return ManifestBestVariant(
+            url = bestVideo.url,
+            width = bestVideo.width,
+            height = bestVideo.height,
+            bandwidth = bestVideo.bandwidth,
+            audioUrl = primaryAudio?.uri,
+            extraAudioTracks = extras,
+        )
     }
+
+    private fun isPremiumHlsUrl(url: String): Boolean =
+        PREMIUM_ITAGS.any { itag -> "/itag/$itag/" in url || "itag=$itag" in url }
 
     private fun extractVideoId(input: String): String? {
         val trimmed = input.trim()

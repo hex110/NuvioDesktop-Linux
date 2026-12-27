@@ -1,6 +1,6 @@
 package com.nuvio.app.features.usenet
 
-import com.nuvio.app.core.build.AppVersionConfig
+import com.nuvio.app.core.build.appUserAgent
 import com.nuvio.app.features.profiles.ProfileRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -9,7 +9,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /** How Nuvio names itself to indexers and NZB servers when the user picks it; follows every update. */
-internal val NUVIO_USER_AGENT = "Nuvio/${AppVersionConfig.VERSION_NAME.ifBlank { "dev" }}"
+internal val NUVIO_USER_AGENT: String
+    get() = appUserAgent
 
 internal const val USER_AGENT = "User-Agent"
 

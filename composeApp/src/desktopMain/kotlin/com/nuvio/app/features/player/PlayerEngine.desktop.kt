@@ -232,7 +232,12 @@ private fun NativePlayerSurface(
             // the page stays in sight and only the box is dark, the surface being black until a frame
             // comes. A hand-over's shield goes once the page has had a frame to draw.
             DesktopPlayerLaunchShield.hideAfter()
-        } else {
+        } else if (!hostFirstFullSizePaintComplete.value) {
+            // Only shield the initial NativePlayerHost mount before its first full-size black paint.
+            // On an in-place source switch (same NativePlayerHost, already painted black, and usually
+            // reused via replaceSource), popping an opaque AWT JWindow over live DirectComposition
+            // WebView2 + D3D11 mpv surfaces blacks out the Sources sheet/opening cover and causes
+            // 1-2 px DWM bleed-through slivers until playbackRestart.
             DesktopPlayerLaunchShield.showForActiveWindow()
         }
     }
@@ -302,16 +307,18 @@ private fun NativePlayerSurface(
             host.onFirstPaint = null
             host.onFirstFullSizePaint = null
             DesktopPlayerLaunchShield.hide()
+            com.nuvio.app.features.player.desktop.DesktopIdleHeapTrim.notePlaybackClosed()
         }
     }
 
     // The attach below waits on a full-size paint. If Windows never sends one (seen on re-entering
     // the player: 17s stall until a focus change exposed the window), stop waiting once the surface
-    // is on screen at full size.
+    // is on screen at full size. Poll every 25ms (just 4 field reads) instead of 250ms so a missed
+    // AWT paint event never adds a quarter-second stall before attach.
     LaunchedEffect(host, hostFirstFullSizePaintComplete.value) {
         if (hostFirstFullSizePaintComplete.value) return@LaunchedEffect
         while (true) {
-            delay(250L)
+            delay(25L)
             if (host.notifyFullSizeIfReady()) {
                 PlaybackStartTrace.markStartupDetail("surfacePaint:fallback")
                 return@LaunchedEffect
@@ -376,20 +383,13 @@ private fun NativePlayerSurface(
                     // native pre-roll transaction to the normal runtime profile owner.
                     videoPipelineReady.value = true
                     PlaybackStartTrace.complete("playbackRestart")
-                    // Take the launch shield down as soon as there is a real frame behind it.
-                    // showForActiveWindow() re-arms a 3s fallback on every source change, but its
-                    // only early dismissal hangs off host.onFirstFullSizePaint, which fires once
-                    // per canvas peer — and an in-place source switch (next episode, source change)
-                    // reuses the same NativePlayerHost, so the canvas is never removed and that
-                    // callback never fires again. The shield then sat black over a playing file for
-                    // the full 3 seconds: audio running, frames rendering underneath, nothing
-                    // visible. This event is the frame-accurate signal the fallback was standing in
-                    // for. Harmless on a first load, where both paths simply restart the same timer.
+                    // Take the launch shield down if it is still up (first load or a route handoff).
                     DesktopPlayerLaunchShield.hideAfter()
                     // Attribute the frame to the attempt that issued the attach, not to whatever
                     // attempt is current: the controller drops events from superseded handles, so
                     // this restart can only have come from the most recent attach.
                     startedAttemptId.value = attachedAttemptId.value
+                    com.nuvio.app.features.player.desktop.DesktopIdleHeapTrim.notePlaybackFirstFrameRendered()
                     latestOnPlayerControlsEvent.value(type, value)
                     true
                 } else {
@@ -1354,6 +1354,7 @@ private fun NativePlayerSurface(
     }
 
     LaunchedEffect(playbackAttemptId, sourceUrl) {
+        com.nuvio.app.features.player.desktop.DesktopIdleHeapTrim.notePlaybackOpening()
         nativeSvpActive.value = false
         videoIsHdr.value = null
         videoVsrScale.value = null
@@ -1361,6 +1362,21 @@ private fun NativePlayerSurface(
         displayHdrEnabled.value = null
         // Note: the anime session override deliberately survives source changes — a forced preset
         // should carry across binged episodes and only reset when the player closes.
+    }
+
+    // When mpv opens with `start=<sec>` (e.g. resuming a Usenet stream), FILE_LOADED can fire
+    // before the first frame decodes, leaving videoIsHdr == null for a moment. Running a full
+    // profile pass with RTX True HDR / VSR enabled while isHdr is unknown clears vf="", compiles
+    // shaders for SDR/no-VPP, and then tears down and rebuilds the D3D11 pipeline (+865 ms) the
+    // moment videoParams arrives. Wait briefly for videoParams before running the first pass.
+    val hdrDetectWaitExpired = remember(playbackAttemptId, sourceUrl) { mutableStateOf(false) }
+    LaunchedEffect(playbackAttemptId, sourceUrl, videoProfileRefreshToken.intValue, videoIsHdr.value) {
+        if (videoProfileRefreshToken.intValue <= 0 || videoIsHdr.value != null) {
+            hdrDetectWaitExpired.value = false
+            return@LaunchedEffect
+        }
+        delay(2_500L)
+        hdrDetectWaitExpired.value = true
     }
 
     LaunchedEffect(controller, playbackAttemptId, sourceUrl, isAnimeContent) {
@@ -1383,7 +1399,7 @@ private fun NativePlayerSurface(
                     pipelineReady = videoPipelineReady.value,
                     svpActive = nativeSvpActive.value,
                     startupProfileRequested = svpStartupProfileAcknowledgementPending.value,
-                )
+                ) to hdrDetectWaitExpired.value
             },
             // The subtitle style lives in the same settings state but plays no part in the video
             // profile. Left in, every click in the subtitle Style tab re-ran the whole profile
@@ -1393,8 +1409,11 @@ private fun NativePlayerSurface(
                 .map { it.copy(subtitleStyle = SubtitleStyleState.DEFAULT) }
                 .distinctUntilChanged(),
             NvidiaRtxDriverState.settings,
-        ) { videoState, settings, driver -> Triple(videoState, settings, driver) }
-            .collect { (videoState, settings, driver) ->
+        ) { (videoState, hdrWaitExpired), settings, driver ->
+            Triple(videoState to hdrWaitExpired, settings, driver)
+        }
+            .collect { (videoAndWait, settings, driver) ->
+                val (videoState, hdrWaitExpired) = videoAndWait
                 // Native code owns hwdec/vf from FILE_LOADED until the initial VapourSynth graph
                 // has produced a real runtime-ready signal. Applying the ordinary profile in
                 // this interval can otherwise replace d3d11va-copy with d3d11va and clear vf,
@@ -1423,6 +1442,14 @@ private fun NativePlayerSurface(
                 val vsrScale = videoState.vsrScale
                 val fileLoaded = videoState.refreshToken > 0
                 if (!fileLoaded) return@collect
+                val awaitingRtxHdrDetection = isHdr == null &&
+                    !hdrWaitExpired &&
+                    startedAttemptId.value != playbackAttemptId &&
+                    (
+                        (settings.effectiveRtxTrueHdrEnabled && driver.trueHdrEnabled != false && videoState.displayHdr != false) ||
+                            (settings.effectiveRtxVsrEnabled && driver.superResolutionEnabled != false && (vsrScale == null || vsrScale > 1.01))
+                        )
+                if (awaitingRtxHdrDetection) return@collect
                 System.out.println(
                     "Desktop video profile: detectedHdr=${isHdr ?: "unknown"}, " +
                         "hdrMode=${settings.desktopHdrMode.name}, colorProfile=${settings.desktopColorProfile.name}, " +

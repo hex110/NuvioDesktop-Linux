@@ -2841,10 +2841,9 @@ JNIEXPORT jint JNICALL NP(pollGamepads)(JNIEnv *, jobject, jint, jintArray) { re
 // no portable equivalent on Wayland (XScreenSaver only sees XWayland clients).
 JNIEXPORT jlong JNICALL NP(systemIdleMs)(JNIEnv *, jobject) { return -1; }
 
-// Whether the foreground window is ours (Windows GetForegroundWindow). Only
-// consulted while systemIdleMs works, which on Linux it never does, so this is
-// unreachable in practice; true matches the "assume focused" behaviour of
-// every build before 1.15.0.
+// Whether the foreground window is ours (Windows GetForegroundWindow). There is
+// no portable equivalent on Wayland. Always true: DesktopForegroundWatcher pauses
+// Home trailers and trims the artwork caches (Umbra 2026-12-23) when this is false.
 JNIEXPORT jboolean JNICALL NP(isForegroundProcess)(JNIEnv *, jobject) { return JNI_TRUE; }
 
 // --- deferred: real features, not yet ported ---
@@ -2989,6 +2988,9 @@ JNIEXPORT jboolean JNICALL NP(demuxerCacheBytes)(JNIEnv *env, jobject, jlong han
 
 // Process memory breakdown, another process's private working set and the loaded-DLL list are
 // Windows (PSAPI / toolhelp) figures for the memory overlay; "unknown" here.
+// Windows working-set trim while hidden (Umbra 2026-12-23). The kernel reclaims cold pages itself;
+// false skips the before/after log line.
+JNIEXPORT jboolean JNICALL NP(trimWorkingSet)(JNIEnv *, jobject) { return JNI_FALSE; }
 JNIEXPORT jboolean JNICALL NP(processMemoryBreakdown)(JNIEnv *, jobject, jlongArray) { return JNI_FALSE; }
 JNIEXPORT jlong JNICALL NP(processPrivateWorkingSet)(JNIEnv *, jobject, jlong) { return -1; }
 JNIEXPORT jstring JNICALL NP(loadedModuleNames)(JNIEnv *env, jobject) { return env->NewStringUTF(""); }

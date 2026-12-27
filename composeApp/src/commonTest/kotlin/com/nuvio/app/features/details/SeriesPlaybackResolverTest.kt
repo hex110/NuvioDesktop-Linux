@@ -6,6 +6,7 @@ import com.nuvio.app.features.watching.domain.WatchingContentRef
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 class SeriesPlaybackResolverTest {
     @Test
@@ -276,6 +277,69 @@ class SeriesPlaybackResolverTest {
         )
 
         assertEquals(null, action)
+    }
+
+    @Test
+    fun seriesPrimaryAction_prefers_resume_when_watched_item_at_earlier_episode() {
+        val meta = MetaDetails(
+            id = "show",
+            type = "series",
+            name = "Show",
+            videos = listOf(
+                MetaVideo(id = "s2e1", title = "S2E1", season = 2, episode = 1, released = "2026-02-01"),
+                MetaVideo(id = "s2e2", title = "S2E2", season = 2, episode = 2, released = "2026-02-08"),
+                MetaVideo(id = "s2e3", title = "S2E3", season = 2, episode = 3, released = "2026-02-15"),
+                MetaVideo(id = "s2e4", title = "S2E4", season = 2, episode = 4, released = "2026-02-22"),
+                MetaVideo(id = "s2e5", title = "S2E5", season = 2, episode = 5, released = "2026-03-01"),
+            ),
+        )
+        val entries = listOf(
+            WatchProgressEntry(
+                contentType = "series",
+                parentMetaId = "show",
+                parentMetaType = "series",
+                videoId = "show:2:4",
+                title = "Show",
+                seasonNumber = 2,
+                episodeNumber = 4,
+                lastPositionMs = 15_000L,
+                durationMs = 2_400_000L,
+                lastUpdatedEpochMs = 100L,
+                isCompleted = false,
+            ),
+        )
+        val watched = listOf(
+            WatchedItem(
+                id = "show",
+                type = "series",
+                name = "S2E2",
+                season = 2,
+                episode = 2,
+                markedAtEpochMs = 300L,
+            ),
+        )
+
+        val resumeAction = meta.seriesPrimaryAction(
+            entries = entries,
+            watchedItems = watched,
+            todayIsoDate = "2026-03-30",
+            preferFurthestEpisode = true,
+        )
+        assertNotNull(resumeAction)
+        assertEquals("Resume S2E4", resumeAction.label)
+        assertEquals("show:2:4", resumeAction.videoId)
+        assertEquals(15_000L, resumeAction.resumePositionMs)
+
+        val nextUpAction = meta.seriesPrimaryAction(
+            entries = entries,
+            watchedItems = watched,
+            todayIsoDate = "2026-03-30",
+            preferFurthestEpisode = false,
+        )
+        assertNotNull(nextUpAction)
+        assertEquals("Up Next • S2E3", nextUpAction.label)
+        assertEquals("show:2:3", nextUpAction.videoId)
+        assertNull(nextUpAction.resumePositionMs)
     }
 
     private fun threeEpisodeShow() = MetaDetails(

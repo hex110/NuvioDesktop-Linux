@@ -62,6 +62,27 @@ internal object MdbListHistoryWriter : TrackingHistoryWriter {
         // The watched cache is keyed on `/sync/last_activities`; drop it so the next read reflects
         // this write immediately instead of waiting for the remote stamp to move.
         MdbListSyncRepository.clearLocalState()
+        if (endpoint == "/sync/watched") {
+            // MDBList deletes the resume point of items marked watched. Drop covered paused
+            // sessions locally so marking unwatched before the next sync cannot resurrect them,
+            // and refetch playback.
+            val removedAny = MdbListProgressRepository.dropSessionsCoveredByWatched(
+                movieIds = resolved
+                    .filterIsInstance<HistoryEntry.Title>()
+                    .filter { it.kind == TrackingMediaKind.MOVIE }
+                    .map(HistoryEntry.Title::ids),
+                showIds = resolved
+                    .filterIsInstance<HistoryEntry.Title>()
+                    .filter { it.kind != TrackingMediaKind.MOVIE }
+                    .map(HistoryEntry.Title::ids),
+                episodes = resolved
+                    .filterIsInstance<HistoryEntry.Episode>()
+                    .map { MdbListScrobbleItem.Episode(it.ids, it.season, it.episode) },
+            )
+            if (removedAny) {
+                MdbListProgressRepository.refreshAsync()
+            }
+        }
         return TrackingMutationResult(
             attemptedCount = media.size,
             notFoundCount = media.size - resolved.size,

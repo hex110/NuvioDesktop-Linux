@@ -69,7 +69,6 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
-import kotlinx.coroutines.runBlocking
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
@@ -130,13 +129,13 @@ data class AppUpdaterUiState(
     /** The offered build is the other channel's, not a newer version of this one. */
     val isChannelSwitch: Boolean = false,
     val isDownloading: Boolean = false,
+    /** The update is being applied; on Linux, the package manager is running behind the password prompt. */
+    val isInstalling: Boolean = false,
     val downloadProgress: Float? = null,
     val downloadedApkPath: String? = null,
     val showDialog: Boolean = false,
     val showUnknownSourcesDialog: Boolean = false,
     val errorMessage: String? = null,
-    /** Linux: the package manager is running behind the password prompt. */
-    val isInstalling: Boolean = false,
     /** Linux: the in-app install failed, so the dialog offers the install command instead. */
     val linuxInstallFailed: Boolean = false,
     /** What the offered update will really download (just the changed files), when that is less than the whole archive. */
@@ -180,9 +179,7 @@ private val appUpdaterJson = Json {
     isLenient = true
 }
 
-private class NoChannelReleaseException : IllegalStateException(
-    runBlocking { getString(Res.string.updates_no_channel_release) },
-)
+private class NoChannelReleaseException(message: String) : IllegalStateException(message)
 
 private object VersionUtils {
     fun normalize(raw: String?): String {
@@ -225,7 +222,8 @@ private object VersionUtils {
 
 private object AppUpdaterRepository {
     suspend fun getLatestChannelUpdate(channel: UpdateChannel): Result<AppUpdate> = runCatching {
-        val release = fetchChannelRelease(channel) ?: throw NoChannelReleaseException()
+        val release = fetchChannelRelease(channel)
+            ?: throw NoChannelReleaseException(getString(Res.string.updates_no_channel_release))
 
         val tag = release.tagName?.takeIf { it.isNotBlank() }
             ?: release.name?.takeIf { it.isNotBlank() }
@@ -355,6 +353,7 @@ internal object UpdateAvailability {
             // installing. Without this, a nightly user could never get back.
             UpdateChannel.Stable ->
                 installedNightlyId != null ||
+                    runningBuild?.isNightly == true ||
                     VersionUtils.isRemoteNewer(update.tag, localVersion)
         }
 
@@ -369,7 +368,7 @@ internal object UpdateAvailability {
             // packaged for this one, so an offer moving it forward is an ordinary nightly update.
             UpdateChannel.Nightly ->
                 installedNightlyId == null && runningBuild?.isNightly != true
-            UpdateChannel.Stable -> installedNightlyId != null
+            UpdateChannel.Stable -> installedNightlyId != null || runningBuild?.isNightly == true
         }
 
     /**
@@ -477,6 +476,8 @@ class AppUpdaterController internal constructor(
             }
             return
         }
+        val current = _uiState.value
+        if (current.isDownloading || current.isInstalling) return
 
         scope.launch {
             _uiState.update { state ->
@@ -505,7 +506,16 @@ class AppUpdaterController internal constructor(
                     ?.let { until -> Clock.System.now().toEpochMilliseconds() < until } == true
                 val shouldShowDialog = force || (remoteNewer && !ignored && !snoozed)
 
+                var ignoredBecauseBusy = false
                 _uiState.update { state ->
+                    if (state.isDownloading || state.isInstalling) {
+                        ignoredBecauseBusy = true
+                        return@update state
+                    }
+                    val sameDownloadTarget = state.update?.assetUrl == update.assetUrl && (
+                        (!update.assetSha256.isNullOrBlank() && state.update?.assetSha256 == update.assetSha256) ||
+                            (!update.buildId.isNullOrBlank() && state.update?.buildId == update.buildId)
+                        )
                     state.copy(
                         isChecking = false,
                         update = update.takeIf { remoteNewer },
@@ -514,13 +524,15 @@ class AppUpdaterController internal constructor(
                         isChannelSwitch = remoteNewer &&
                             UpdateAvailability.isChannelSwitch(update, installedNightlyId, runningBuild),
                         isDownloading = false,
+                        isInstalling = false,
                         downloadProgress = null,
-                        downloadedApkPath = state.downloadedApkPath.takeIf { remoteNewer },
+                        downloadedApkPath = state.downloadedApkPath.takeIf { remoteNewer && sameDownloadTarget },
                         showDialog = shouldShowDialog,
                         showUnknownSourcesDialog = false,
                         errorMessage = null,
                     )
                 }
+                if (ignoredBecauseBusy) return@onSuccess
 
                 if (remoteNewer) {
                     scope.launch {
@@ -535,10 +547,16 @@ class AppUpdaterController internal constructor(
                     NuvioToastController.show(getString(Res.string.updates_latest_version))
                 }
             }.onFailure { error ->
+                var ignoredBecauseBusy = false
                 _uiState.update { state ->
+                    if (state.isDownloading || state.isInstalling) {
+                        ignoredBecauseBusy = true
+                        return@update state
+                    }
                     state.copy(
                         isChecking = false,
                         isDownloading = false,
+                        isInstalling = false,
                         downloadProgress = null,
                         downloadedApkPath = null,
                         update = null,
@@ -553,6 +571,7 @@ class AppUpdaterController internal constructor(
                         },
                     )
                 }
+                if (ignoredBecauseBusy) return@onFailure
 
                 if (showNoUpdateFeedback || error is NoChannelReleaseException) {
                     NuvioToastController.show(error.message ?: getString(Res.string.updates_check_failed))
@@ -568,6 +587,8 @@ class AppUpdaterController internal constructor(
             }
             return
         }
+        val current = _uiState.value
+        if (current.isDownloading || current.isInstalling) return
 
         scope.launch {
             _uiState.update { state ->
@@ -589,6 +610,11 @@ class AppUpdaterController internal constructor(
                     runningBuild = runningBuild,
                 )
                 _uiState.update { state ->
+                    if (state.isDownloading || state.isInstalling) return@update state
+                    val sameDownloadTarget = state.update?.assetUrl == update.assetUrl && (
+                        (!update.assetSha256.isNullOrBlank() && state.update?.assetSha256 == update.assetSha256) ||
+                            (!update.buildId.isNullOrBlank() && state.update?.buildId == update.buildId)
+                        )
                     state.copy(
                         isChecking = false,
                         update = update,
@@ -596,8 +622,9 @@ class AppUpdaterController internal constructor(
                         isChannelSwitch = remoteNewer &&
                             UpdateAvailability.isChannelSwitch(update, installedNightlyId, runningBuild),
                         isDownloading = false,
+                        isInstalling = false,
                         downloadProgress = null,
-                        downloadedApkPath = state.downloadedApkPath.takeIf { remoteNewer },
+                        downloadedApkPath = state.downloadedApkPath.takeIf { remoteNewer && sameDownloadTarget },
                         showDialog = true,
                         showUnknownSourcesDialog = false,
                         errorMessage = null,
@@ -605,9 +632,11 @@ class AppUpdaterController internal constructor(
                 }
             }.onFailure { error ->
                 _uiState.update { state ->
+                    if (state.isDownloading || state.isInstalling) return@update state
                     state.copy(
                         isChecking = false,
                         isDownloading = false,
+                        isInstalling = false,
                         downloadProgress = null,
                         downloadedApkPath = null,
                         update = null,
@@ -624,6 +653,7 @@ class AppUpdaterController internal constructor(
 
     fun dismissDialog() {
         _uiState.update { state ->
+            if (state.isDownloading || state.isInstalling) return@update state
             state.copy(
                 showDialog = false,
                 showUnknownSourcesDialog = false,
@@ -652,21 +682,26 @@ class AppUpdaterController internal constructor(
     }
 
     fun downloadUpdate() {
-        val update = _uiState.value.update ?: return
+        var targetUpdate: AppUpdate? = null
+        _uiState.update { state ->
+            if (state.isDownloading || state.isInstalling) return@update state
+            val update = state.update ?: return@update state
+            targetUpdate = update
+            state.copy(
+                isDownloading = true,
+                isInstalling = false,
+                downloadProgress = 0f,
+                errorMessage = null,
+            )
+        }
+        val update = targetUpdate ?: return
 
         scope.launch {
-            _uiState.update { state ->
-                state.copy(
-                    isDownloading = true,
-                    downloadProgress = 0f,
-                    errorMessage = null,
-                )
-            }
-
             AppUpdaterPlatform.downloadApk(
                 assetUrl = update.assetUrl,
                 assetName = update.assetName,
                 expectedSha256 = update.assetSha256,
+                expectedSizeBytes = update.assetSizeBytes,
             ) { downloadedBytes, totalBytes ->
                 val progress = if (totalBytes != null && totalBytes > 0L) {
                     (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -688,6 +723,7 @@ class AppUpdaterController internal constructor(
                 _uiState.update { state ->
                     state.copy(
                         isDownloading = false,
+                        isInstalling = false,
                         downloadProgress = null,
                         downloadedApkPath = null,
                         linuxInstallFailed = AppUpdaterPlatform.isLinux,
@@ -700,7 +736,9 @@ class AppUpdaterController internal constructor(
     }
 
     fun installDownloadedUpdate() {
-        val apkPath = _uiState.value.downloadedApkPath ?: return
+        val current = _uiState.value
+        if (current.isDownloading || current.isInstalling) return
+        val apkPath = current.downloadedApkPath ?: return
         if (AppUpdaterPlatform.isLinux) {
             installLinuxPackage(apkPath)
             return
@@ -710,33 +748,49 @@ class AppUpdaterController internal constructor(
             return
         }
 
-        val update = _uiState.value.update
-        AppUpdaterPlatform.installDownloadedApk(apkPath).onSuccess { outcome ->
-            if (update != null) {
-                when (outcome) {
-                    UpdateInstallOutcome.RESTARTING -> recordInstalledBuild(update)
+        val update = current.update
+        _uiState.update { state ->
+            state.copy(
+                isInstalling = true,
+                errorMessage = null,
+            )
+        }
+        scope.launch {
+            AppUpdaterPlatform.installDownloadedApk(
+                path = apkPath,
+                onBeforeRestart = {
+                    if (update != null) recordInstalledBuild(update)
+                },
+            ).onSuccess { outcome ->
+                if (update != null && outcome == UpdateInstallOutcome.REVEALED && update.channel == UpdateChannel.Nightly) {
                     // Nothing is installed yet — the verified archive is merely sitting in Explorer
                     // waiting to be extracted, and we never learn whether it was. Recording it as
                     // installed would strand the user with no further prompts. Stable can simply be
                     // asked again next launch, because its version comparison self-corrects either
                     // way; a nightly cannot, so mark that one ignored: the auto-check stops nagging
                     // about a build already in hand, while a manual check still offers it.
-                    UpdateInstallOutcome.REVEALED -> if (update.channel == UpdateChannel.Nightly) {
-                        AppUpdaterPlatform.setIgnoredTag(update.ignoreKey())
-                    }
+                    AppUpdaterPlatform.setIgnoredTag(update.ignoreKey())
                 }
-            }
-            _uiState.update { state -> state.copy(showUnknownSourcesDialog = false) }
-            if (outcome == UpdateInstallOutcome.RESTARTING) {
-                scope.launch {
+                _uiState.update { state ->
+                    state.copy(
+                        // Keep isInstalling=true while restarting so the button cannot be clicked
+                        // a second time during the pre-exit grace window.
+                        isInstalling = outcome == UpdateInstallOutcome.RESTARTING,
+                        showUnknownSourcesDialog = false,
+                    )
+                }
+                if (outcome == UpdateInstallOutcome.RESTARTING) {
                     NuvioToastController.show(getString(Res.string.updates_restarting))
                 }
-            }
-        }.onFailure { error ->
-            scope.launch {
+            }.onFailure { error ->
                 val fallbackMessage = error.message ?: getString(Res.string.updates_install_failed)
                 _uiState.update { state ->
                     state.copy(
+                        isInstalling = false,
+                        // Clear downloadedApkPath so clicking the primary button retries a fresh
+                        // download (e.g. falling back from a failed delta to the full zip).
+                        downloadedApkPath = null,
+                        downloadProgress = null,
                         errorMessage = fallbackMessage,
                         showDialog = true,
                     )
@@ -785,12 +839,14 @@ class AppUpdaterController internal constructor(
      * nightly user be treated as a stable user again.
      */
     private fun recordInstalledBuild(update: AppUpdate) {
+        // Clear ignored/snoozed BEFORE setInstalledNightlyBuild() so its synchronous store.flush()
+        // persists all three keys atomically before the detached updater helper schedules exit.
+        AppUpdaterPlatform.setIgnoredTag(null)
+        AppUpdaterPlatform.setSnoozedUntilMs(null)
         val nightly = update.buildId
             ?.takeIf { update.channel == UpdateChannel.Nightly }
             ?.let { InstalledNightlyBuild(id = it, publishedAt = update.publishedAt) }
         AppUpdaterPlatform.setInstalledNightlyBuild(nightly)
-        AppUpdaterPlatform.setIgnoredTag(null)
-        AppUpdaterPlatform.setSnoozedUntilMs(null)
     }
 
     companion object {
@@ -855,7 +911,8 @@ fun AppUpdaterHost(
     val linuxBusy = state.isDownloading || state.isInstalling
     var snoozeOptionsOpen by remember { mutableStateOf(false) }
     val showPrimaryAction =
-        state.showUnknownSourcesDialog || state.isDownloading || state.downloadedApkPath != null || state.isUpdateAvailable
+        state.showUnknownSourcesDialog || state.isDownloading || state.isInstalling ||
+            state.downloadedApkPath != null || state.isUpdateAvailable
 
     // Deliberately Dialog rather than BasicAlertDialog, for the same reason NuvioModalDialog is:
     // BasicAlertDialog wraps its content in a Box carrying Material's own sizeIn(maxWidth =
@@ -911,6 +968,9 @@ fun AppUpdaterHost(
                     Text(
                         text = when {
                             state.showUnknownSourcesDialog -> stringResource(Res.string.updates_message_allow_installs)
+                            // On Linux the package manager is still running here, behind its password prompt.
+                            state.isInstalling && AppUpdaterPlatform.isLinux -> stringResource(Res.string.updates_message_installing)
+                            state.isInstalling -> stringResource(Res.string.updates_restarting)
                             state.isDownloading -> stringResource(Res.string.updates_message_downloading)
                             state.downloadedApkPath != null &&
                                 state.update?.assetName?.endsWith(".zip", ignoreCase = true) == true ->
@@ -919,7 +979,6 @@ fun AppUpdaterHost(
                                 Res.string.updates_message_switch_build,
                                 updateChannelLabel(state.update?.channel ?: UpdateChannel.Stable),
                             )
-                            state.isInstalling -> stringResource(Res.string.updates_message_installing)
                             state.isUpdateAvailable && AppUpdaterPlatform.isLinux -> stringResource(
                                 when {
                                     linuxOneClick -> Res.string.updates_message_linux_one_click
@@ -1041,7 +1100,7 @@ fun AppUpdaterHost(
 
                 UpdaterHairline()
 
-                if (snoozeOptionsOpen && state.isUpdateAvailable && !state.isDownloading) {
+                if (snoozeOptionsOpen && state.isUpdateAvailable && !state.isDownloading && !state.isInstalling) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
@@ -1093,7 +1152,11 @@ fun AppUpdaterHost(
                         enabled = !linuxBusy,
                     ) {
                         Text(
-                            if (state.isDownloading) {
+                            if (state.isInstalling && AppUpdaterPlatform.isLinux) {
+                                stringResource(Res.string.updates_message_installing_short)
+                            } else if (state.isInstalling) {
+                                stringResource(Res.string.updates_restarting)
+                            } else if (state.isDownloading) {
                                 stringResource(Res.string.updates_message_downloading)
                             } else if (showPrimaryAction) {
                                 stringResource(Res.string.action_later)
@@ -1131,7 +1194,9 @@ fun AppUpdaterHost(
                                     else -> controller.downloadUpdate()
                                 }
                             },
-                            enabled = if (AppUpdaterPlatform.isLinux) {
+                            enabled = if (state.isInstalling) {
+                                false
+                            } else if (AppUpdaterPlatform.isLinux) {
                                 state.isUpdateAvailable && !linuxBusy
                             } else if (state.showUnknownSourcesDialog || state.downloadedApkPath != null) {
                                 true
@@ -1150,6 +1215,7 @@ fun AppUpdaterHost(
                                             else -> Res.string.updates_view_release
                                         },
                                     )
+                                    state.isInstalling -> stringResource(Res.string.updates_restarting)
                                     state.showUnknownSourcesDialog -> stringResource(Res.string.action_continue)
                                     state.downloadedApkPath != null &&
                                         state.update?.assetName?.endsWith(".zip", ignoreCase = true) == true ->

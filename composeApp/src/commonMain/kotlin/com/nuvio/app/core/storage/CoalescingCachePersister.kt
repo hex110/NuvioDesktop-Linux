@@ -62,8 +62,14 @@ internal class CoalescingCachePersister(
     private val log = Logger.withTag("CachePersist")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateMutex = Mutex()
+    private val persistMutex = Mutex()
     private var scheduled: Job? = null
-    private var dirty = false
+    private val dirty = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** True from [schedule] until any queued write finishes; used to avoid evicting unwritten state. */
+    @Volatile
+    var hasPendingWrite: Boolean = false
+        private set
 
     /**
      * Records that the cache changed and makes sure a write is coming.
@@ -73,6 +79,10 @@ internal class CoalescingCachePersister(
      * point at which the cache is known to be dirty.
      */
     fun schedule() {
+        // Set dirty synchronously BEFORE launching so an immediate flush() or idle eviction can
+        // never observe dirty == false and drop this write.
+        dirty.set(true)
+        hasPendingWrite = true
         scope.launch {
             if (!registered) {
                 registryMutex.withLock {
@@ -83,7 +93,8 @@ internal class CoalescingCachePersister(
                 }
             }
             stateMutex.withLock {
-                dirty = true
+                if (!dirty.get()) return@withLock
+                hasPendingWrite = true
                 if (scheduled != null) return@withLock
                 scheduled = scope.launch {
                     delay(writeDelayMs)
@@ -107,23 +118,39 @@ internal class CoalescingCachePersister(
         writeIfDirty()
     }
 
+    /**
+     * Triggers a non-blocking flush on the persister's IO scope when unwritten changes exist.
+     * Used by idle cache eviction so a long coalescing window (e.g. 5 min) does not keep a large
+     * idle map pinned in memory once activity has stopped.
+     */
+    fun flushAsync() {
+        if (!hasPendingWrite) return
+        scope.launch { flush() }
+    }
+
     private suspend fun writeIfDirty() {
-        val shouldWrite = stateMutex.withLock {
-            scheduled = null
-            val wasDirty = dirty
-            // Cleared before the write, not after: a change arriving mid-write must leave the cache
-            // marked dirty so it schedules another window, rather than being swallowed by this one.
-            dirty = false
-            wasDirty
-        }
-        if (!shouldWrite) return
-        runCatching { persist() }
-            .onFailure { error ->
-                // Put the flag back, so a transient failure retries on the next change instead of
-                // silently dropping everything accumulated since the last successful write.
-                stateMutex.withLock { dirty = true }
-                log.w { "$tag: deferred cache write failed: ${error.message}" }
+        // Serialize persist() calls so a scheduled write and an explicit flush() can never race
+        // and write an older snapshot over a newer one.
+        persistMutex.withLock {
+            val shouldWrite = stateMutex.withLock {
+                scheduled = null
+                // Cleared before the write, not after: a change arriving mid-write must leave the cache
+                // marked dirty so it schedules another window, rather than being swallowed by this one.
+                dirty.getAndSet(false)
             }
+            if (!shouldWrite) {
+                stateMutex.withLock { hasPendingWrite = dirty.get() || scheduled != null }
+                return
+            }
+            runCatching { persist() }
+                .onFailure { error ->
+                    // Put the flag back, so a transient failure retries on the next change instead of
+                    // silently dropping everything accumulated since the last successful write.
+                    dirty.set(true)
+                    log.w { "$tag: deferred cache write failed: ${error.message}" }
+                }
+            stateMutex.withLock { hasPendingWrite = dirty.get() || scheduled != null }
+        }
     }
 
     @Volatile private var registered = false

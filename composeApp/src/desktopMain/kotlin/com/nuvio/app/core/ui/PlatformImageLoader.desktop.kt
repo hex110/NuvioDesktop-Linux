@@ -9,9 +9,16 @@ import coil3.annotation.ExperimentalCoilApi
 import coil3.network.ktor3.KtorNetworkFetcherFactory
 import coil3.svg.SvgDecoder
 import com.nuvio.app.core.storage.DesktopStorage
+import com.nuvio.app.features.home.HomeCatalogSettingsRepository
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import okio.Path.Companion.toOkioPath
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Coil creates a default disk cache on Android only. On the JVM there is none unless one is built
@@ -43,22 +50,28 @@ internal fun buildArtworkDiskCache(): DiskCache {
     )
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
 internal actual fun ImageLoader.Builder.configurePlatformImageLoader(): ImageLoader.Builder =
-    // NUVIO-LINUX: bounded decode dispatcher; see decodeParallelism().
-    decoderCoroutineContext(Dispatchers.IO.limitedParallelism(decodeParallelism()))
-        .memoryCache {
-        MemoryCache.Builder()
-            .maxSizeBytes(memoryCacheBudgetBytes())
-            .build()
+    memoryCache {
+        StrongLruMemoryCache(
+            initialMaxSize = memoryCacheBudgetBytes(),
+            onStored = { ManagedBitmapPool.retainImage(it.image) },
+            onEvicted = { ManagedBitmapPool.releaseImage(it.image) },
+            onAccessed = { ManagedBitmapPool.touchImage(it.image) },
+            isValueInvalid = { ManagedBitmapPool.isImageClosed(it.image) },
+        )
             .let(::DesktopArtworkMemoryCache)
             .also(DesktopArtworkCaches::register)
             .also { HeroArtworkMemory.cache = it }
+            .also { startArtworkBudgetObserver() }
     }.diskCache {
         // Usually already opened at launch by ImageDiskCacheWarmup; if not, this opens it here.
         ImageDiskCacheWarmup.install(::buildArtworkDiskCache)
         ImageDiskCacheWarmup.cache
     }.components { addDesktopArtworkComponents() }
+        // Bound concurrent image decodes so fast scrolling through dozens of poster rows cannot
+        // spin up 64 simultaneous Dispatchers.IO threads decoding full-res bitmaps in parallel.
+        // Queued requests for scrolled-past rows cancel before touching disk or allocating pixels.
+        .decoderCoroutineContext(DesktopArtworkDecodeDispatcher)
         // Per-image wait/fetch/decode timing for every load that leaves the memory cache; see the
         // listener for the log format and why it exists.
         .eventListenerFactory(ImageFetchTimingListener.Factory())
@@ -123,31 +136,6 @@ internal fun ComponentRegistry.Builder.addDesktopArtworkComponents() {
 }
 
 /**
- * How many artwork decodes may run at once.
- *
- * NUVIO-LINUX: Coil is left on its default decoder dispatcher, which is
- * `Dispatchers.IO` -- a 64-thread pool. Entering the home screen prefetches on
- * the order of sixteen posters per collection row, so on a laptop that means
- * dozens of simultaneous full-size decodes (2.4-7.5 ms each, several MB of
- * bitmap apiece) against 12 hardware threads. The work is not just slow, it
- * arrives all at once: the CPU is oversubscribed and the allocation spike drives
- * GC, which this build makes more expensive by shrinking the heap aggressively
- * (-XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30).
- *
- * Bounding it does not reduce the total work, it stops it being attempted
- * simultaneously -- the rows still fill, but the UI thread keeps its frames.
- *
- *   -Dnuvio.decodeParallelism=N
- */
-private fun decodeParallelism(): Int {
-    System.getProperty("nuvio.decodeParallelism")?.toIntOrNull()?.let {
-        return it.coerceIn(1, 64)
-    }
-    val processors = Runtime.getRuntime().availableProcessors()
-    return (processors / 3).coerceIn(2, 8)
-}
-
-/**
  * How many bytes of *decoded* artwork to keep in memory.
  *
  * Coil only sizes this sensibly on Android. Its non-Android default is 15% of
@@ -162,26 +150,101 @@ private fun decodeParallelism(): Int {
  * This is separate from, and much smaller than, the disk cache — that one holds compressed
  * bytes on disk, which is not the resource that runs out here.
  */
-private fun memoryCacheBudgetBytes(): Long =
-    memoryCacheBudgetBytes(
-        physicalRamBytes = physicalMemoryBytes() ?: (Runtime.getRuntime().maxMemory() * 4),
-        largeArtworkEntries = ImageCacheSettingsRepository.settings.value.memoryUse.largeArtworkEntries,
-        displayPixels = largestDisplayPixels(),
-    )
+private val budgetObserverStarted = AtomicBoolean(false)
+
+private fun startArtworkBudgetObserver() {
+    if (!budgetObserverStarted.compareAndSet(false, true)) return
+    CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+        combine(
+            ImageCacheSettingsRepository.settings,
+            HomeCatalogSettingsRepository.uiState,
+        ) { cacheSettings, homeSettings ->
+            Triple(
+                cacheSettings.memoryUse,
+                cacheSettings.backdropResolution.maxWidthPx,
+                homeSettings.adaptiveHeroEnabled || homeSettings.tvModeEnabled,
+            )
+        }.distinctUntilChanged().collect { (memoryUse, maxWidthPx, focusFollowingHero) ->
+            val budget = memoryCacheBudgetBytes(
+                physicalRamBytes = physicalMemoryBytes() ?: (Runtime.getRuntime().maxMemory() * 4),
+                memoryUse = memoryUse,
+                displayPixels = largestDisplayPixels(),
+                backdropMaxWidthPx = maxWidthPx,
+                focusFollowingHero = focusFollowingHero,
+            )
+            DesktopArtworkCaches.updateBrowsingBudget(budget)
+        }
+    }
+}
+
+private fun isHomeHeroFocusFollowing(): Boolean {
+    val home = HomeCatalogSettingsRepository.uiState.value
+    return home.adaptiveHeroEnabled || home.tvModeEnabled
+}
 
 /**
- * The poster share ([MemoryCacheRamFraction] of RAM, 64-128 MB) plus room for the hero-size entries
- * [DesktopArtworkMemoryCache] keeps, each about one screen of ARGB pixels. They share one LRU, so
- * without the second term three 4K backdrops (~33 MB each) took ~100 MB of a 128 MB budget and left
- * posters ~28 MB, and on a 16 GB PC (a 68 MB budget) they did not even fit themselves.
+ * How many hero-size backdrops to keep in memory at once.
  *
- * The hero term uses Memory use as it is when Coil builds the cache; a later change applies its
- * entry cap at once and resizes this budget on the next launch.
+ * Adaptive and TV Mode follow focus across cards and prefetch neighbours, so they keep the full
+ * [MemoryUse.largeArtworkEntries] cap (2 / 3 / 6). Basic mode never changes the Home hero on card
+ * focus — and Home's own hero stays pinned while `KeptAliveLayer` holds Home — so caching several
+ * closed Details backdrops buys nothing; Basic caps at 1 on Lean/Balanced (2 on Generous).
  */
-internal fun memoryCacheBudgetBytes(physicalRamBytes: Long, largeArtworkEntries: Int, displayPixels: Long): Long {
+internal fun effectiveLargeArtworkEntries(memoryUse: MemoryUse, focusFollowingHero: Boolean): Int {
+    val configured = memoryUse.largeArtworkEntries.coerceAtLeast(0)
+    if (focusFollowingHero) return configured
+    val basicCap = if (memoryUse == MemoryUse.Generous) 2 else 1
+    return minOf(configured, basicCap)
+}
+
+internal fun currentLargeArtworkEntriesCap(): Int =
+    effectiveLargeArtworkEntries(
+        memoryUse = ImageCacheSettingsRepository.settings.value.memoryUse,
+        focusFollowingHero = isHomeHeroFocusFollowing(),
+    )
+
+private fun memoryCacheBudgetBytes(): Long {
+    ImageCacheSettingsRepository.ensureLoaded()
+    val settings = ImageCacheSettingsRepository.settings.value
+    return memoryCacheBudgetBytes(
+        physicalRamBytes = physicalMemoryBytes() ?: (Runtime.getRuntime().maxMemory() * 4),
+        memoryUse = settings.memoryUse,
+        displayPixels = largestDisplayPixels(),
+        backdropMaxWidthPx = settings.backdropResolution.maxWidthPx,
+        focusFollowingHero = isHomeHeroFocusFollowing(),
+    )
+}
+
+/**
+ * The poster share (0.4% of RAM, floored at 24 MB and capped by [MemoryUse.posterCacheMb]:
+ * 32 / 48 / 96 MB for Lean / Balanced / Generous) plus room for the active hero-size entries
+ * ([effectiveLargeArtworkEntries]), capped by [backdropMaxWidthPx] when Backdrop Resolution is
+ * lowered.
+ *
+ * Cold poster decodes from `CompactImageDiskCache` take 1-8 ms on the native build, and a full 4K
+ * Home screen of posters is ~21 MB — so holding 128 MB of CPU-side posters from closed Details
+ * pages wasted ~80-100 MB with no smoothness benefit.
+ */
+internal fun memoryCacheBudgetBytes(
+    physicalRamBytes: Long,
+    memoryUse: MemoryUse,
+    displayPixels: Long,
+    backdropMaxWidthPx: Int? = null,
+    focusFollowingHero: Boolean = true,
+): Long {
+    val maxPosterBytes = memoryUse.posterCacheMb.toLong() * BytesPerMb
     val posterBytes = (physicalRamBytes * MemoryCacheRamFraction).toLong()
-        .coerceIn(MinMemoryCacheBytes, MaxMemoryCacheBytes)
-    return posterBytes + largeArtworkEntries.coerceAtLeast(0) * displayPixels * 4L
+        .coerceIn(minOf(MinMemoryCacheBytes, maxPosterBytes), maxPosterBytes)
+    val largeEntries = effectiveLargeArtworkEntries(memoryUse, focusFollowingHero)
+    val heroPixels = effectiveHeroPixels(displayPixels, backdropMaxWidthPx)
+    return posterBytes + largeEntries.coerceAtLeast(0) * heroPixels * 4L
+}
+
+internal fun effectiveHeroPixels(displayPixels: Long, backdropMaxWidthPx: Int?): Long {
+    if (backdropMaxWidthPx == null || backdropMaxWidthPx <= 0) return displayPixels
+    val capWidth = backdropMaxWidthPx.toLong()
+    val capHeight = (capWidth * 9L) / 16L
+    return minOf(displayPixels, capWidth * capHeight)
 }
 
 /** Pixels of the largest attached display; 1920x1080 when AWT cannot say (headless, tests). */
@@ -190,24 +253,21 @@ private fun largestDisplayPixels(): Long = runCatching {
         .maxOf { device -> device.displayMode.width.toLong() * device.displayMode.height }
 }.getOrNull()?.takeIf { it > 0L } ?: (1920L * 1080L)
 
-/**
- * The poster share: 0.4% of RAM, 64-128 MB (1% and 96-384 MB until 2026-11-28, when it was cut to
- * lower resident memory; not yet measured against poster `reloads`).
- *
- * Raised to 3%/1.5 GB on 2026-09-07 to test whether cache eviction caused the card flashing on
- * collection rows. It did not: with the bigger budget the cache ran at 411/980 MB — real headroom,
- * no pressure — and `reloads` fell from 13-157 to 15 per window while the flashing looked exactly
- * the same. Put back, because a bigger number that buys nothing is RAM taken from everything else.
- *
- * The residual reloads are not eviction at all: animated images are deliberately kept out of this
- * cache (see DesktopArtworkMemoryCache), so they reload however much room there is.
- */
 private const val MemoryCacheRamFraction = 0.004
-private const val MinMemoryCacheBytes = 64L * 1024 * 1024
-private const val MaxMemoryCacheBytes = 128L * 1024 * 1024
+private const val MinMemoryCacheBytes = 24L * 1024 * 1024
+private const val BytesPerMb = 1024L * 1024L
 
 private const val IMAGE_CACHE_DIR_NAME = "image_cache"
 private const val ANIMATED_IMAGE_CACHE_DIR_NAME = "image_cache_animated"
+
+/** NUVIO-LINUX: `-Dnuvio.decodeParallelism=N` overrides how many artwork decodes run at once. */
+internal val DesktopArtworkDecodeParallelism: Int =
+    System.getProperty("nuvio.decodeParallelism")?.toIntOrNull()?.coerceIn(1, 64)
+        ?: Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private val DesktopArtworkDecodeDispatcher =
+    Dispatchers.IO.limitedParallelism(DesktopArtworkDecodeParallelism)
 
 /**
  * The total is the user's (Settings → Advanced → Cache, 5 GB unless changed). Posters and backdrops

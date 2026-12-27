@@ -66,12 +66,15 @@ object TvdbImageService {
             },
         )
 
-    // Image cache keyed by "tvdb:{numericId}"
+    // Image cache keyed by "tvdb:{numericId}" + single-flight so concurrent callers (tvdbWarm and
+    // enrichForMetaScreen) share one /artworks round trip instead of issuing duplicates.
     private val imageCache = boundedLruMap<String, TvdbImages>(500)
+    private val inFlightImages = mutableMapOf<String, kotlinx.coroutines.Deferred<TvdbImages?>>()
     private val imageCacheMutex = Mutex()
 
-    // Remote-ID → TVDB-numeric-ID cache (avoids repeat /search calls)
+    // Remote-ID → TVDB-numeric-ID cache (avoids repeat /search calls) + single-flight.
     private val remoteIdCache = boundedLruMap<String, String>(1000)
+    private val inFlightRemoteIds = mutableMapOf<String, kotlinx.coroutines.Deferred<String?>>()
     private val remoteIdCacheMutex = Mutex()
 
     // TVDB-numeric-ID → IMDB-ID cache (avoids repeat /extended calls)
@@ -245,15 +248,7 @@ object TvdbImageService {
         val cacheKey = "tvdb:$tvdbId"
         imageCacheMutex.withLock { imageCache[cacheKey] }?.let { return it }
         val token = acquireToken(apiKey) ?: return null
-        val artworks = fetchArtworks(tvdbId, token) ?: return null
-        val backdrops2 = artworks.filter { it.type == ARTWORK_BACKGROUND_SERIES && !it.image.isNullOrBlank() }
-        val backdrop = backdrops2.firstOrNull { it.language.isNullOrBlank() }?.image
-            ?: backdrops2.firstOrNull()?.image
-        val logoList = artworks.filter { !it.image.isNullOrBlank() && it.type == ARTWORK_CLEARLOGO }
-        val logo = logoList.selectEnglishOrNeutralLogo()
-        val result = TvdbImages(backdrop = backdrop, logo = logo)
-        imageCacheMutex.withLock { imageCache[cacheKey] = result }
-        return result
+        return fetchImagesSingleFlight(tvdbId = tvdbId, backdropType = ARTWORK_BACKGROUND_SERIES, token = token)
     }
 
     /** Returns null if no API key is configured or the type is not a TV/anime type. */
@@ -265,23 +260,41 @@ object TvdbImageService {
         val token = acquireToken(apiKey) ?: return null
         val tvdbId = resolveTvdbId(id, token) ?: return null
 
-        val cacheKey = "tvdb:$tvdbId"
-        imageCacheMutex.withLock { imageCache[cacheKey] }?.let { return it }
-
-        val artworks = fetchArtworks(tvdbId, token) ?: return null
-
-        // AIOMetadata algorithm: prefer lang=null (no text overlay) then any.
-        // Uses first-match, not score-sort — the API returns by descending ID (newest first).
         val backdropType = if (isTvType(type)) ARTWORK_BACKGROUND_SERIES else ARTWORK_BACKGROUND_MOVIE
-        val backdrops = artworks.filter { it.type == backdropType && !it.image.isNullOrBlank() }
-        val backdrop = backdrops.firstOrNull { it.language.isNullOrBlank() }?.image
-            ?: backdrops.firstOrNull()?.image
-        val logoList = artworks.filter { it.type == ARTWORK_CLEARLOGO && !it.image.isNullOrBlank() }
-        val logo = logoList.selectEnglishOrNeutralLogo()
+        return fetchImagesSingleFlight(tvdbId = tvdbId, backdropType = backdropType, token = token)
+    }
 
-        val result = TvdbImages(backdrop = backdrop, logo = logo)
-        imageCacheMutex.withLock { imageCache[cacheKey] = result }
-        return result
+    private suspend fun fetchImagesSingleFlight(
+        tvdbId: String,
+        backdropType: Int,
+        token: String,
+    ): TvdbImages? {
+        val cacheKey = "tvdb:$tvdbId"
+        val deferred = imageCacheMutex.withLock {
+            imageCache[cacheKey]?.let { return it }
+            inFlightImages.getOrPut(cacheKey) {
+                extendedScope.async {
+                    try {
+                        val artworks = fetchArtworks(tvdbId, token) ?: return@async null
+                        // AIOMetadata algorithm: prefer lang=null (no text overlay) then any.
+                        // Uses first-match, not score-sort — the API returns by descending ID (newest first).
+                        val backdrops = artworks.filter { it.type == backdropType && !it.image.isNullOrBlank() }
+                        val backdrop = backdrops.firstOrNull { it.language.isNullOrBlank() }?.image
+                            ?: backdrops.firstOrNull()?.image
+                        val logoList = artworks.filter { it.type == ARTWORK_CLEARLOGO && !it.image.isNullOrBlank() }
+                        val logo = logoList.selectEnglishOrNeutralLogo()
+                        val result = TvdbImages(backdrop = backdrop, logo = logo)
+                        imageCacheMutex.withLock { imageCache[cacheKey] = result }
+                        result
+                    } finally {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            imageCacheMutex.withLock { inFlightImages.remove(cacheKey) }
+                        }
+                    }
+                }
+            }
+        }
+        return deferred.await()
     }
 
     // ── ID resolution ──────────────────────────────────────────────────────────
@@ -299,13 +312,23 @@ object TvdbImageService {
             else -> return null
         }
 
-        remoteIdCacheMutex.withLock { remoteIdCache[remoteId] }?.let { return it }
-
-        val result = searchByRemoteId(remoteId, token)
-        if (result != null) {
-            remoteIdCacheMutex.withLock { remoteIdCache[remoteId] = result }
+        val deferred = remoteIdCacheMutex.withLock {
+            remoteIdCache[remoteId]?.let { return it }
+            inFlightRemoteIds.getOrPut(remoteId) {
+                extendedScope.async {
+                    try {
+                        searchByRemoteId(remoteId, token)?.also { found ->
+                            remoteIdCacheMutex.withLock { remoteIdCache[remoteId] = found }
+                        }
+                    } finally {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            remoteIdCacheMutex.withLock { inFlightRemoteIds.remove(remoteId) }
+                        }
+                    }
+                }
+            }
         }
-        return result
+        return deferred.await()
     }
 
     private suspend fun searchByRemoteId(remoteId: String, token: String): String? {

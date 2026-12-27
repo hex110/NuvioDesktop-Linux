@@ -126,7 +126,6 @@ abstract class GenerateRuntimeConfigsTask : DefaultTask() {
                 |
                 |object ImdbEpisodeRatingsConfig {
                 |    const val IMDB_RATINGS_API_BASE_URL = "${props.getProperty("IMDB_RATINGS_API_BASE_URL", "")}" 
-                |    const val IMDB_TAPFRAME_API_BASE_URL = "${props.getProperty("IMDB_TAPFRAME_API_BASE_URL", "")}" 
                 |}
                 """.trimMargin()
             )
@@ -2717,7 +2716,10 @@ val nativeCompile = tasks.register<Exec>("nativeCompile") {
             // 1-8 (avg ~2.6, 165-280 ms each), and they made up most of the worst UiStalls.
             // -H:-RemoveLoopSafepoints was tried too and made no difference.
             add("-R:MaxHeapSize=1g")
-            add("-R:MaxNewSize=192m")
+            // 128m (down from 192m, keeping MinHeapSize=512m intact so old-gen headroom is not
+            // reduced): caps transient Eden growth during fast scrolling (~50-60 MB lower peak
+            // working set) without repeating the 2026-11-28 96m+256m natural full-GC regression.
+            add("-R:MaxNewSize=128m")
             // Serial GC policy + heap floor. GraalVM 25's default policy (Adaptive2) hardcodes
             // MIN_HEAP_FREE_RATIO=0 and, once 5 full GCs have occurred (majorCount >= 5), shrinks
             // oldSize down to liveOld + paddedAveragePromoted (~15-20 MB headroom), ignoring
@@ -2828,7 +2830,13 @@ val createNativeDistributable = tasks.register("createNativeDistributable") {
         root.resolve("app").listFiles().orEmpty()
             .filterNot { it.extension == "jar" || it.extension == "jsa" || it.name == "startup-classes.lst" }
             .forEach { entry -> entry.copyRecursively(dist.resolve("app/${entry.name}")) }
-        work.resolve("Nuvio.exe").copyTo(dist.resolve("Nuvio.exe"))
+        val nativeExe = work.resolve("Nuvio.exe").copyTo(dist.resolve("Nuvio.exe"))
+        // Couple build-info.properties to the compiled native exe so a partial update that overwrote
+        // the stamp while leaving an older Nuvio.exe behind is rejected at startup.
+        val distBuildInfo = dist.resolve("app/build-info.properties")
+        if (distBuildInfo.isFile) {
+            distBuildInfo.appendText("EXE_SIZE=${nativeExe.length()}\n")
+        }
         // Unpack onnxruntime's win-x64 DLLs beside the app instead of embedding 16.5 MB
         // uncompressed inside Nuvio.exe; OnnxRuntimeNatives.install() picks up app\onnxruntime.
         val ortJar = root.resolve("app").listFiles { file ->

@@ -91,6 +91,56 @@ object HeroTrailerMetadataService {
         return resolve(type, id, maxShortSide = maxShortSide)?.takeIf { it != refused }
     }
 
+    /**
+     * Counterpart of [replaceRefused] for callers that resolve a trailer directly from a YouTube URL
+     * (such as the details screen's clicked trailers) rather than through [resolve]. Shares the same
+     * [sessionGate] cooldown so Details and Home never race to reset the YouTube session repeatedly.
+     */
+    suspend fun replaceRefusedUrl(
+        youtubeUrl: String,
+        refused: TrailerPlaybackSource,
+        resolvedAtMs: Long = LibraryClock.nowEpochMs(),
+    ): TrailerPlaybackSource? {
+        val usable = replaceMutex.withLock {
+            when (sessionGate.next(resolvedAtMs, LibraryClock.nowEpochMs())) {
+                TrailerSessionGate.Step.GiveUp -> false
+                TrailerSessionGate.Step.ResolveAgain -> true
+                TrailerSessionGate.Step.NewSession -> if (!TrailerPlaybackResolver.streamRefused(refused)) {
+                    log.i { "direct trailer streams would not open, but YouTube did not refuse them; keeping the session" }
+                    false
+                } else {
+                    log.w { "direct trailer streams were refused; starting a fresh YouTube session" }
+                    TrailerPlaybackResolver.forgetSession()
+                    cacheMutex.withLock { cache.clear() }
+                    sessionGate.replacedAt(LibraryClock.nowEpochMs())
+                    true
+                }
+            }
+        }
+        if (!usable) return null
+        return runCatching {
+            kotlinx.coroutines.withContext(com.nuvio.app.features.music.YouTubeCaller("hero trailer", urgent = true)) {
+                TrailerPlaybackResolver.resolveTrailerFromYouTubeUrl(youtubeUrl)
+            }
+        }.getOrNull()?.sourceOrNull()?.takeIf { it != refused }
+    }
+
+    /**
+     * Walks past refused direct googlevideo URLs into the fallback chain (narrowed HLS -> master HLS -> progressive)
+     * for callers like full-screen `PlayerLaunch` that hand off a single source without an inline error fallback loop.
+     */
+    suspend fun verifyOrFallback(source: TrailerPlaybackSource): TrailerPlaybackSource {
+        var current = source
+        while (!current.isHlsManifestStream()) {
+            val next = current.fallback ?: return current
+            val refused = runCatching { TrailerPlaybackResolver.streamRefused(current) }.getOrDefault(false)
+            if (!refused) return current
+            log.i { "direct trailer stream refused before handoff; stepping to fallback" }
+            current = next
+        }
+        return current
+    }
+
     /** Returns a cached, still-valid resolved trailer source if present, else null. */
     fun peek(type: String, id: String): TrailerPlaybackSource? {
         val entry = cache[cacheKey(type, id, sharpest = false)] ?: return null
@@ -240,4 +290,42 @@ internal class TrailerSessionGate(private val cooldownMs: Long = 10L * 60L * 100
     fun replacedAt(nowMs: Long) {
         replacedAtMs = nowMs
     }
+}
+
+internal data class TrailerErrorRecovery(
+    val nextSource: TrailerPlaybackSource,
+    val triedFreshSession: Boolean,
+    val usedFreshSession: Boolean,
+)
+
+/**
+ * Picks the next playable source after [failedSource] could not open:
+ * 1. For a direct media URL that has not yet tried a fresh YouTube session, asks [replaceRefused]
+ *    (which is gated by [TrailerSessionGate] to at most one session reset per cooldown).
+ * 2. Otherwise walks [TrailerPlaybackSource.fallback] (narrowed single-variant HLS -> full HLS master -> progressive).
+ * Returns null only once every option is spent.
+ */
+internal suspend fun resolveNextTrailerSourceAfterError(
+    failedSource: TrailerPlaybackSource,
+    triedFreshSession: Boolean,
+    replaceRefused: suspend (TrailerPlaybackSource) -> TrailerPlaybackSource?,
+): TrailerErrorRecovery? {
+    var freshTried = triedFreshSession
+    if (!freshTried && !failedSource.isHlsManifestStream()) {
+        freshTried = true
+        val fresh = runCatching { replaceRefused(failedSource) }.getOrNull()
+        if (fresh != null) {
+            return TrailerErrorRecovery(
+                nextSource = fresh,
+                triedFreshSession = true,
+                usedFreshSession = true,
+            )
+        }
+    }
+    val fallback = failedSource.fallback ?: return null
+    return TrailerErrorRecovery(
+        nextSource = fallback,
+        triedFreshSession = freshTried,
+        usedFreshSession = false,
+    )
 }

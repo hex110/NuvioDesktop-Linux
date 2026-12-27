@@ -63,14 +63,25 @@ internal fun applyNativeDesktopWindowChrome(window: Window) {
  * composite the window onto the monitor — eliminating white title-bar, unpainted Swing/GDI, and
  * windowed-to-fullscreen resize flashes — while keeping AWT, focus, and Skiko rendering active.
  */
-internal fun applyNativeWindowCloaked(window: Window, cloaked: Boolean): Boolean {
-    if (DesktopHostOs.current != DesktopHostOs.WINDOWS || !window.isDisplayable) return false
+internal fun applyNativeWindowCloaked(window: Window, cloaked: Boolean): Boolean =
+    applyNativeWindowCloakedWithHwnd(window, cloaked) != null
+
+/** Same as [applyNativeWindowCloaked], returning the native HWND on success so a watchdog thread can uncloak it without the EDT. */
+internal fun applyNativeWindowCloakedWithHwnd(window: Window, cloaked: Boolean): Long? {
+    if (DesktopHostOs.current != DesktopHostOs.WINDOWS || !window.isDisplayable) return null
 
     return runCatching {
         val hwnd = AwtNativeViewResolver.resolveNativeViewPointer(window)
+        if (hwnd == 0L) return null
         NativePlayerBridge.setWindowCloaked(hwnd, cloaked)
-        true
-    }.getOrDefault(false)
+        hwnd
+    }.getOrNull()
+}
+
+/** Thread-safe uncloak directly on a Win32 HWND (calls `DwmSetWindowAttribute` without touching AWT). */
+internal fun uncloakNativeWindowHandle(hwnd: Long) {
+    if (DesktopHostOs.current != DesktopHostOs.WINDOWS || hwnd == 0L) return
+    runCatching { NativePlayerBridge.setWindowCloaked(hwnd, false) }
 }
 
 internal fun applyNativeBorderlessFullscreen(window: Window, enabled: Boolean) {

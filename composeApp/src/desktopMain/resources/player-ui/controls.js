@@ -7868,7 +7868,11 @@ window.nuvioSyncMute = muted => {
 // advance, or a source picked from the panel). Drop what a freshly loaded page would not have:
 // an open panel and the previous file's seek previews.
 window.nuvioSourceReplaced = () => {
-  if (activeModal) closePlayerModal();
+  // Keep the Sources sheet open on same-item stream swaps (sourcesPanelOpen = true); Kotlin
+  // still closes it via closeModalsToken on episode switches or clears sourcesPanelOpen.
+  if (activeModal && !(activeModal === "sources" && state.sourcesPanelOpen)) {
+    closePlayerModal();
+  }
   window.clearTimeout(seekThumbnailRequestTimer);
   seekThumbnailRequestTimer = 0;
   pendingSeekThumbnailPosition = -1;

@@ -20,6 +20,7 @@ import coil3.request.ImageResult
 import coil3.size.Dimension
 import coil3.size.Size
 import coil3.size.SizeResolver
+import com.nuvio.app.features.home.components.HeroBackdropPrefetcher
 import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
@@ -135,18 +136,25 @@ internal class DesktopArtworkSizeInterceptor(
     },
 ) : Interceptor {
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
-        if (chain.size.isHeroArtworkSize()) {
-            val effectiveSize = cappedHeroArtworkSize(chain.size, maxHeroWidthPx())
-            val effectiveChain = if (effectiveSize != chain.size) chain.withSize(effectiveSize) else chain
-            return HeroArtworkInFlight.joinOrRun(chain.request.data) {
+        val managedChain = if (chain.request.extras[HeroBackdropPrefetcher.PrefetchExtra] == true &&
+            chain.request.extras[ManagedBitmapExtra] != true
+        ) {
+            chain.withRequest(chain.request.newBuilder().enableManagedBitmap().build())
+        } else {
+            chain
+        }
+        if (managedChain.size.isHeroArtworkSize()) {
+            val effectiveSize = cappedHeroArtworkSize(managedChain.size, maxHeroWidthPx())
+            val effectiveChain = if (effectiveSize != managedChain.size) managedChain.withSize(effectiveSize) else managedChain
+            return HeroArtworkInFlight.joinOrRun(managedChain.request.data) {
                 reuseNearSizeHero(effectiveChain, effectiveSize) ?: effectiveChain.proceed().also { result ->
-                    if (result is SuccessResult) HeroArtworkMemory.remember(chain.request.data, result.memoryCacheKey)
+                    if (result is SuccessResult) HeroArtworkMemory.remember(managedChain.request.data, result.memoryCacheKey)
                 }
             }
         }
-        if (chain.request.extras[DesktopArtworkSizeKey] != true) return chain.proceed()
-        return chain.withRequest(chain.request.newBuilder()
-            .memoryCacheKeyExtra("nuvio:artwork-size", "${chain.size}:${chain.request.scale}")
+        if (managedChain.request.extras[DesktopArtworkSizeKey] != true) return managedChain.proceed()
+        return managedChain.withRequest(managedChain.request.newBuilder()
+            .memoryCacheKeyExtra("nuvio:artwork-size", "${managedChain.size}:${managedChain.request.scale}")
             .build()).proceed()
     }
 

@@ -23,4 +23,14 @@ class HlsDemuxerOptionTest {
         assertNull(hlsDemuxerMpvOption("https://cdn.example/movie.mkv"))
         assertNull(hlsDemuxerMpvOption("https://cdn.example/manifest.mpd"))
     }
+
+    @Test
+    fun youtubeGooglevideoHlsKeepsPersistentConnections() {
+        assertNull(
+            hlsDemuxerMpvOption("https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1/file/index.m3u8"),
+        )
+        assertNull(
+            hlsDemuxerMpvOption("https://rr1---sn-abc.googlevideo.com/api/manifest/hls_playlist/expire/1/file/index.m3u8"),
+        )
+    }
 }

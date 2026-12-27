@@ -50,10 +50,14 @@ internal object LightweightMetaDiskCache {
     private val log = Logger.withTag("LightweightMetaDisk")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
     private val mutex = Mutex()
+    @kotlin.concurrent.Volatile
     private var entries: MutableMap<String, StoredLightweightMeta>? = null
+    @kotlin.concurrent.Volatile
+    private var lastAccessAtMs: Long = 0L
 
     /** Generous next to the ~1,100 titles a full prewarm pass touches; oldest go first. */
     private const val MAX_ENTRIES = 5_000
+    internal const val IDLE_EVICT_MS = 60_000L
     /**
      * Each write is the whole file, a few MB. The stale-entry refresh after a break (4,835 of 5,000 in
      * a Dec 2026 log) runs ~13 minutes and wrote every 30 s, ~12 MB a minute of disk with the app in
@@ -84,6 +88,7 @@ internal object LightweightMetaDiskCache {
         val now = System.currentTimeMillis()
         return withContext(Dispatchers.Default) {
             mutex.withLock {
+                lastAccessAtMs = now
                 val stored = ensureLoaded()[requestKey] ?: return@withLock null
                 if (stored.context != context) null else LightweightDiskHit(stored.toMetaDetails(), stale = now - stored.savedAtMs > lifetime)
             }
@@ -92,9 +97,11 @@ internal object LightweightMetaDiskCache {
 
     suspend fun put(requestKey: String, context: String, meta: MetaDetails) {
         if (lifetimeMs() <= 0L) return
-        val stored = meta.toStored(context = context, savedAtMs = System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val stored = meta.toStored(context = context, savedAtMs = now)
         withContext(Dispatchers.Default) {
             mutex.withLock {
+                lastAccessAtMs = now
                 val map = ensureLoaded()
                 map.remove(requestKey)
                 map[requestKey] = stored
@@ -103,9 +110,9 @@ internal object LightweightMetaDiskCache {
                         .take(map.size - MAX_ENTRIES)
                         .forEach { map.remove(it.key) }
                 }
+                persister.schedule()
             }
         }
-        persister.schedule()
     }
 
     /** Drops everything, in memory and on disk. Called when the setting is turned off. */
@@ -119,10 +126,43 @@ internal object LightweightMetaDiskCache {
         persister.flush()
     }
 
+    /**
+     * Releases the in-memory copy of the disk-backed map after [idleMs] of inactivity when no
+     * unwritten changes are pending. The next lookup reloads transparently from disk.
+     */
+    internal fun evictIfIdle(
+        nowMs: Long = System.currentTimeMillis(),
+        idleMs: Long = IDLE_EVICT_MS,
+    ): Int {
+        if (entries == null) return 0
+        if (idleMs > 0L && nowMs - lastAccessAtMs < idleMs) return 0
+        if (persister.hasPendingWrite) {
+            if (idleMs > 0L) persister.flushAsync()
+            return 0
+        }
+        if (!mutex.tryLock()) return 0
+        return try {
+            val current = entries ?: return 0
+            if (persister.hasPendingWrite) {
+                if (idleMs > 0L) persister.flushAsync()
+                return 0
+            }
+            if (idleMs > 0L && nowMs - lastAccessAtMs < idleMs) return 0
+            val count = current.size
+            entries = null
+            count
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    internal fun isLoadedInMemory(): Boolean = entries != null
+
     private fun ensureLoaded(): MutableMap<String, StoredLightweightMeta> {
         entries?.let { return it }
         val lifetime = lifetimeMs()
         val now = System.currentTimeMillis()
+        lastAccessAtMs = now
         val loaded = runCatching {
             LightweightMetaCacheStorage.read { input ->
                 json.decodeJsonMap(input, StoredLightweightMeta.serializer())

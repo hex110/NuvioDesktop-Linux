@@ -1,6 +1,7 @@
 package com.nuvio.app.features.mdblist
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.build.AppVersionConfig
 import com.nuvio.app.features.addons.httpRequestRaw
 import com.nuvio.app.features.metadata.MediaIdResolver
 import com.nuvio.app.features.metadata.ResolvedMediaIds
@@ -11,6 +12,7 @@ import com.nuvio.app.features.tracking.projectScrobbleCoordinates
 import com.nuvio.app.features.tracking.trackingScrobbleResponseConfirmsWatched
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -18,6 +20,7 @@ import kotlin.math.abs
 import kotlin.math.round
 
 internal const val MDBLIST_BASE_URL = "https://api.mdblist.com"
+internal const val MDBLIST_SCROBBLE_APP_NAME = "NuvioDesktop"
 
 internal sealed interface MdbListScrobbleItem {
     val itemKey: String
@@ -129,7 +132,7 @@ internal object MdbListScrobbleRepository {
         val itemKey = item.itemKey
         if (shouldSkip(action, itemKey, progress)) return TrackingScrobbleResult.Declined
 
-        val url = "$MDBLIST_BASE_URL/scrobble/$action?apikey=$apiKey"
+        val url = "$MDBLIST_BASE_URL${endpointPath(action)}?apikey=$apiKey"
         val body = buildBodyJson(item, progress)
         val headers = mapOf(
             "Accept" to "application/json",
@@ -160,10 +163,17 @@ internal object MdbListScrobbleRepository {
             when (response.status) {
                 in 200..299 -> {
                     lastStamp = ScrobbleStamp(action, itemKey, progress, System.currentTimeMillis())
-                    return TrackingScrobbleResult(
-                        handled = true,
-                        confirmsWatched = trackingScrobbleResponseConfirmsWatched(response.body),
-                    )
+                    return interpretScrobbleResponse(action, response.status, response.body)
+                }
+                // MDBList v2 answers a repeated stop within 24 hours with 409 Conflict.
+                // Treat it as a confirmed watch, matching Simkl, rather than an error.
+                409 -> {
+                    if (action == "stop") {
+                        lastStamp = ScrobbleStamp(action, itemKey, progress, System.currentTimeMillis())
+                        return interpretScrobbleResponse(action, response.status, response.body)
+                    }
+                    log.w { "MDBList scrobble $action: unexpected ${response.status} ${response.body.take(200)}" }
+                    return TrackingScrobbleResult.Handled
                 }
                 // The daily request budget is shared with ratings lookups, so back off rather than
                 // burning the remainder on retries.
@@ -218,10 +228,43 @@ internal object MdbListScrobbleRepository {
     private data class MdbListShowBody(val ids: MdbListIds, val season: Int, val episode: Int)
 
     @Serializable
-    private data class MdbListMovieRequest(val movie: MdbListMovieBody, val progress: Double)
+    private data class MdbListMovieRequest(
+        val movie: MdbListMovieBody,
+        val progress: Double,
+        @SerialName("app_name") val appName: String,
+        @SerialName("app_version") val appVersion: String,
+    )
 
     @Serializable
-    private data class MdbListShowRequest(val show: MdbListShowBody, val progress: Double)
+    private data class MdbListShowRequest(
+        val show: MdbListShowBody,
+        val progress: Double,
+        @SerialName("app_name") val appName: String,
+        @SerialName("app_version") val appVersion: String,
+    )
+
+    /**
+     * Start, pause and stop moved to `/v2/scrobble/...` where pause never records a watch and a
+     * repeated stop returns 409. `/scrobble/clear` has no v2 counterpart and stays on v1.
+     */
+    internal fun endpointPath(action: String): String =
+        if (action == "clear") "/scrobble/clear" else "/v2/scrobble/$action"
+
+    internal fun interpretScrobbleResponse(
+        action: String,
+        status: Int,
+        body: String,
+    ): TrackingScrobbleResult = when {
+        status in 200..299 -> TrackingScrobbleResult(
+            handled = true,
+            confirmsWatched = trackingScrobbleResponseConfirmsWatched(body),
+        )
+        status == 409 && action == "stop" -> TrackingScrobbleResult(
+            handled = true,
+            confirmsWatched = true,
+        )
+        else -> TrackingScrobbleResult.Handled
+    }
 
     /**
      * Progress rounded to two decimal places.
@@ -236,20 +279,27 @@ internal object MdbListScrobbleRepository {
     internal fun wireProgress(progressPercent: Float): Double =
         round(progressPercent.coerceIn(0f, 100f).toDouble() * 100.0) / 100.0
 
-    private fun buildBodyJson(item: MdbListScrobbleItem, progress: Float): String = when (item) {
-        is MdbListScrobbleItem.Movie -> json.encodeToString(
-            MdbListMovieRequest(
-                movie = MdbListMovieBody(ids = item.ids),
-                progress = wireProgress(progress),
-            ),
-        )
-        // The flat season/episode form, which the API documents alongside the nested one.
-        is MdbListScrobbleItem.Episode -> json.encodeToString(
-            MdbListShowRequest(
-                show = MdbListShowBody(ids = item.ids, season = item.season, episode = item.episode),
-                progress = wireProgress(progress),
-            ),
-        )
+    private fun buildBodyJson(item: MdbListScrobbleItem, progress: Float): String {
+        val appVersion = AppVersionConfig.DESKTOP_VERSION_NAME.ifBlank { "dev" }
+        return when (item) {
+            is MdbListScrobbleItem.Movie -> json.encodeToString(
+                MdbListMovieRequest(
+                    movie = MdbListMovieBody(ids = item.ids),
+                    progress = wireProgress(progress),
+                    appName = MDBLIST_SCROBBLE_APP_NAME,
+                    appVersion = appVersion,
+                ),
+            )
+            // The flat season/episode form, which the API documents alongside the nested one.
+            is MdbListScrobbleItem.Episode -> json.encodeToString(
+                MdbListShowRequest(
+                    show = MdbListShowBody(ids = item.ids, season = item.season, episode = item.episode),
+                    progress = wireProgress(progress),
+                    appName = MDBLIST_SCROBBLE_APP_NAME,
+                    appVersion = appVersion,
+                ),
+            )
+        }
     }
 
     /** Exposes the encoder so the wire shape can be asserted without a live account. */

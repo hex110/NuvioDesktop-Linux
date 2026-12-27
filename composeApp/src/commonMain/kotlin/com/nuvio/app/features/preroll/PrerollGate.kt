@@ -51,6 +51,7 @@ import com.nuvio.app.features.themesong.ThemeSongRepository
 import com.nuvio.app.features.themesong.ThemeSongSettings
 import com.nuvio.app.features.trailer.HeroTrailerMetadataService
 import com.nuvio.app.features.trailer.TrailerPlaybackSource
+import com.nuvio.app.features.trailer.isLowQualityProgressiveFallback
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -492,12 +493,11 @@ fun PrerollGate(
                 onEnded = { control.finishCurrent() },
                 onError = {
                     val fallback = activeTrailer.source.fallback
-                    // A fallback with nothing behind it is the muxed progressive stream, which YouTube
-                    // caps at 360p. It is the usual result when the adaptive URLs are refused (403),
-                    // and it is worth skipping the trailer over; the HLS manifest, which has the
-                    // progressive stream behind it, still carries the full ladder and is retried. Clips (no
+                    // Skip a terminal muxed progressive fallback (capped at 360p by YouTube) for
+                    // trailers, while keeping every HLS fallback (narrowed variant and full master
+                    // manifest, even when no progressive stream exists behind it). Clips (no
                     // subject) keep every fallback: a soft clip beats a missing one.
-                    if (fallback != null && (activeTrailer.subject == null || fallback.fallback != null)) {
+                    if (fallback != null && (activeTrailer.subject == null || !fallback.isLowQualityProgressiveFallback())) {
                         // The preferred stream was refused; the same trailer usually plays from
                         // the HLS manifest or the muxed stream, so retry before skipping it.
                         log.i { "playback error for ${activeTrailer.subject?.type}:${activeTrailer.subject?.id}, retrying with fallback source" }

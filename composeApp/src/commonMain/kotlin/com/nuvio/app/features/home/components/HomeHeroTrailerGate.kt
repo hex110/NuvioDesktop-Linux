@@ -40,6 +40,10 @@ object HomeHeroTrailerGate {
     private val _homeActive = MutableStateFlow(true)
     val homeActive: StateFlow<Boolean> = _homeActive.asStateFlow()
 
+    private val _appInView = MutableStateFlow(true)
+    /** True while the window is visible (not minimized/hidden) AND Nuvio is the foreground app. */
+    val appInView: StateFlow<Boolean> = _appInView.asStateFlow()
+
     private var catalogActive = false
     private val _hoverCardActive = MutableStateFlow(true)
 
@@ -73,9 +77,10 @@ object HomeHeroTrailerGate {
     }
 
     private fun publish() {
-        val appInView = windowVisible && appForeground
-        _homeActive.value = screenActive && appInView
-        _hoverCardActive.value = (screenActive || catalogActive) && appInView
+        val inView = windowVisible && appForeground
+        _appInView.value = inView
+        _homeActive.value = screenActive && inView
+        _hoverCardActive.value = (screenActive || catalogActive) && inView
     }
 
     /** Milliseconds the dwell timer must additionally wait out before counting, or 0 once past. */

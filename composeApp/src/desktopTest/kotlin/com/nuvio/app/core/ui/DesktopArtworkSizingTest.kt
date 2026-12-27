@@ -286,4 +286,63 @@ class DesktopArtworkSizingTest {
             file.delete()
         }
     }
+
+    @Test
+    fun `poster JPEGs prescale via libjpeg eighths and still land on exact card dimensions`() = runBlocking {
+        assertEquals(7, jpegDecodeScaleForTarget(3840, 2160, 3264, 1836))
+        assertEquals(3, jpegDecodeScaleForTarget(2000, 3000, 378, 567))
+        assertEquals(5, jpegDecodeScaleForTarget(1000, 1500, 378, 567))
+        assertEquals(2, jpegDecodeScaleForTarget(2000, 3000, 210, 315))
+        assertEquals(8, jpegDecodeScaleForTarget(500, 750, 378, 567))
+        assertTrue(DesktopArtworkDecodeParallelism in 2..4)
+
+        val file2k = Files.createTempFile("nuvio-poster-2k", ".jpg").toFile()
+        val file1k = Files.createTempFile("nuvio-poster-1k", ".jpg").toFile()
+        fun writeSolidJpeg(target: java.io.File, width: Int, height: Int, rgb: Int) {
+            val img = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+            val g = img.createGraphics()
+            g.color = java.awt.Color(rgb)
+            g.fillRect(0, 0, width, height)
+            g.dispose()
+            ImageIO.write(img, "jpg", target)
+        }
+        writeSolidJpeg(file2k, 2000, 3000, 0x3366CC)
+        writeSolidJpeg(file1k, 1000, 1500, 0x3366CC)
+
+        val context = PlatformContext.INSTANCE
+        val loader = ImageLoader.Builder(context)
+            .components { add(HighQualityBitmapDecoder.Factory()) }
+            .build()
+        try {
+            for ((file, dstW, dstH) in listOf(
+                Triple(file2k, 378, 567),
+                Triple(file1k, 378, 567),
+                Triple(file2k, 210, 315),
+            )) {
+                val result = loader.execute(
+                    ImageRequest.Builder(context)
+                        .data(file)
+                        .size(dstW, dstH)
+                        .memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
+                        .precision(coil3.size.Precision.INEXACT)
+                        .scale(Scale.FILL)
+                        .build(),
+                ) as SuccessResult
+                val bmp = (result.image as coil3.BitmapImage).bitmap
+                assertEquals(dstW, bmp.width)
+                assertEquals(dstH, bmp.height)
+                // Center pixel should match the solid blue source within JPEG compression tolerance.
+                val pixel = bmp.getColor(dstW / 2, dstH / 2)
+                val r = (pixel shr 16) and 0xFF
+                val g = (pixel shr 8) and 0xFF
+                val b = pixel and 0xFF
+                assertTrue(kotlin.math.abs(r - 0x33) <= 8 && kotlin.math.abs(g - 0x66) <= 8 && kotlin.math.abs(b - 0xCC) <= 8,
+                    "unexpected color ($r,$g,$b) for ${file.name} -> ${dstW}x$dstH")
+            }
+        } finally {
+            loader.shutdown()
+            file2k.delete()
+            file1k.delete()
+        }
+    }
 }

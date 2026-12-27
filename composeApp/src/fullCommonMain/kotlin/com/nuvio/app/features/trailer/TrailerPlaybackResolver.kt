@@ -45,6 +45,10 @@ actual object TrailerPlaybackResolver {
     /** fork:innertubex — the session's visitor data, for resolvers that make their own InnerTube requests. */
     internal suspend fun visitorData(): String? = extractor.innerTubeSession().visitorData
 
+    /** Narrows an HLS master manifest fallback to a single video+audio variant pair so mpv skips probing 25+ unused variants. */
+    internal suspend fun narrowHlsManifestSource(source: TrailerPlaybackSource): TrailerPlaybackSource =
+        extractor.narrowHlsManifestSource(source)
+
     /** fork:youtube-mode - youtube.com's InnerTube as the WEB client, for the YouTube tab. Not part of the shared `expect` surface. */
     internal suspend fun webRequest(
         endpoint: String,

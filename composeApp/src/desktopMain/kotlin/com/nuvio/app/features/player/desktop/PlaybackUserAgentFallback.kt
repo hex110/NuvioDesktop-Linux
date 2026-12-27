@@ -18,8 +18,10 @@ internal object PlaybackUserAgentFallback {
     fun isRejection(message: String?): Boolean = message != null && REJECTION.containsMatchIn(message)
 
     /** [headers] as they are first sent to [url]: with [USER_AGENT] where its host is known to need it. */
-    fun headersFor(url: String, headers: Map<String, String>): Map<String, String> =
-        if (hostOf(url) in hosts && sendsBrowserAgent(headers)) withFallback(headers) else headers
+    fun headersFor(url: String, headers: Map<String, String>): Map<String, String> {
+        val host = hostOf(url) ?: return headers
+        return if (host in hosts && sendsBrowserAgent(headers)) withFallback(headers) else headers
+    }
 
     /**
      * The headers to open [url] with again after it refused [sent], or null when another User-Agent

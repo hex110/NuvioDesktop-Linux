@@ -129,6 +129,10 @@ internal fun HudButtonOrderRow(order: List<String>, hidden: Set<String>, isTable
         description = stringResource(Res.string.settings_playback_hud_button_order_description) + " " +
             stringResource(Res.string.settings_playback_hidden_hud_buttons_description),
         isTablet = isTablet,
+        modifier = Modifier.settingsSearchAnchors(
+            "x-playback-hud-button-order",
+            "x-playback-hidden-hud-buttons",
+        ),
         trailingContent = {
             Text(
                 text = if (hidden.isEmpty()) {

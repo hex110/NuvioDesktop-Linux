@@ -7,6 +7,7 @@ import com.nuvio.app.features.details.effectiveEpisodeNumber
 import com.nuvio.app.features.details.effectiveSeasonNumber
 import com.nuvio.app.features.details.sortedPlayableEpisodes
 import com.nuvio.app.features.player.skip.PlayerNextEpisodeRules
+import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import kotlin.random.Random
 
 /**
@@ -39,11 +40,16 @@ internal object PlaylistRandomEpisodes {
         return resolved
     }
 
-    private fun pick(meta: MetaDetails, seasons: List<Int>?): MetaVideo? {
-        val aired = meta.sortedPlayableEpisodes().filter { video ->
-            video.effectiveEpisodeNumber()?.let { it > 0 } == true &&
-                PlayerNextEpisodeRules.hasEpisodeAired(video.released)
-        }
+    internal fun pick(
+        meta: MetaDetails,
+        seasons: List<Int>?,
+        todayIsoDate: String = CurrentDateProvider.todayIsoDate(),
+        random: Random = Random.Default,
+    ): MetaVideo? {
+        val aired = PlayerNextEpisodeRules.filterAiredEpisodes(
+            videos = meta.sortedPlayableEpisodes(),
+            todayIsoDate = todayIsoDate,
+        ).filter { video -> video.effectiveEpisodeNumber()?.let { it > 0 } == true }
         val pool = if (!seasons.isNullOrEmpty()) {
             aired.filter { it.effectiveSeasonNumber() in seasons }.ifEmpty { aired }
         } else {
@@ -52,7 +58,7 @@ internal object PlaylistRandomEpisodes {
         if (pool.isEmpty()) return null
         val history = recent.getOrPut(meta.id) { ArrayDeque() }
         val fresh = pool.filterNot { it.id in history }.ifEmpty { pool }
-        val choice = fresh.random(Random.Default)
+        val choice = fresh.random(random)
         history.addLast(choice.id)
         // Remember up to half the pool, so small shows still get variety without running dry.
         while (history.size > (pool.size / 2).coerceAtLeast(1)) history.removeFirst()

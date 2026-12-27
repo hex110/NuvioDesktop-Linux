@@ -217,6 +217,29 @@ class ZipDeltaTest {
         assertTrue(reopenStarts.single() > 0, "reopened at $reopenStarts")
     }
 
+    @Test
+    fun aTransientIoExceptionDuringRangeOpenIsRetried() {
+        val exe = Random(9).nextBytes(300_000)
+        val zip = zipOf("Nuvio.exe" to exe)
+        val index = ZipDelta.readIndex(CountingSource(zip))
+        val plan = assertNotNull(ZipDelta.plan(index.entries, tempDir(), "Nuvio.exe"))
+        val staging = tempDir()
+        var openAttempts = 0
+        val flakyOpenSource = object : ZipRangeSource {
+            override val length: Long get() = zip.size.toLong()
+            override fun open(start: Long, endExclusive: Long): InputStream {
+                openAttempts++
+                if (openAttempts <= 2) throw java.io.IOException("transient reconnect error #$openAttempts")
+                return ByteArrayInputStream(zip, start.toInt(), (endExclusive - start).toInt())
+            }
+        }
+
+        ZipDelta.fetchChanged(flakyOpenSource, index, plan, staging) { _, _ -> }
+
+        assertContentEquals(exe, File(staging, "Nuvio.exe").readBytes())
+        assertEquals(3, openAttempts)
+    }
+
     /** Serves [hangAfterBytes] of [body], then blocks every read until closed, like a dead socket. */
     private class HangingStream(
         private val body: InputStream = ByteArrayInputStream(ByteArray(0)),

@@ -45,7 +45,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -219,15 +218,16 @@ object ProfileSettingsSync {
         }
     }
 
-    suspend fun pushCurrentProfileToRemote() {
+    suspend fun pushCurrentProfileToRemote(): Boolean {
         ensureRepositoriesLoaded()
-        syncMutex.withLock {
+        return syncMutex.withLock {
             runCatching {
                 val profileId = ProfileRepository.activeProfileId
                 pushToRemoteLocked(profileId, exportSettingsBlob(profileId))
+                true
             }.onFailure { error ->
                 log.e(error) { "pushCurrentProfileToRemote() — FAILED" }
-            }
+            }.getOrDefault(false)
         }
     }
 
@@ -255,14 +255,17 @@ object ProfileSettingsSync {
         }
 
         observeJob = scope.launch {
-            combine(signatureFlows) { currentObservedStateSignature() }
-                .distinctUntilChanged()
+            var lastSyncedSignature = currentObservedStateSignature()
+            combine(signatureFlows) { }
                 .drop(1)
                 .debounce(PUSH_DEBOUNCE_MS)
-                .collect { signature ->
+                .collect {
                     if (isApplyingRemoteBlob) return@collect
+                    val signature = currentObservedStateSignature()
+                    if (signature == lastSyncedSignature) return@collect
                     if (signature == skipNextPushSignature) {
                         skipNextPushSignature = null
+                        lastSyncedSignature = signature
                         return@collect
                     }
                     // Past this point the change is the user's own. Record it before anything can
@@ -271,7 +274,9 @@ object ProfileSettingsSync {
                     val authState = AuthRepository.state.value
                     if (authState !is AuthState.Authenticated || authState.isAnonymous) return@collect
                     if (isServerSyncInFlight) return@collect
-                    pushCurrentProfileToRemote()
+                    if (pushCurrentProfileToRemote()) {
+                        lastSyncedSignature = signature
+                    }
                 }
         }
     }

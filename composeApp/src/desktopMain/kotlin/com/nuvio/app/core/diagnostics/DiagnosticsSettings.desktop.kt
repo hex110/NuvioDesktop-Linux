@@ -44,13 +44,15 @@ private const val SampleIntervalMs = 1_000L
 @Composable
 internal actual fun MemoryDiagnosticsOverlay(modifier: Modifier) {
     val enabled by DiagnosticsSettings.memoryOverlayEnabled.collectAsState()
+    val appInView by com.nuvio.app.features.home.components.HomeHeroTrailerGate.appInView.collectAsState()
     var rows by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    LaunchedEffect(enabled) {
+    LaunchedEffect(enabled, appInView) {
         if (!enabled) {
             rows = emptyList()
             withContext(Dispatchers.Default) { pushToPlayers(null) }
             return@LaunchedEffect
         }
+        if (!appInView) return@LaunchedEffect
         while (true) {
             val next = withContext(Dispatchers.Default) {
                 MemoryBreakdownSampler.overlayRows(MemoryBreakdownSampler.sample()).also(::pushToPlayers)

@@ -367,9 +367,18 @@ internal object ArtworkPrewarmer {
             } catch (error: Exception) {
                 null
             } ?: return
-            if (HeroBackdropFramer.profileInBackground(url, image) != null) {
-                framed.incrementAndGet()
-                framedReady.incrementAndGet()
+            try {
+                if (HeroBackdropFramer.profileInBackground(url, image) != null) {
+                    framed.incrementAndGet()
+                    framedReady.incrementAndGet()
+                }
+            } finally {
+                val bitmap = (image as? coil3.BitmapImage)?.bitmap
+                if (bitmap != null && !bitmap.isClosed && !ManagedBitmapPool.isManaged(bitmap)) {
+                    val bytes = bitmap.width.toLong() * bitmap.height.toLong() * 4L
+                    runCatching { bitmap.close() }
+                    IdleHeapCollector.noteArtworkFreed(bytes)
+                }
             }
         }
 
@@ -426,6 +435,7 @@ internal object ArtworkPrewarmer {
                 }
             }
         } catch (error: CancellationException) {
+            if (framed.get() > 0) HeroBackdropFramer.releaseIdleModels(idleMs = 0L)
             persistFailedUrlsIfDirty()
             publish(running = false)
             // Otherwise a pass that Home restarted leaves no trace at all.
@@ -435,6 +445,7 @@ internal object ArtworkPrewarmer {
             }
             throw error
         }
+        if (framed.get() > 0) HeroBackdropFramer.releaseIdleModels(idleMs = 0L)
         persistFailedUrlsIfDirty()
         publish(running = false)
         prewarmLog.i {

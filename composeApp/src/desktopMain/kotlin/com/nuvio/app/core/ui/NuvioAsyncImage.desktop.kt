@@ -5,6 +5,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +39,7 @@ import coil3.size.Size as CoilSize
 import coil3.size.SizeResolver
 import coil3.request.ImageRequest
 import coil3.request.NullRequestDataException
+import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.FilterMipmap
 import org.jetbrains.skia.FilterMode
 import org.jetbrains.skia.MipmapMode
@@ -168,13 +170,19 @@ internal actual fun NuvioAsyncImage(
         { state ->
             when (state) {
                 is AsyncImagePainter.State.Loading -> {
-                    retained.painter?.let { state.copy(painter = it) }
+                    retained.currentPainter()?.let { state.copy(painter = it) }
                         ?: placeholder?.let { state.copy(painter = it) }
                         ?: state
                 }
                 is AsyncImagePainter.State.Success -> {
                     val image = state.result.image
-                    val wasEmpty = retained.painter == null
+                    if (image is BitmapImage && ManagedBitmapPool.isClosed(image.bitmap)) {
+                        // Managed bitmap closed before reaching EDT (e.g. long GC stall): never dereference
+                        // its native handle or hand a closed painter to Skiko; fall back to any live retained frame.
+                        val fallbackPainter = retained.currentPainter() ?: placeholder
+                        return@remember state.copy(painter = fallbackPainter ?: state.painter)
+                    }
+                    val wasEmpty = retained.currentPainter() == null
                     if (wasEmpty && state.result.dataSource == DataSource.NETWORK) {
                         shouldFadeNetworkLoad = true
                     }
@@ -187,18 +195,30 @@ internal actual fun NuvioAsyncImage(
                     )
                     if (image is SkiaAnimatedImage) {
                         state.copy(painter = SkiaAnimatedPainter(image)).also {
-                            retained.painter = it.painter
+                            retained.set(it.painter, bitmap = null)
+                        }
+                    } else if (image is BitmapImage) {
+                        val painter = ManagedBitmapPool.withPin(image.bitmap) {
+                            image.toScaledBitmapPainter(
+                                desktopImageScaling = effectiveDesktopImageScaling,
+                                // Identity of the *source*, so a card scrolled away and back reuses the
+                                // reduction the previous painter already paid for.
+                                sourceKey = state.result.memoryCacheKey?.toString() ?: state.result.diskCacheKey,
+                            ) ?: PinnedBitmapPainter(state.painter, image.bitmap)
+                        }
+                        if (painter == null) {
+                            val fallbackPainter = retained.currentPainter() ?: placeholder
+                            state.copy(painter = fallbackPainter ?: state.painter)
+                        } else {
+                            val retainedOk = retained.set(painter, bitmap = image.bitmap)
+                            if (retainedOk) {
+                                state.copy(painter = painter)
+                            } else {
+                                state.copy(painter = placeholder ?: state.painter)
+                            }
                         }
                     } else {
-                        image.toScaledBitmapPainter(
-                            desktopImageScaling = effectiveDesktopImageScaling,
-                            // Identity of the *source*, so a card scrolled away and back reuses the
-                            // reduction the previous painter already paid for.
-                            sourceKey = state.result.memoryCacheKey?.toString() ?: state.result.diskCacheKey,
-                        )
-                            ?.let { state.copy(painter = it) }
-                            ?.also { retained.painter = it.painter }
-                            ?: state.also { retained.painter = it.painter }
+                        state.also { retained.set(it.painter, bitmap = null) }
                     }
                 }
                 is AsyncImagePainter.State.Error -> {
@@ -277,6 +297,7 @@ private fun Any?.withDesktopArtworkSize(
     return (if (this is ImageRequest) newBuilder() else ImageRequest.Builder(context).data(this))
         .size(resolver)
         .precision(Precision.INEXACT)
+        .enableManagedBitmap()
         .apply { if (tagForCacheKey) desktopArtworkCacheSize() }
         .build()
 }
@@ -320,16 +341,18 @@ private fun Image.toScaledBitmapPainter(
  * screenfuls at every preset.
  */
 internal object ScaledBitmapCache {
-    internal const val MaxBytes = 64L * 1024 * 1024
+    internal const val MaxBytes = 24L * 1024 * 1024
 
     private val map = object : LinkedHashMap<String, ImageBitmap>(16, 0.75f, true) {}
     private var currentBytes = 0L
     private var maxBytes = MaxBytes
 
-    @Synchronized
     fun setBackgroundMode(restricted: Boolean) {
-        maxBytes = if (restricted) PlaybackScaledCacheBytes else MaxBytes
-        evictToBudget()
+        val evicted = synchronized(this) {
+            maxBytes = if (restricted) PlaybackScaledCacheBytes else MaxBytes
+            evictToBudgetLocked()
+        }
+        evicted.forEach { ManagedBitmapPool.release(it.asSkiaBitmap()) }
     }
 
     /** Bytes held now, for the memory diagnostics. */
@@ -338,32 +361,64 @@ internal object ScaledBitmapCache {
 
     fun key(sourceKey: String, size: IntSize): String = "$sourceKey|${size.width}x${size.height}"
 
-    @Synchronized
-    fun get(key: String): ImageBitmap? = map[key]
-
-    @Synchronized
-    fun put(key: String, bitmap: ImageBitmap) {
-        val bytes = bitmap.width.toLong() * bitmap.height.toLong() * 4
-        map.put(key, bitmap)?.let { currentBytes -= it.width.toLong() * it.height.toLong() * 4 }
-        currentBytes += bytes
-        evictToBudget()
+    fun get(key: String): ImageBitmap? {
+        var expired: ImageBitmap? = null
+        val hit = synchronized(this) {
+            val existing = map[key] ?: return@synchronized null
+            if (ManagedBitmapPool.isClosed(existing.asSkiaBitmap())) {
+                map.remove(key)
+                currentBytes -= existing.width.toLong() * existing.height.toLong() * 4
+                expired = existing
+                null
+            } else {
+                existing
+            }
+        }
+        expired?.let { ManagedBitmapPool.release(it.asSkiaBitmap()) }
+        hit?.let { ManagedBitmapPool.touch(it.asSkiaBitmap()) }
+        return hit
     }
 
-    private fun evictToBudget() {
+    fun put(key: String, bitmap: ImageBitmap) {
+        val skia = bitmap.asSkiaBitmap()
+        if (!ManagedBitmapPool.retain(skia)) return
+        val evicted = synchronized(this) {
+            val list = ArrayList<ImageBitmap>()
+            val bytes = bitmap.width.toLong() * bitmap.height.toLong() * 4
+            map.put(key, bitmap)?.let { old ->
+                currentBytes -= old.width.toLong() * old.height.toLong() * 4
+                list.add(old)
+            }
+            currentBytes += bytes
+            list.addAll(evictToBudgetLocked())
+            list
+        }
+        evicted.forEach { ManagedBitmapPool.release(it.asSkiaBitmap()) }
+    }
+
+    private fun evictToBudgetLocked(): List<ImageBitmap> {
         // accessOrder = true, so iteration starts at the least recently used.
+        val evicted = ArrayList<ImageBitmap>()
         val iterator = map.entries.iterator()
         while (currentBytes > maxBytes && iterator.hasNext()) {
             val eldest = iterator.next()
             iterator.remove()
             currentBytes -= eldest.value.width.toLong() * eldest.value.height.toLong() * 4
+            evicted.add(eldest.value)
         }
+        return evicted
     }
 
-    /** Evicting only drops this reference; a painter still drawing an entry keeps it alive. */
-    @Synchronized
+    /** Evicting only drops this cache's pin; a painter still drawing an entry keeps it alive. */
     fun clear() {
-        map.clear()
-        currentBytes = 0L
+        val evicted = synchronized(this) {
+            if (map.isEmpty()) return
+            val snapshot = ArrayList(map.values)
+            map.clear()
+            currentBytes = 0L
+            snapshot
+        }
+        evicted.forEach { ManagedBitmapPool.release(it.asSkiaBitmap()) }
     }
 
     @Synchronized
@@ -375,6 +430,7 @@ private class ScaledBitmapPainter(
     /** Null when the request carried no cache key; the painter then caches only in itself. */
     private val sourceKey: String? = null,
 ) : Painter() {
+    private val sourceBitmap: Bitmap = image.asSkiaBitmap()
     private var cachedSize: IntSize? = null
     private var cachedBitmap: ImageBitmap? = null
     private var alpha: Float = DefaultAlpha
@@ -398,6 +454,12 @@ private class ScaledBitmapPainter(
             drawWidth = drawSize.width,
             drawHeight = drawSize.height,
         )
+        ManagedBitmapPool.withPin(sourceBitmap) {
+            drawWithSourcePinned(drawSize)
+        }
+    }
+
+    private fun DrawScope.drawWithSourcePinned(drawSize: IntSize) {
         if (!shouldUseScaledBitmap(drawSize)) {
             drawSource(drawSize)
             return
@@ -405,7 +467,18 @@ private class ScaledBitmapPainter(
 
         val bitmap = cachedBitmapFor(drawSize)
         val bitmapSize = cachedSize ?: drawSize
+        val drew = ManagedBitmapPool.withPin(bitmap.asSkiaBitmap()) {
+            drawScaledBitmap(bitmap, bitmapSize, drawSize)
+            true
+        }
+        if (drew == null) {
+            cachedBitmap = null
+            cachedSize = null
+            drawSource(drawSize)
+        }
+    }
 
+    private fun DrawScope.drawScaledBitmap(bitmap: ImageBitmap, bitmapSize: IntSize, drawSize: IntSize) {
         drawImage(
             image = bitmap,
             srcOffset = IntOffset.Zero,
@@ -449,9 +522,11 @@ private class ScaledBitmapPainter(
         // Instance first: a settled card asks for the same size every frame, and this also absorbs
         // an in-flight resize animation via the tolerance band without touching the shared map.
         cachedBitmap?.let { bitmap ->
-            val cached = cachedSize
-            if (cached == drawSize) return bitmap
-            if (cached != null && cached.isWithinReuseToleranceOf(drawSize)) return bitmap
+            if (!ManagedBitmapPool.isClosed(bitmap.asSkiaBitmap())) {
+                val cached = cachedSize
+                if (cached == drawSize) return bitmap
+                if (cached != null && cached.isWithinReuseToleranceOf(drawSize)) return bitmap
+            }
         }
         val sharedKey = sourceKey?.let { ScaledBitmapCache.key(it, drawSize) }
         sharedKey?.let(ScaledBitmapCache::get)?.let { shared ->
@@ -503,9 +578,15 @@ private class ScaledBitmapPainter(
 
     /** Same reduction the decoder performs; see [reduceHighQuality]. */
     private fun ImageBitmap.downscaleTo(target: IntSize): ImageBitmap {
-        val source = SkiaImage.makeFromBitmap(asSkiaBitmap())
+        val sourceSkia = asSkiaBitmap()
+        val source = SkiaImage.makeFromBitmap(sourceSkia)
         return try {
-            source.reduceHighQuality(target.width, target.height).asComposeImageBitmap()
+            val scaled = source.reduceHighQuality(target.width, target.height)
+            scaled.setImmutable()
+            if (ManagedBitmapPool.isManaged(sourceSkia)) {
+                ManagedBitmapPool.register(scaled)
+            }
+            scaled.asComposeImageBitmap()
         } finally {
             source.close()
         }
@@ -513,12 +594,115 @@ private class ScaledBitmapPainter(
 }
 
 /**
+ * Delegating [Painter] that guards draws of a [ManagedBitmapPool]-tracked [Bitmap] with a scoped
+ * [ManagedBitmapPool.withPin] borrow (the `NuvioDesktopImageScaling.Disabled` path used by hero
+ * backdrops and logos).
+ *
+ * Deliberately NOT a [RememberObserver]: Coil's `AsyncImagePainter` wraps disk/network loads in a
+ * `CrossfadePainter` (which does not implement `RememberObserver`), so `AsyncImagePainter.onForgotten`
+ * never forwards `onForgotten` to the inner painter and any pin acquired in `Painter.onRemembered`
+ * would leak forever. Composition-lifetime pinning is owned solely by [RetainedArtwork], which is
+ * remembered directly by Compose inside [NuvioAsyncImage].
+ */
+private class PinnedBitmapPainter(
+    private val delegate: Painter,
+    private val bitmap: Bitmap,
+) : Painter() {
+    private var alpha: Float = DefaultAlpha
+    private var colorFilter: ColorFilter? = null
+
+    override val intrinsicSize: Size
+        get() = delegate.intrinsicSize
+
+    override fun DrawScope.onDraw() {
+        ManagedBitmapPool.withPin(bitmap) {
+            with(delegate) { draw(size, alpha, colorFilter) }
+        }
+    }
+
+    override fun applyAlpha(alpha: Float): Boolean {
+        this.alpha = alpha
+        return true
+    }
+
+    override fun applyColorFilter(colorFilter: ColorFilter?): Boolean {
+        this.colorFilter = colorFilter
+        return true
+    }
+}
+
+/**
  * Holds the painter a surface last drew successfully, so a reload of the same picture is invisible.
+ *
+ * Remembered directly by Compose inside [NuvioAsyncImage] (bypassing Coil's `CrossfadePainter`),
+ * so [onForgotten]/[onAbandoned] are guaranteed to release the [ManagedBitmapPool] pin the moment
+ * the composable leaves composition or switches models.
  *
  * A plain holder rather than snapshot state on purpose: it is written from inside the state
  * transform, and a snapshot write there would invalidate the composition that is already being
  * updated by the load itself.
  */
-private class RetainedArtwork {
-    var painter: Painter? = null
+private class RetainedArtwork : RememberObserver {
+    private var painter: Painter? = null
+    private var pinnedBitmap: Bitmap? = null
+    private var remembered = false
+    private var disposed = false
+
+    fun currentPainter(): Painter? {
+        val current = painter ?: return null
+        val bitmap = pinnedBitmap
+        if (bitmap != null && ManagedBitmapPool.isClosed(bitmap)) {
+            painter = null
+            pinnedBitmap = null
+            return null
+        }
+        return current
+    }
+
+    fun set(nextPainter: Painter?, bitmap: Bitmap?): Boolean {
+        if (disposed) return false
+        val prevBitmap = pinnedBitmap
+        if (bitmap !== prevBitmap) {
+            if (remembered) {
+                val acquired = bitmap?.let(ManagedBitmapPool::retain) ?: false
+                prevBitmap?.let(ManagedBitmapPool::release)
+                if (bitmap != null && !acquired) {
+                    pinnedBitmap = null
+                    painter = null
+                    return false
+                }
+                pinnedBitmap = bitmap
+            } else {
+                pinnedBitmap = bitmap
+            }
+        }
+        painter = nextPainter
+        return true
+    }
+
+    override fun onRemembered() {
+        remembered = true
+        disposed = false
+        val bitmap = pinnedBitmap ?: return
+        if (!ManagedBitmapPool.retain(bitmap)) {
+            pinnedBitmap = null
+            painter = null
+        }
+    }
+
+    override fun onForgotten() = clear()
+
+    override fun onAbandoned() = clear()
+
+    private fun clear() {
+        val wasRemembered = remembered
+        remembered = false
+        disposed = true
+        val prev = pinnedBitmap
+        pinnedBitmap = null
+        painter = null
+        if (wasRemembered && prev != null) {
+            ManagedBitmapPool.release(prev)
+        }
+    }
 }

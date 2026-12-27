@@ -345,7 +345,7 @@ internal class ResumingRangeStream(
 ) : InputStream() {
     private var position = start
     private var resumes = 0
-    private var current: InputStream? = source.open(start, endExclusive)
+    private var current: InputStream? = null
 
     override fun read(): Int {
         val one = ByteArray(1)
@@ -357,13 +357,13 @@ internal class ResumingRangeStream(
         if (length == 0) return 0
         if (position >= endExclusive) return -1
         while (true) {
-            val stream = current ?: source.open(position, endExclusive).also { current = it }
             val read = try {
+                val stream = current ?: source.open(position, endExclusive).also { current = it }
                 stream.read(buffer, offset, minOf(length.toLong(), endExclusive - position).toInt())
             } catch (error: java.io.IOException) {
                 if (resumes >= maxResumes) throw error
                 resumes++
-                runCatching { stream.close() }
+                runCatching { current?.close() }
                 current = null
                 continue
             }
@@ -371,7 +371,7 @@ internal class ResumingRangeStream(
                 // The connection ended before the range did: same as a dropped read.
                 if (resumes >= maxResumes) throw EOFException("Range ended at $position of $endExclusive")
                 resumes++
-                runCatching { stream.close() }
+                runCatching { current?.close() }
                 current = null
                 continue
             }
@@ -404,10 +404,16 @@ internal class HttpZipRangeSource(
     private val client: HttpClient,
     private val url: String,
 ) : ZipRangeSource {
+    @Volatile private var expectedTotalLength: Long? = null
+    @Volatile private var expectedETag: String? = null
+
     override val length: Long by lazy {
         val response = send(0, 1)
         response.body().close()
-        contentRangeTotal(response) ?: error("Server did not report the archive length.")
+        val total = contentRangeTotal(response) ?: error("Server did not report the archive length.")
+        expectedTotalLength = total
+        expectedETag = normalizeETag(response.headers().firstValue("ETag").orElse(null))
+        total
     }
 
     override fun open(start: Long, endExclusive: Long): InputStream {
@@ -417,6 +423,20 @@ internal class HttpZipRangeSource(
         if (response.statusCode() != 206 || !range.startsWith("bytes $start-")) {
             response.body().close()
             error("Server ignored the byte range (HTTP ${response.statusCode()}).")
+        }
+        val total = contentRangeTotal(response)
+        val knownTotal = expectedTotalLength
+        if (knownTotal != null && total != null && total != knownTotal) {
+            response.body().close()
+            error("Archive size changed mid-download ($knownTotal -> $total).")
+        }
+        val responseETag = normalizeETag(response.headers().firstValue("ETag").orElse(null))
+        val knownETag = expectedETag
+        if (knownETag != null && responseETag != null && responseETag != knownETag) {
+            response.body().close()
+            error("Archive ETag changed mid-download.")
+        } else if (knownETag == null && responseETag != null) {
+            expectedETag = responseETag
         }
         return StallGuardInputStream(response.body())
     }
@@ -438,6 +458,9 @@ internal class HttpZipRangeSource(
         return response
     }
 
+    private fun normalizeETag(raw: String?): String? =
+        raw?.trim()?.removePrefix("W/")?.removePrefix("w/")?.trim()?.takeIf(String::isNotBlank)
+
     private fun contentRangeTotal(response: HttpResponse<*>): Long? =
         response.headers().firstValue("Content-Range").orElse(null)
             ?.substringAfterLast('/')
@@ -451,7 +474,7 @@ internal val DOWNLOAD_HEADERS_TIMEOUT: Duration = Duration.ofSeconds(60)
 internal const val DOWNLOAD_STALL_MILLIS = 30_000L
 
 private val stallWatchdog: ScheduledExecutorService by lazy {
-    Executors.newSingleThreadScheduledExecutor { task ->
+    Executors.newScheduledThreadPool(2) { task ->
         Thread(task, "nuvio-download-watchdog").apply { isDaemon = true }
     }
 }
@@ -480,7 +503,8 @@ internal class StallGuardInputStream(
         if (!reading || stalled) return
         if (System.nanoTime() - readStartedNanos < TimeUnit.MILLISECONDS.toNanos(stallMillis)) return
         stalled = true
-        runCatching { delegate.close() }
+        // Close off the watchdog pool so a wedged TLS socket teardown cannot stall future checks.
+        Thread({ runCatching { delegate.close() } }, "nuvio-stall-close").apply { isDaemon = true }.start()
     }
 
     private fun stallError(cause: Throwable? = null) =
@@ -514,7 +538,9 @@ internal class StallGuardInputStream(
 
     override fun close() {
         check.cancel(false)
-        delegate.close()
+        // When stalled, checkStall() has already launched an off-thread close for the wedged socket;
+        // calling delegate.close() synchronously here would still block the resuming thread.
+        if (!stalled) delegate.close()
     }
 }
 

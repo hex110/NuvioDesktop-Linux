@@ -84,6 +84,24 @@ internal object DesktopStorage {
     fun prewarmStoresAsync() {
         if (!prewarmStarted.compareAndSet(false, true)) return
         Thread({
+            // Before the stores load: a data folder set read-only in Explorer marks every file in it
+            // read-only, and then no save lands. Only the files we write: the top of the data
+            // folder and the account folders. Not image_cache and the like (~190k files on one PC).
+            runCatching {
+                val startedAt = System.nanoTime()
+                val cleared = ReadOnlyFiles.sweep(
+                    dirs = listOf(rootDir),
+                    trees = rootDir.resolve("accounts").let { accounts ->
+                        if (accountDir.startsWith(accounts)) listOf(accounts) else listOf(accounts, accountDir)
+                    },
+                )
+                if (cleared > 0) {
+                    log.w {
+                        "cleared read-only on $cleared data file(s) in " +
+                            "${(System.nanoTime() - startedAt) / 1_000_000}ms"
+                    }
+                }
+            }
             val files = runCatching {
                 listOf(accountDir, rootDir).distinct().flatMap { dir ->
                     Files.list(dir).use { entries ->
@@ -107,7 +125,22 @@ internal object DesktopStorage {
                     priority = Thread.MIN_PRIORITY
                 }
             }
-            names.forEach { name -> pool.execute { runCatching { store(name).contains("") } } }
+            names.forEach { name ->
+                pool.execute {
+                    runCatching {
+                        val file = storeFile(name)
+                        // Small settings stores load straight into memory; large stores (>= 64 KB)
+                        // are warmed into the OS page cache only so Defender's cold-open scan still
+                        // happens off the UI thread without retaining tens of MB of Properties in heap.
+                        val size = runCatching { Files.size(file) }.getOrDefault(0L)
+                        if (size >= PREWARM_HEAP_MAX_BYTES) {
+                            warmFileIntoOsCache(file)
+                        } else {
+                            store(name).contains("")
+                        }
+                    }
+                }
+            }
             pool.shutdown()
             pool.awaitTermination(1, TimeUnit.MINUTES)
             log.i { "store prewarm: ${names.size} stores in ${(System.nanoTime() - startedAt) / 1_000_000}ms" }
@@ -115,6 +148,17 @@ internal object DesktopStorage {
     }
 
     private const val PREWARM_THREADS = 4
+    private const val PREWARM_HEAP_MAX_BYTES = 64L * 1024L
+
+    internal fun warmFileIntoOsCache(file: Path) {
+        if (!Files.isRegularFile(file)) return
+        val buffer = ByteArray(32 * 1024)
+        Files.newInputStream(file).use { input ->
+            while (input.read(buffer) >= 0) {
+                // Intentionally discarded: primes the OS page cache and AV scan at 0 bytes of heap.
+            }
+        }
+    }
 
     /**
      * Big or non-Home stores prewarmed a few seconds after Home is up instead of during `0-500ms`:
@@ -156,10 +200,12 @@ internal object DesktopStorage {
                         priority = Thread.MIN_PRIORITY
                     }
                 }
-                names.forEach { name -> pool.execute { runCatching { store(name).contains("") } } }
+                names.forEach { name ->
+                    pool.execute { runCatching { warmFileIntoOsCache(storeFile(name)) } }
+                }
                 pool.shutdown()
                 pool.awaitTermination(2, TimeUnit.MINUTES)
-                log.i { "store prewarm after Home: ${names.size} stores in ${(System.nanoTime() - startedAt) / 1_000_000}ms" }
+                log.i { "store prewarm after Home (OS cache only): ${names.size} stores in ${(System.nanoTime() - startedAt) / 1_000_000}ms" }
             }, "nuvio-storage-prewarm-late-main").apply {
                 isDaemon = true
                 priority = Thread.MIN_PRIORITY
@@ -573,8 +619,8 @@ internal object DesktopStorage {
         return evictedChars
     }
 
-    private const val IDLE_STORE_EVICT_MS = 90_000L
-    private const val IDLE_STORE_MIN_CHARS = 128L * 1024L
+    private const val IDLE_STORE_EVICT_MS = 30_000L
+    private const val IDLE_STORE_MIN_CHARS = 32L * 1024L
 
     private data class ValueStamp(val length: Int, val hash: Long)
 
@@ -743,7 +789,7 @@ internal object DesktopStorage {
                 consecutiveFailures = 0
                 lastAccessMs = 0L
             }
-            listOf(file, backupFile, tempFile).forEach { path -> runCatching { Files.deleteIfExists(path) } }
+            listOf(file, backupFile, tempFile).forEach { path -> runCatching { ReadOnlyFiles.deleteIfExists(path) } }
         }
 
         internal fun evictIfIdleAndClean(nowMs: Long, idleMs: Long, minChars: Long): Long = synchronized(lock) {
@@ -958,12 +1004,16 @@ internal object DesktopStorage {
                 // fork:hardening - force the bytes to disk before the swap. Without it a power cut (an
                 // HTPC is often switched off at the wall) can land the rename but not the data, leaving
                 // a zero-length file that reads back as a valid, empty store.
-                java.nio.channels.FileChannel.open(
-                    tmp,
-                    java.nio.file.StandardOpenOption.CREATE,
-                    java.nio.file.StandardOpenOption.WRITE,
-                    java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
-                ).use { channel ->
+                // A file with the read-only attribute (a data folder set read-only in Explorer)
+                // refuses both the open and the swap: clear it and try once more.
+                ReadOnlyFiles.retryClearing(tmp) {
+                    java.nio.channels.FileChannel.open(
+                        tmp,
+                        java.nio.file.StandardOpenOption.CREATE,
+                        java.nio.file.StandardOpenOption.WRITE,
+                        java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
+                    )
+                }.use { channel ->
                     val output = java.nio.channels.Channels.newOutputStream(channel)
                     snapshot.store(output, "Nuvio desktop preferences")
                     output.flush()
@@ -972,19 +1022,21 @@ internal object DesktopStorage {
                 // Keep the outgoing version as .bak: a hard link costs no copy, and the swap below
                 // replaces only the directory entry, so the link keeps the previous contents.
                 runCatching {
-                    Files.deleteIfExists(backupFile)
+                    ReadOnlyFiles.deleteIfExists(backupFile)
                     if (Files.exists(file)) Files.createLink(backupFile, file)
                 }
-                runCatching {
-                    Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE)
-                }.recoverCatching {
-                    // Rare: some filesystems reject ATOMIC_MOVE onto an existing target. A plain
-                    // replace still swaps in a fully-written temp file, so the destination is never
-                    // left half-written the way the old truncate-in-place write could.
-                    Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING)
-                }.getOrThrow()
+                ReadOnlyFiles.retryClearing(file, tmp) {
+                    runCatching {
+                        Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE)
+                    }.recoverCatching {
+                        // Rare: some filesystems reject ATOMIC_MOVE onto an existing target. A plain
+                        // replace still swaps in a fully-written temp file, so the destination is never
+                        // left half-written the way the old truncate-in-place write could.
+                        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING)
+                    }.getOrThrow()
+                }
             } catch (error: Throwable) {
-                runCatching { Files.deleteIfExists(tmp) }
+                ReadOnlyFiles.deleteIfExists(tmp)
                 throw error
             }
         }

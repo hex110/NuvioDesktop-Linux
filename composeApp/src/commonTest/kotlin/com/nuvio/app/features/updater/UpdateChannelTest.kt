@@ -69,6 +69,12 @@ class UpdateChannelTest {
         assertTrue(offered(stable, localVersion = "1.14.0", installedNightlyId = "a".repeat(64)))
         assertTrue(UpdateAvailability.isChannelSwitch(stable, installedNightlyId = "a".repeat(64)))
         assertFalse(UpdateAvailability.isChannelSwitch(stable, installedNightlyId = null))
+
+        // A hand-installed nightly has no marker, only a nightly build stamp; it must still be
+        // offered the switch back to stable.
+        val manualNightly = selfBuilt("2026-08-28T10:15:00Z", channel = "nightly")
+        assertTrue(offered(stable, localVersion = "1.14.0", installedNightlyId = null, runningBuild = manualNightly))
+        assertTrue(UpdateAvailability.isChannelSwitch(stable, installedNightlyId = null, runningBuild = manualNightly))
     }
 
     @Test

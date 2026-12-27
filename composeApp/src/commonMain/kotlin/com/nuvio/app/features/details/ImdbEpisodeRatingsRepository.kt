@@ -80,9 +80,6 @@ object ImdbEpisodeRatingsRepository {
         tmdbId: Int?,
     ): Map<Pair<Int, Int>, Double> {
         if (!imdbId.isNullOrBlank()) {
-            val primary = toRatingsMap(ImdbTapframeApi.getSeasonRatings(imdbId))
-            if (primary.isNotEmpty()) return primary
-
             val directImdb = episodeDtosToRatingsMap(ImdbGraphQlApi.getEpisodeRatings(imdbId))
             if (directImdb.isNotEmpty()) return directImdb
 

@@ -1,5 +1,8 @@
 package com.nuvio.app.features.mdblist
 
+import com.nuvio.app.core.build.AppVersionConfig
+import com.nuvio.app.features.watchprogress.WatchProgressEntry
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -12,6 +15,13 @@ import kotlin.test.assertTrue
  * quietly switch to a form the server interprets differently.
  */
 class MdbListScrobbleBodyTest {
+    private val expectedAppVersion = AppVersionConfig.DESKTOP_VERSION_NAME.ifBlank { "dev" }
+
+    @AfterTest
+    fun tearDown() {
+        MdbListProgressRepository.clearLocalState()
+    }
+
     @Test
     fun `movie body matches the documented movie scrobble shape`() {
         val body = MdbListScrobbleRepository.encodeBodyForTest(
@@ -21,7 +31,10 @@ class MdbListScrobbleBodyTest {
             progress = 15.5f,
         )
 
-        assertEquals("""{"movie":{"ids":{"imdb":"tt0111161","tmdb":278}},"progress":15.5}""", body)
+        assertEquals(
+            """{"movie":{"ids":{"imdb":"tt0111161","tmdb":278}},"progress":15.5,"app_name":"NuvioDesktop","app_version":"$expectedAppVersion"}""",
+            body,
+        )
     }
 
     @Test
@@ -35,7 +48,82 @@ class MdbListScrobbleBodyTest {
             progress = 10f,
         )
 
-        assertEquals("""{"show":{"ids":{"tmdb":1396},"season":1,"episode":2},"progress":10.0}""", body)
+        assertEquals(
+            """{"show":{"ids":{"tmdb":1396},"season":1,"episode":2},"progress":10.0,"app_name":"NuvioDesktop","app_version":"$expectedAppVersion"}""",
+            body,
+        )
+    }
+
+    @Test
+    fun `scrobble start pause and stop use v2 endpoints while clear stays on v1`() {
+        assertEquals("/v2/scrobble/start", MdbListScrobbleRepository.endpointPath("start"))
+        assertEquals("/v2/scrobble/pause", MdbListScrobbleRepository.endpointPath("pause"))
+        assertEquals("/v2/scrobble/stop", MdbListScrobbleRepository.endpointPath("stop"))
+        assertEquals("/scrobble/clear", MdbListScrobbleRepository.endpointPath("clear"))
+    }
+
+    @Test
+    fun `a 409 conflict on stop counts as a confirmed watch while 409 on pause does not`() {
+        val stopConflict = MdbListScrobbleRepository.interpretScrobbleResponse(
+            action = "stop",
+            status = 409,
+            body = """{"error":"Item already scrobbled"}""",
+        )
+        val pauseConflict = MdbListScrobbleRepository.interpretScrobbleResponse(
+            action = "pause",
+            status = 409,
+            body = """{"error":"conflict"}""",
+        )
+
+        assertTrue(stopConflict.handled)
+        assertTrue(stopConflict.confirmsWatched)
+        assertTrue(pauseConflict.handled)
+        assertFalse(pauseConflict.confirmsWatched)
+    }
+
+    @Test
+    fun `marking watched drops covered paused movie and show episode sessions`() {
+        val movieEntry = WatchProgressEntry(
+            contentType = "movie",
+            parentMetaId = "tt1",
+            parentMetaType = "movie",
+            videoId = "tt1",
+            title = "Movie 1",
+            lastPositionMs = 1_000L,
+            durationMs = 10_000L,
+            progressPercent = 40f,
+            lastUpdatedEpochMs = 10L,
+        )
+        val otherMovieEntry = movieEntry.copy(parentMetaId = "tt2", videoId = "tt2", title = "Movie 2")
+        val episodeEntry = WatchProgressEntry(
+            contentType = "series",
+            parentMetaId = "tt9",
+            parentMetaType = "series",
+            videoId = "tt9:1:2",
+            title = "Show 9",
+            seasonNumber = 1,
+            episodeNumber = 2,
+            lastPositionMs = 1_000L,
+            durationMs = 10_000L,
+            progressPercent = 50f,
+            lastUpdatedEpochMs = 20L,
+        )
+        MdbListProgressRepository.seedEntriesForTest(
+            entries = listOf(movieEntry, otherMovieEntry, episodeEntry),
+            clearTargets = mapOf(
+                "tt1" to MdbListScrobbleItem.Movie(MdbListScrobbleRepository.MdbListIds(imdb = "tt1")),
+                "tt2" to MdbListScrobbleItem.Movie(MdbListScrobbleRepository.MdbListIds(imdb = "tt2")),
+                "tt9:1:2" to MdbListScrobbleItem.Episode(MdbListScrobbleRepository.MdbListIds(imdb = "tt9"), 1, 2),
+            ),
+        )
+
+        val removed = MdbListProgressRepository.dropSessionsCoveredByWatched(
+            movieIds = listOf(MdbListScrobbleRepository.MdbListIds(imdb = "tt1")),
+            showIds = listOf(MdbListScrobbleRepository.MdbListIds(imdb = "tt9")),
+        )
+
+        assertTrue(removed)
+        assertEquals(listOf("tt2"), MdbListProgressRepository.uiState.value.entries.map { it.videoId })
     }
 
     @Test
@@ -59,7 +147,7 @@ class MdbListScrobbleBodyTest {
                 MdbListScrobbleItem.Movie(MdbListScrobbleRepository.MdbListIds(tmdb = 550)),
                 progress = raw,
             )
-            val rendered = body.substringAfter("\"progress\":").trimEnd('}')
+            val rendered = body.substringAfter("\"progress\":").substringBefore(",")
             val digits = rendered.count(Char::isDigit)
             assertTrue(digits <= 5, "progress $rendered rendered $digits digits for input $raw")
         }

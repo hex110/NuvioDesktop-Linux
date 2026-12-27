@@ -78,11 +78,15 @@ private class DitheredGradient(
         val end = lerp(mid, to, strength)
 
         val builder = RuntimeShaderBuilder(backdropEffect)
-        builder.uniform("from", start.red, start.green, start.blue)
-        builder.uniform("to", end.red, end.green, end.blue)
-        builder.uniform("axis", axisX, axisY)
-        builder.uniform("axisLengthSquared", lengthSquared)
-        return builder.makeShader().asComposeShader()
+        return try {
+            builder.uniform("from", start.red, start.green, start.blue)
+            builder.uniform("to", end.red, end.green, end.blue)
+            builder.uniform("axis", axisX, axisY)
+            builder.uniform("axisLengthSquared", lengthSquared)
+            builder.makeShader().asComposeShader()
+        } finally {
+            builder.close()
+        }
     }
 
     override fun equals(other: Any?): Boolean =

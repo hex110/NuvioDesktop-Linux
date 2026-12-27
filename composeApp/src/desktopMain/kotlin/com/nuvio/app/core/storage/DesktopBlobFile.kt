@@ -68,21 +68,25 @@ internal class DesktopBlobFile(
         Files.createDirectories(target.parent)
         val temp = target.resolveSibling("${target.fileName}.tmp")
         try {
-            Files.newOutputStream(temp).buffered().use(encode)
+            // A read-only file (data folder set read-only in Explorer) refuses the open and the
+            // replace: ReadOnlyFiles clears the attribute and tries once more.
+            ReadOnlyFiles.retryClearing(temp) { Files.newOutputStream(temp) }.buffered().use(encode)
         } catch (error: Throwable) {
-            Files.deleteIfExists(temp)
+            ReadOnlyFiles.deleteIfExists(temp)
             throw error
         }
-        try {
-            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+        ReadOnlyFiles.retryClearing(target, temp) {
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+            }
         }
     }
 
     fun delete(): Unit = synchronized(lock) {
-        Files.deleteIfExists(file)
-        Files.deleteIfExists(file.resolveSibling("${file.fileName}.tmp"))
+        ReadOnlyFiles.deleteIfExists(file)
+        ReadOnlyFiles.deleteIfExists(file.resolveSibling("${file.fileName}.tmp"))
     }
 
     private fun migrateLegacy(): String? {

@@ -15,6 +15,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.io.path.exists
 import kotlin.io.path.fileSize
 import kotlin.io.path.inputStream
@@ -59,7 +60,20 @@ internal actual object HeroBackdropFramer {
     actual fun peek(key: String): HeroBackdropFramingProfile? = synchronized(memory) { memory[key] }
 
     /** Loads onnxruntime and both models (once; the result is cached). For the native self-test. */
-    fun modelsAvailable(): Boolean = FramingModels.get() != null
+    fun modelsAvailable(): Boolean = FramingModels.modelsAvailable()
+
+    /**
+     * Closes the native ONNX sessions when they have sat unused for at least [idleMs]. Safe to call
+     * from any thread; returns `false` without blocking if an analysis is currently running.
+     */
+    fun releaseIdleModels(
+        nowMs: Long = FramingModels.clockMs(),
+        idleMs: Long = DefaultModelIdleMs,
+    ): Boolean = FramingModels.releaseIfIdle(nowMs = nowMs, idleMs = idleMs)
+
+    internal fun areModelsLoaded(): Boolean = FramingModels.isLoaded()
+
+    internal const val DefaultModelIdleMs = 10_000L
 
     actual suspend fun profile(key: String, image: Image?): HeroBackdropFramingProfile? =
         profile(key, image, background = false)
@@ -99,7 +113,7 @@ internal actual object HeroBackdropFramer {
             return stored
         }
         val bitmap = (image as? BitmapImage)?.bitmap ?: return null
-        if (bitmap.width <= 0 || bitmap.height <= 0) return null
+        if (com.nuvio.app.core.ui.ManagedBitmapPool.isClosed(bitmap)) return null
 
         // Two layers showing the same backdrop (a fade back to it) share one analysis.
         val (deferred, owner) = synchronized(inFlight) {
@@ -110,11 +124,16 @@ internal actual object HeroBackdropFramer {
         var result: HeroBackdropFramingProfile? = null
         try {
             result = analysisTurn(background) { withContext(analysisDispatcher) {
-                readRgba(bitmap)?.let { pixels ->
+                readRgbaForFraming(bitmap)?.let { sample ->
                     val started = System.nanoTime()
-                    analyzeHeroBackdropPixels(pixels, bitmap.width, bitmap.height)?.also {
+                    analyzeHeroBackdropPixels(
+                        rgba = sample.rgba,
+                        width = sample.width,
+                        height = sample.height,
+                        imageAspect = sample.sourceWidth.toFloat() / sample.sourceHeight,
+                    )?.also {
                         framingLog.d {
-                            "Analysed ${bitmap.width}x${bitmap.height} in " +
+                            "Analysed ${sample.sourceWidth}x${sample.sourceHeight} (sampled ${sample.width}x${sample.height}) in " +
                                 "${(System.nanoTime() - started) / 1_000_000}ms, ${it.faces.size} faces"
                         }
                     }
@@ -138,10 +157,90 @@ internal actual object HeroBackdropFramer {
         return result
     }
 
-    private fun readRgba(bitmap: org.jetbrains.skia.Bitmap): ByteArray? {
-        val info = ImageInfo(bitmap.width, bitmap.height, ColorType.RGBA_8888, ColorAlphaType.UNPREMUL)
-        return bitmap.readPixels(info, bitmap.width * 4, 0, 0)
-    }
+    internal class FramingSample(
+        val rgba: ByteArray,
+        val width: Int,
+        val height: Int,
+        val sourceWidth: Int,
+        val sourceHeight: Int,
+    )
+
+    /**
+     * Reads [bitmap] into a `<= 640px` RGBA buffer using exact box-area averaging over small
+     * (`<= 64 KB`) scanline strips. Copying a full 3360x1890 / 4K backdrop into a single Kotlin
+     * `ByteArray` allocated 25-33 MB straight into GraalVM Old Gen per framing run; streaming in
+     * small strips keeps every temporary buffer in Eden and outputs ~0.9 MB instead.
+     */
+    internal fun readRgbaForFraming(bitmap: org.jetbrains.skia.Bitmap): FramingSample? =
+        com.nuvio.app.core.ui.ManagedBitmapPool.withPin(bitmap) { pinned ->
+            val srcW = pinned.width
+            val srcH = pinned.height
+            if (srcW <= 0 || srcH <= 0) return@withPin null
+            if (srcW <= FaceInputSize && srcH <= FaceInputSize) {
+                val info = ImageInfo(srcW, srcH, ColorType.RGBA_8888, ColorAlphaType.UNPREMUL)
+                val full = pinned.readPixels(info, srcW * 4, 0, 0) ?: return@withPin null
+                return@withPin FramingSample(full, srcW, srcH, srcW, srcH)
+            }
+            val scale = FaceInputSize.toFloat() / max(srcW, srcH)
+            val dstW = (srcW * scale).roundToInt().coerceIn(1, FaceInputSize)
+            val dstH = (srcH * scale).roundToInt().coerceIn(1, FaceInputSize)
+            val horizontal = AreaWeights(srcW, dstW)
+            val vertical = AreaWeights(srcH, dstH)
+            val rowBytes = srcW * 4
+            // Keep each strip read under ~64 KB (below GraalVM's 128 KB unaligned-chunk threshold).
+            val stripCapacityRows = (65_536 / rowBytes).coerceIn(1, 32)
+            var stripStartY = -1
+            var stripHeight = 0
+            var stripPixels: ByteArray? = null
+            val cachedRow = FloatArray(dstW * 3)
+            var cachedSrcY = -1
+            val out = ByteArray(dstW * dstH * 4)
+            val acc = FloatArray(dstW * 3)
+
+            for (y in 0 until dstH) {
+                acc.fill(0f)
+                for (tap in vertical.start[y] until vertical.start[y + 1]) {
+                    val srcY = vertical.index[tap]
+                    if (srcY != cachedSrcY) {
+                        if (stripPixels == null || srcY < stripStartY || srcY >= stripStartY + stripHeight) {
+                            stripStartY = srcY
+                            stripHeight = min(stripCapacityRows, srcH - srcY)
+                            val stripInfo = ImageInfo(srcW, stripHeight, ColorType.RGBA_8888, ColorAlphaType.UNPREMUL)
+                            stripPixels = pinned.readPixels(stripInfo, rowBytes, 0, stripStartY) ?: return@withPin null
+                        }
+                        val pixels = stripPixels
+                        val sourceRow = (srcY - stripStartY) * rowBytes
+                        for (x in 0 until dstW) {
+                            var red = 0f
+                            var green = 0f
+                            var blue = 0f
+                            for (hTap in horizontal.start[x] until horizontal.start[x + 1]) {
+                                val src = sourceRow + horizontal.index[hTap] * 4
+                                val w = horizontal.weight[hTap]
+                                red += (pixels[src].toInt() and 0xFF) * w
+                                green += (pixels[src + 1].toInt() and 0xFF) * w
+                                blue += (pixels[src + 2].toInt() and 0xFF) * w
+                            }
+                            cachedRow[x * 3] = red
+                            cachedRow[x * 3 + 1] = green
+                            cachedRow[x * 3 + 2] = blue
+                        }
+                        cachedSrcY = srcY
+                    }
+                    val vWeight = vertical.weight[tap]
+                    for (i in acc.indices) acc[i] += cachedRow[i] * vWeight
+                }
+                val dstRow = y * dstW * 4
+                for (x in 0 until dstW) {
+                    val dst = dstRow + x * 4
+                    out[dst] = acc[x * 3].roundToInt().coerceIn(0, 255).toByte()
+                    out[dst + 1] = acc[x * 3 + 1].roundToInt().coerceIn(0, 255).toByte()
+                    out[dst + 2] = acc[x * 3 + 2].roundToInt().coerceIn(0, 255).toByte()
+                    out[dst + 3] = 0xFF.toByte()
+                }
+            }
+            FramingSample(out, dstW, dstH, srcW, srcH)
+        }
 
     private const val MemoryEntries = 512
     private const val BackgroundYieldPollMs = 20L
@@ -150,8 +249,12 @@ internal actual object HeroBackdropFramer {
 /**
  * Analyses unpremultiplied RGBA pixels, touching no cache. Null when the models cannot load.
  */
-internal fun analyzeHeroBackdropPixels(rgba: ByteArray, width: Int, height: Int): HeroBackdropFramingProfile? =
-    FramingModels.get()?.analyze(rgba, width, height)
+internal fun analyzeHeroBackdropPixels(
+    rgba: ByteArray,
+    width: Int,
+    height: Int,
+    imageAspect: Float = width.toFloat() / height,
+): HeroBackdropFramingProfile? = FramingModels.analyze(rgba, width, height, imageAspect)
 
 /**
  * The two ONNX sessions, loaded once on first use.
@@ -164,11 +267,16 @@ private class FramingModels private constructor(
     private val saliency: OrtSession,
     private val faces: OrtSession,
 ) {
-    fun analyze(rgba: ByteArray, width: Int, height: Int): HeroBackdropFramingProfile {
+    fun analyze(
+        rgba: ByteArray,
+        width: Int,
+        height: Int,
+        imageAspect: Float = width.toFloat() / height,
+    ): HeroBackdropFramingProfile {
         val saliencyMap = runSaliency(rgba, width, height)
         val (subjectMass, edgeCut) = rowProfiles(saliencyMap)
         return HeroBackdropFramingProfile(
-            imageAspect = width.toFloat() / height,
+            imageAspect = imageAspect,
             subjectMass = subjectMass,
             edgeCut = edgeCut,
             faces = runFaces(rgba, width, height),
@@ -322,24 +430,80 @@ private class FramingModels private constructor(
         }
     }
 
+    fun close() {
+        runCatching { saliency.close() }
+        runCatching { faces.close() }
+    }
+
     companion object {
+        private val sessionLock = ReentrantLock()
         @Volatile private var loaded: FramingModels? = null
         @Volatile private var failed = false
+        @Volatile private var lastUsedAtMs = 0L
+        @Volatile internal var clockMs: () -> Long = System::currentTimeMillis
 
-        fun get(): FramingModels? {
+        fun isLoaded(): Boolean = loaded != null
+
+        fun modelsAvailable(): Boolean {
+            sessionLock.lock()
+            try {
+                getLocked() ?: return false
+                lastUsedAtMs = clockMs()
+                return true
+            } finally {
+                sessionLock.unlock()
+            }
+        }
+
+        fun analyze(
+            rgba: ByteArray,
+            width: Int,
+            height: Int,
+            imageAspect: Float = width.toFloat() / height,
+        ): HeroBackdropFramingProfile? {
+            sessionLock.lock()
+            try {
+                val models = getLocked() ?: return null
+                return try {
+                    models.analyze(rgba, width, height, imageAspect)
+                } finally {
+                    lastUsedAtMs = clockMs()
+                }
+            } finally {
+                sessionLock.unlock()
+            }
+        }
+
+        fun releaseIfIdle(nowMs: Long, idleMs: Long): Boolean {
+            if (loaded == null) return false
+            if (idleMs > 0L && nowMs - lastUsedAtMs < idleMs) return false
+            if (!sessionLock.tryLock()) return false
+            val toClose = try {
+                val current = loaded ?: return false
+                if (idleMs > 0L && nowMs - lastUsedAtMs < idleMs) return false
+                loaded = null
+                current
+            } finally {
+                sessionLock.unlock()
+            }
+            toClose.close()
+            framingLog.i { "Released idle backdrop framing ONNX sessions" }
+            return true
+        }
+
+        private fun getLocked(): FramingModels? {
             loaded?.let { return it }
             if (failed) return null
-            synchronized(this) {
-                loaded?.let { return it }
-                if (failed) return null
-                return runCatching { load() }
-                    .onFailure {
-                        failed = true
-                        framingLog.w(it) { "Backdrop framing models unavailable; using the manual position" }
-                    }
-                    .getOrNull()
-                    ?.also { loaded = it }
-            }
+            return runCatching { load() }
+                .onFailure {
+                    failed = true
+                    framingLog.w(it) { "Backdrop framing models unavailable; using the manual position" }
+                }
+                .getOrNull()
+                ?.also {
+                    loaded = it
+                    lastUsedAtMs = clockMs()
+                }
         }
 
         private fun load(): FramingModels {
@@ -349,13 +513,27 @@ private class FramingModels private constructor(
                 val bytes = checkNotNull(PackagedResources.open("backdrop-framing/$name")) {
                     "Missing model resource $name"
                 }.use { it.readBytes() }
-                val options = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(2)
-                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                return OrtSession.SessionOptions().use { options ->
+                    options.setIntraOpNumThreads(2)
+                    options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                    // ONNX Runtime's default CPU BFCArena + memory pattern cache retains ~550-600 MB
+                    // of power-of-2 workspace chunks for u2netp + yunet forever after first use
+                    // (2026-12-21: unattributedNative jumped 351 -> 982 MB after 4 runs and stayed
+                    // at 914 MB after 2 Full GCs). Disabling the arena lets intermediate tensors
+                    // return to the OS allocator immediately after each inference.
+                    options.setCPUArenaAllocator(false)
+                    options.setMemoryPatternOptimization(false)
+                    environment.createSession(bytes, options)
                 }
-                return environment.createSession(bytes, options)
             }
-            return FramingModels(environment, session("u2netp.onnx"), session("yunet.onnx"))
+            val saliency = session("u2netp.onnx")
+            val faces = try {
+                session("yunet.onnx")
+            } catch (error: Throwable) {
+                runCatching { saliency.close() }
+                throw error
+            }
+            return FramingModels(environment, saliency, faces)
         }
     }
 }
@@ -375,37 +553,49 @@ private class FaceCandidate(val score: Float, val x: Float, val y: Float, val wi
  * Exact box coverage, fractional at the edges — the same filter the framing was tuned with.
  * Bilinear sampling moved some crops by half the range on the bench, so this is not cosmetic.
  */
-private fun areaResample(rgba: ByteArray, width: Int, height: Int, targetWidth: Int, targetHeight: Int): FloatArray {
+internal fun areaResample(rgba: ByteArray, width: Int, height: Int, targetWidth: Int, targetHeight: Int): FloatArray {
+    val out = FloatArray(targetWidth * targetHeight * 3)
+    if (width == targetWidth && height == targetHeight) {
+        for (pixel in 0 until width * height) {
+            val src = pixel * 4
+            val dst = pixel * 3
+            out[dst] = (rgba[src].toInt() and 0xFF).toFloat()
+            out[dst + 1] = (rgba[src + 1].toInt() and 0xFF).toFloat()
+            out[dst + 2] = (rgba[src + 2].toInt() and 0xFF).toFloat()
+        }
+        return out
+    }
     val horizontal = AreaWeights(width, targetWidth)
     val vertical = AreaWeights(height, targetHeight)
-    // Horizontal pass: one row of the source at a time into targetWidth x height.
-    val rows = FloatArray(targetWidth * height * 3)
-    for (y in 0 until height) {
-        val sourceRow = y * width * 4
-        val targetRow = y * targetWidth * 3
-        for (x in 0 until targetWidth) {
-            var red = 0f
-            var green = 0f
-            var blue = 0f
-            for (tap in horizontal.start[x] until horizontal.start[x + 1]) {
-                val source = sourceRow + horizontal.index[tap] * 4
-                val weight = horizontal.weight[tap]
-                red += (rgba[source].toInt() and 0xFF) * weight
-                green += (rgba[source + 1].toInt() and 0xFF) * weight
-                blue += (rgba[source + 2].toInt() and 0xFF) * weight
-            }
-            rows[targetRow + x * 3] = red
-            rows[targetRow + x * 3 + 1] = green
-            rows[targetRow + x * 3 + 2] = blue
-        }
-    }
-    val out = FloatArray(targetWidth * targetHeight * 3)
+    // Fused horizontal + vertical pass using one reusable row buffer (targetWidth * 3 floats, ~7 KB)
+    // instead of a full targetWidth * height * 3 intermediate array (up to ~14.5 MB in Old Gen).
+    val rowBuf = FloatArray(targetWidth * 3)
+    var cachedSrcY = -1
     for (y in 0 until targetHeight) {
+        val targetRow = y * targetWidth * 3
         for (tap in vertical.start[y] until vertical.start[y + 1]) {
-            val sourceRow = vertical.index[tap] * targetWidth * 3
+            val srcY = vertical.index[tap]
+            if (srcY != cachedSrcY) {
+                val sourceRow = srcY * width * 4
+                for (x in 0 until targetWidth) {
+                    var red = 0f
+                    var green = 0f
+                    var blue = 0f
+                    for (hTap in horizontal.start[x] until horizontal.start[x + 1]) {
+                        val source = sourceRow + horizontal.index[hTap] * 4
+                        val weight = horizontal.weight[hTap]
+                        red += (rgba[source].toInt() and 0xFF) * weight
+                        green += (rgba[source + 1].toInt() and 0xFF) * weight
+                        blue += (rgba[source + 2].toInt() and 0xFF) * weight
+                    }
+                    rowBuf[x * 3] = red
+                    rowBuf[x * 3 + 1] = green
+                    rowBuf[x * 3 + 2] = blue
+                }
+                cachedSrcY = srcY
+            }
             val weight = vertical.weight[tap]
-            val targetRow = y * targetWidth * 3
-            for (i in 0 until targetWidth * 3) out[targetRow + i] += rows[sourceRow + i] * weight
+            for (i in 0 until targetWidth * 3) out[targetRow + i] += rowBuf[i] * weight
         }
     }
     return out

@@ -12,8 +12,23 @@ internal object ChapterSkipDetector {
     private const val MIN_INTRO_DURATION_SECONDS = 2.0
     private const val MAX_INTRO_DURATION_SECONDS = 3 * 60.0
     private const val MIN_OUTRO_DURATION_SECONDS = 2.0
-    private const val MAX_OUTRO_DURATION_SECONDS = 10 * 60.0
+    private const val MAX_OUTRO_DURATION_SECONDS = 4 * 60.0
+    private const val MAX_CREDITS_DURATION_SECONDS = 15 * 60.0
     private const val MIN_OUTRO_START_FRACTION = 0.60
+
+    private const val SONG_SUFFIX = """(\s*[-:|("\u2013\u2014]\s*.*)?"""
+    private val OPENING_SONG_PATTERN = Regex(
+        """^\s*(op(ening)?)(\s*(credits|theme))?\s*\d*$SONG_SUFFIX\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ENDING_SONG_PATTERN = Regex(
+        """^\s*(ed|ending)(\s*(credits|theme))?\s*\d*$SONG_SUFFIX\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CREDITS_PATTERN = Regex(
+        """^\s*(end|closing)?\s*credits\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun findIntervals(
         chapters: List<PlayerChapter>,
@@ -60,12 +75,14 @@ internal object ChapterSkipDetector {
 
         val validDuration = durationSeconds?.takeIf { it.isFinite() && it > 0.0 }
         val outroSegments = ordered.mapIndexedNotNull { index, chapter ->
-            if (!isOutroTitle(chapter.title)) return@mapIndexedNotNull null
+            val isCredits = isCreditsTitle(chapter.title)
+            if (!isCredits && !isOutroTitle(chapter.title)) return@mapIndexedNotNull null
             val endTime = ordered.getOrNull(index + 1)?.startTime ?: validDuration ?: return@mapIndexedNotNull null
             val segmentDuration = endTime - chapter.startTime
+            val maxDuration = if (isCredits) MAX_CREDITS_DURATION_SECONDS else MAX_OUTRO_DURATION_SECONDS
             if (
                 chapter.startTime < (validDuration ?: endTime) * MIN_OUTRO_START_FRACTION ||
-                segmentDuration !in MIN_OUTRO_DURATION_SECONDS..MAX_OUTRO_DURATION_SECONDS
+                segmentDuration !in MIN_OUTRO_DURATION_SECONDS..maxDuration
             ) {
                 return@mapIndexedNotNull null
             }
@@ -83,6 +100,7 @@ internal object ChapterSkipDetector {
     }
 
     private fun isIntroTitle(title: String): Boolean {
+        if (OPENING_SONG_PATTERN.matches(title)) return true
         val normalized = normalizedTitle(title)
         return normalized in setOf(
             "intro",
@@ -99,7 +117,11 @@ internal object ChapterSkipDetector {
     private fun isOpeningEndMarker(title: String): Boolean =
         normalizedTitle(title) == "opening"
 
+    private fun isCreditsTitle(title: String): Boolean =
+        CREDITS_PATTERN.matches(title)
+
     private fun isOutroTitle(title: String): Boolean {
+        if (ENDING_SONG_PATTERN.matches(title)) return true
         val normalized = normalizedTitle(title)
         return normalized in setOf(
             "outro",
@@ -107,9 +129,6 @@ internal object ChapterSkipDetector {
             "ending",
             "ending theme",
             "ending credits",
-            "end credits",
-            "credits",
-            "closing credits",
         )
     }
 

@@ -71,6 +71,8 @@ import com.nuvio.app.features.player.desktop.DesktopWindowModeStorage
 import com.nuvio.app.features.player.desktop.applyNativeBorderlessFullscreen
 import com.nuvio.app.features.player.desktop.applyNativeDesktopWindowChrome
 import com.nuvio.app.features.player.desktop.applyNativeWindowCloaked
+import com.nuvio.app.features.player.desktop.applyNativeWindowCloakedWithHwnd
+import com.nuvio.app.features.player.desktop.uncloakNativeWindowHandle
 import com.nuvio.app.features.player.desktop.applyNativeCompactPlayerWindow
 import com.nuvio.app.features.player.desktop.desktopAppFullscreenState
 import com.nuvio.app.features.player.desktop.desktopPictureInPictureState
@@ -708,6 +710,7 @@ fun main(args: Array<String>) {
         }
         val osShuttingDown = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
         val exitDesktopApplication = {
+            DesktopSingleInstance.markExiting()
             flushWindowGeometry()
             runCatching { P2pStreamingEngine.shutdown() }
             runCatching { com.nuvio.app.features.usenet.UsenetEngine.shutdown() }
@@ -810,13 +813,29 @@ fun main(args: Array<String>) {
                         // Apply dark DWM chrome and cloak BEFORE ShowWindow so DWM never composites
                         // an unpainted Swing/GDI surface, white title bar, or windowed-to-fullscreen jump.
                         applyNativeDesktopWindowChrome(window)
-                        if (applyNativeWindowCloaked(window, true)) {
+                        val cloakedHwnd = applyNativeWindowCloakedWithHwnd(window, true)
+                        if (cloakedHwnd != null) {
                             startupWindowCloaked.set(true)
                             System.out.println(
                                 "Info: (DesktopStartup) startup window cloaked after " +
                                     "${System.currentTimeMillis() - desktopStartupStartedAt}ms " +
                                     "(showing=${window.isShowing})"
                             )
+                            // Independent off-EDT safety net: Compose's LaunchedEffect timeout
+                            // runs on the EDT and cannot fire if startup stalls or throws on the
+                            // UI thread, which would otherwise leave a permanently invisible HWND.
+                            kotlin.concurrent.thread(isDaemon = true, name = "nuvio-uncloak-watchdog") {
+                                runCatching { Thread.sleep(3_000L) }
+                                if (startupWindowCloaked.compareAndSet(true, false)) {
+                                    startupWindowUncloaked.set(true)
+                                    uncloakNativeWindowHandle(cloakedHwnd)
+                                    com.nuvio.app.StartupWindowRevealGate.release()
+                                    System.err.println(
+                                        "Warn: (DesktopStartup) startup window uncloaked by off-EDT watchdog after " +
+                                            "${System.currentTimeMillis() - desktopStartupStartedAt}ms"
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1515,6 +1534,7 @@ fun main(args: Array<String>) {
                     com.nuvio.app.features.panelring.PanelRingHint()
                     com.nuvio.app.features.input.GamepadCursorHint()
                     com.nuvio.app.features.input.OnScreenKeyboardOverlay()
+                    com.nuvio.app.core.ui.FrameClockProbeFocusObserver(window)
                     com.nuvio.app.core.ui.FrameCadenceTelemetry()
                     com.nuvio.app.core.ui.FrameBudgetTelemetry()
                     com.nuvio.app.core.ui.SteadyFramePacingEffect(window)

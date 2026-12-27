@@ -12,9 +12,17 @@ import com.nuvio.app.features.home.components.HeroBackdropPrefetcher
  */
 internal class HeroBackdropPrefetchJoinInterceptor : Interceptor {
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
-        if (chain.request.extras[HeroBackdropPrefetcher.PrefetchExtra] != true) {
-            HeroBackdropPrefetcher.awaitInFlight(chain.request.data)
+        if (chain.request.extras[HeroBackdropPrefetcher.PrefetchExtra] == true) {
+            // Prefetched 4K hero backdrops are initiated from commonMain and must still participate
+            // in deterministic Skia bitmap disposal when evicted from the memory cache.
+            val managed = if (chain.request.extras[ManagedBitmapExtra] == true) {
+                chain.request
+            } else {
+                chain.request.newBuilder().enableManagedBitmap().build()
+            }
+            return chain.withRequest(managed).proceed()
         }
+        HeroBackdropPrefetcher.awaitInFlight(chain.request.data)
         return chain.proceed()
     }
 }

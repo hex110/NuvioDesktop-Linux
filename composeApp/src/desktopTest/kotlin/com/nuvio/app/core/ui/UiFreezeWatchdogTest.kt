@@ -36,6 +36,31 @@ class UiFreezeWatchdogTest {
         }
     }
 
+    @Test
+    fun `samples the EDT during a startup freeze even before the first ping answers`() {
+        val lines = CopyOnWriteArrayList<String>()
+        val capture = object : LogWriter() {
+            override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
+                if (tag == "UiFreeze") lines += message
+            }
+        }
+        Logger.addLogWriter(capture)
+        try {
+            // Ensure the AWT EDT exists, then clear the cached reference to simulate startup before
+            // the first watchdog ping has ever answered.
+            EventQueue.invokeAndWait { }
+            UiFreezeWatchdog.clearCachedUiThreadForTest()
+            UiFreezeWatchdog.startWatching()
+            EventQueue.invokeAndWait { blockUiThreadFor(1_600) }
+            Thread.sleep(600)
+            assertEquals(1, lines.size, "lines: $lines")
+            assertTrue("blockUiThreadFor" in lines.single(), lines.single())
+            assertTrue("samples 0" !in lines.single(), lines.single())
+        } finally {
+            Logger.setLogWriters(Logger.config.logWriterList - capture)
+        }
+    }
+
     private fun blockUiThreadFor(ms: Long) {
         val until = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < until) Thread.onSpinWait()

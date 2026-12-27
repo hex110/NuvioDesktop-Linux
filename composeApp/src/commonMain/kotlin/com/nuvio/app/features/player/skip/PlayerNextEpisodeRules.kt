@@ -1,9 +1,14 @@
 package com.nuvio.app.features.player.skip
 
 import com.nuvio.app.features.details.MetaVideo
+import com.nuvio.app.features.details.playbackEpisodeNumber
+import com.nuvio.app.features.details.playbackSeasonNumber
 import com.nuvio.app.features.details.resolveSeriesEpisodePosition
 import com.nuvio.app.features.details.sortedPlaybackEpisodePositions
+import com.nuvio.app.features.watching.domain.isoCalendarDateOrNull
 import com.nuvio.app.features.watching.domain.isShortPlaceholderDuration
+import com.nuvio.app.features.watchprogress.CurrentDateProvider
+import com.nuvio.app.features.watchprogress.localReleaseDateOrNull
 
 object PlayerNextEpisodeRules {
 
@@ -44,6 +49,7 @@ object PlayerNextEpisodeRules {
         currentVideoId: String? = null,
         parentMetaId: String? = null,
         isSkipped: ((MetaVideo) -> Boolean)? = null,
+        todayIsoDate: String = CurrentDateProvider.todayIsoDate(),
     ): MetaVideo? {
         val next = resolveNextEpisode(videos, currentSeason, currentEpisode, currentVideoId, parentMetaId)
             ?: return null
@@ -63,7 +69,7 @@ object PlayerNextEpisodeRules {
             .filter { candidate -> current.seasonNumber <= 0 || candidate.seasonNumber > 0 }
             .map { it.video }
             .firstOrNull { video -> !isSkipped(video) }
-            ?.takeIf { hasEpisodeAired(it.released) }
+            ?.takeIf { hasEpisodeAired(video = it, allVideos = videos, todayIsoDate = todayIsoDate) }
             ?: next
     }
 
@@ -101,11 +107,12 @@ object PlayerNextEpisodeRules {
         thresholdMinutesBeforeEnd: Float,
     ): Boolean {
         // An error clip or debrid placeholder is not the episode, so it never leads into the next.
-        if (isShortPlaceholderDuration(durationMs)) return false
-        val outroSegments = skipIntervals.filter { it.type in OUTRO_SEGMENT_TYPES }
+        if (durationMs <= 0L || isShortPlaceholderDuration(durationMs)) return false
+        val outroSegments = skipIntervals.filter {
+            it.type in OUTRO_SEGMENT_TYPES && it.startTime * 1_000.0 < durationMs
+        }
 
         if (outroSegments.isNotEmpty()) {
-            if (durationMs <= 0L) return false
             val latestOutroEndMs = (outroSegments.maxOf { it.endTime } * 1_000.0).toLong()
             val postOutroGapMs = durationMs - latestOutroEndMs
 
@@ -140,7 +147,6 @@ object PlayerNextEpisodeRules {
         }
 
         // Fallback to the settings threshold when no outro data exists.
-        if (durationMs <= 0L) return false
         return when (thresholdMode) {
             NextEpisodeThresholdMode.PERCENTAGE -> {
                 val clampedPercent = thresholdPercent.coerceIn(97f, 100f)
@@ -154,30 +160,142 @@ object PlayerNextEpisodeRules {
         }
     }
 
-    fun hasEpisodeAired(raw: String?): Boolean {
-        val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return true
-        val dateStr = when {
-            value.length >= 10 -> value.substring(0, 10)
-            else -> return true
-        }
-        // Parse YYYY-MM-DD
-        val parts = dateStr.split("-")
-        if (parts.size != 3) return true
-        val year = parts[0].toIntOrNull() ?: return true
-        val month = parts[1].toIntOrNull() ?: return true
-        val day = parts[2].toIntOrNull() ?: return true
+    fun hasEpisodeAired(
+        raw: String?,
+        todayIsoDate: String = CurrentDateProvider.todayIsoDate(),
+    ): Boolean = classifyEpisodeAirStatus(raw, todayIsoDate) != EpisodeAirStatus.Unaired
 
-        val today = currentDateComponents()
-        return compareDate(year, month, day, today.year, today.month, today.day) <= 0
+    /**
+     * Series-aware aired check.
+     *
+     * Metadata providers (TMDB, TVDB, AIOMetadata) routinely list announced future seasons and
+     * upcoming episodes with no `released` date (TBA). When the series has no release dates on any
+     * episode (e.g. local library or a minimal addon), undated episodes stay playable; when the
+     * series *does* carry release dates, an undated episode only counts as aired if a strictly
+     * later main-season episode has already aired.
+     */
+    fun hasEpisodeAired(
+        video: MetaVideo,
+        allVideos: List<MetaVideo>,
+        todayIsoDate: String = CurrentDateProvider.todayIsoDate(),
+    ): Boolean {
+        val todayDate = isoCalendarDateOrNull(todayIsoDate) ?: CurrentDateProvider.todayIsoDate()
+        when (classifyEpisodeAirStatus(video.released, todayDate)) {
+            EpisodeAirStatus.Aired -> return true
+            EpisodeAirStatus.Unaired -> return false
+            EpisodeAirStatus.Unknown -> Unit
+        }
+
+        var hasAnyReleaseDate = false
+        val targetSeason = video.playbackSeasonNumber()
+        val targetEpisode = video.playbackEpisodeNumber()
+        val canInferFromLaterAired =
+            targetSeason != null && targetEpisode != null && targetSeason > 0 && targetEpisode > 0
+
+        for (candidate in allVideos) {
+            val status = classifyEpisodeAirStatus(candidate.released, todayDate)
+            if (status != EpisodeAirStatus.Unknown) {
+                hasAnyReleaseDate = true
+            }
+            if (canInferFromLaterAired && status == EpisodeAirStatus.Aired) {
+                val candidateSeason = candidate.playbackSeasonNumber()
+                val candidateEpisode = candidate.playbackEpisodeNumber()
+                if (candidateSeason != null && candidateEpisode != null && candidateSeason > 0 && candidateEpisode > 0 &&
+                    (candidateSeason > targetSeason || (candidateSeason == targetSeason && candidateEpisode > targetEpisode))
+                ) {
+                    return true
+                }
+            }
+        }
+
+        return !hasAnyReleaseDate
     }
 
-    private fun compareDate(
-        y1: Int, m1: Int, d1: Int,
-        y2: Int, m2: Int, d2: Int,
-    ): Int {
-        if (y1 != y2) return y1.compareTo(y2)
-        if (m1 != m2) return m1.compareTo(m2)
-        return d1.compareTo(d2)
+    /** Linear-time batch equivalent of [hasEpisodeAired] over a series' episode list. */
+    fun filterAiredEpisodes(
+        videos: List<MetaVideo>,
+        todayIsoDate: String = CurrentDateProvider.todayIsoDate(),
+    ): List<MetaVideo> {
+        if (videos.isEmpty()) return emptyList()
+        val todayDate = isoCalendarDateOrNull(todayIsoDate) ?: CurrentDateProvider.todayIsoDate()
+        val statuses = videos.map { video -> classifyEpisodeAirStatus(video.released, todayDate) }
+        if (statuses.none { it != EpisodeAirStatus.Unknown }) return videos
+
+        var latestAiredSeason = Int.MIN_VALUE
+        var latestAiredEpisode = Int.MIN_VALUE
+        videos.forEachIndexed { index, video ->
+            if (statuses[index] != EpisodeAirStatus.Aired) return@forEachIndexed
+            val season = video.playbackSeasonNumber() ?: return@forEachIndexed
+            val episode = video.playbackEpisodeNumber() ?: return@forEachIndexed
+            if (season > 0 && episode > 0 &&
+                (season > latestAiredSeason || (season == latestAiredSeason && episode > latestAiredEpisode))
+            ) {
+                latestAiredSeason = season
+                latestAiredEpisode = episode
+            }
+        }
+
+        return videos.filterIndexed { index, video ->
+            when (statuses[index]) {
+                EpisodeAirStatus.Aired -> true
+                EpisodeAirStatus.Unaired -> false
+                EpisodeAirStatus.Unknown -> {
+                    if (latestAiredSeason == Int.MIN_VALUE) {
+                        false
+                    } else {
+                        val season = video.playbackSeasonNumber()
+                        val episode = video.playbackEpisodeNumber()
+                        season != null && episode != null && season > 0 && episode > 0 &&
+                            (season < latestAiredSeason || (season == latestAiredSeason && episode < latestAiredEpisode))
+                    }
+                }
+            }
+        }
+    }
+
+    private enum class EpisodeAirStatus {
+        Aired,
+        Unaired,
+        Unknown,
+    }
+
+    private val yearMonthRegex = Regex("""^(\d{4})-(\d{2})$""")
+    private val bareYearRegex = Regex("""^(\d{4})$""")
+
+    private fun classifyEpisodeAirStatus(raw: String?, todayIsoDate: String): EpisodeAirStatus {
+        val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return EpisodeAirStatus.Unknown
+        val todayDate = isoCalendarDateOrNull(todayIsoDate) ?: CurrentDateProvider.todayIsoDate()
+
+        localReleaseDateOrNull(value)?.let { releaseDate ->
+            return if (releaseDate <= todayDate) EpisodeAirStatus.Aired else EpisodeAirStatus.Unaired
+        }
+
+        if (value.length > 10 && value[10] == ' ') {
+            isoCalendarDateOrNull(value.substring(0, 10))?.let { releaseDate ->
+                return if (releaseDate <= todayDate) EpisodeAirStatus.Aired else EpisodeAirStatus.Unaired
+            }
+        }
+
+        yearMonthRegex.matchEntire(value)?.let { match ->
+            val month = match.groupValues[2].toIntOrNull()
+            if (month != null && month in 1..12) {
+                return if (value <= todayDate.substring(0, 7)) {
+                    EpisodeAirStatus.Aired
+                } else {
+                    EpisodeAirStatus.Unaired
+                }
+            }
+        }
+
+        bareYearRegex.matchEntire(value)?.let {
+            val year = value.toIntOrNull()
+            val todayYear = todayDate.substring(0, 4).toIntOrNull()
+            if (year != null && todayYear != null) {
+                return if (year <= todayYear) EpisodeAirStatus.Aired else EpisodeAirStatus.Unaired
+            }
+        }
+
+        return EpisodeAirStatus.Unknown
     }
 
     val OUTRO_SEGMENT_TYPES = setOf("outro", "ed", "mixed-ed")

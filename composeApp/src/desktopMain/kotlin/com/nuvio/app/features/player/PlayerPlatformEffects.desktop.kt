@@ -3,6 +3,8 @@ package com.nuvio.app.features.player
 import com.nuvio.app.core.ui.DesktopArtworkCaches
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -22,8 +24,14 @@ actual fun EnterImmersivePlayerMode(keepScreenAwake: Boolean) {
     LaunchedEffect(Unit) {
         delay(5_000)
         val session = DesktopArtworkCaches.beginPlayback()
-        DesktopIdleHeapTrim.onPlaybackStarted()
         try {
+            // Defer the ~150 ms STW full GC until after the first frame renders (capped at 15 s)
+            // so opening/seeking a high-bitrate stream never eats a stop-the-world pause mid-open.
+            withTimeoutOrNull(15_000L) {
+                DesktopIdleHeapTrim.playbackFirstFrameRendered.first { it }
+            }
+            delay(1_500L)
+            DesktopIdleHeapTrim.onPlaybackStarted()
             awaitCancellation()
         } finally {
             DesktopArtworkCaches.endPlayback(session)

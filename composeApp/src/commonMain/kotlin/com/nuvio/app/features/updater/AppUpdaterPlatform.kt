@@ -106,6 +106,7 @@ expect object AppUpdaterPlatform {
         assetUrl: String,
         assetName: String,
         expectedSha256: String?,
+        expectedSizeBytes: Long? = null,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
     ): Result<String>
 
@@ -113,5 +114,8 @@ expect object AppUpdaterPlatform {
 
     fun openUnknownSourcesSettings()
 
-    fun installDownloadedApk(path: String): Result<UpdateInstallOutcome>
+    suspend fun installDownloadedApk(
+        path: String,
+        onBeforeRestart: (() -> Unit)? = null,
+    ): Result<UpdateInstallOutcome>
 }

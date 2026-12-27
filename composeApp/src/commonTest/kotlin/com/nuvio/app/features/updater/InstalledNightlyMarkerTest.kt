@@ -100,4 +100,49 @@ class InstalledNightlyMarkerTest {
         assertNull(decision.recordBuildId)
         assertFalse(decision.clearPending)
     }
+
+    @Test
+    fun `drops the marker when the build stamp disagrees with the running binary`() {
+        val decision = decideNightlyMarker(
+            hasMarker = true,
+            swapPending = true,
+            runningBuildId = null,
+            lastSeenBuildId = "20260822-090000",
+            swapOutcome = PendingSwapOutcome.Succeeded,
+            stampMismatch = true,
+        )
+
+        assertFalse(decision.keepMarker)
+        assertNull(decision.recordBuildId)
+        assertTrue(decision.clearPending)
+    }
+
+    @Test
+    fun `drops the marker when the swap helper reported failure`() {
+        val decision = decideNightlyMarker(
+            hasMarker = true,
+            swapPending = true,
+            runningBuildId = null,
+            lastSeenBuildId = "20260822-090000",
+            swapOutcome = PendingSwapOutcome.Failed,
+        )
+
+        assertFalse(decision.keepMarker)
+        assertTrue(decision.clearPending)
+    }
+
+    @Test
+    fun `keeps the marker when an unchanged delta swap succeeded`() {
+        val decision = decideNightlyMarker(
+            hasMarker = true,
+            swapPending = true,
+            runningBuildId = "20260822-090000",
+            lastSeenBuildId = "20260822-090000",
+            swapOutcome = PendingSwapOutcome.SucceededUnchanged,
+        )
+
+        assertTrue(decision.keepMarker)
+        assertEquals("20260822-090000", decision.recordBuildId)
+        assertTrue(decision.clearPending)
+    }
 }

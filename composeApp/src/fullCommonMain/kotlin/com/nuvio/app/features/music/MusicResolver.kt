@@ -205,6 +205,7 @@ object MusicResolver {
         val what = if (ageGated) "age-gated" else "bot-checked"
         return try {
             fallback.resolveVideo(videoId, youTubeCaller()?.maxShortSide, ageGated)
+                ?.let { TrailerPlaybackResolver.narrowHlsManifestSource(it) }
                 ?.also { log.i { "$videoId ($what) opened through ${fallback.name}" } }
         } catch (error: CancellationException) {
             throw error
@@ -248,7 +249,9 @@ object MusicResolver {
             var resolved = resolveSource(videoId) ?: return fallbackSource(videoId, needsVideo, alreadyAsked = tokenFirst)
             if (paused()) {
                 // YouTube is refusing us: a second ask or another client would only lengthen the block.
-                return verifiedSource(resolved, needsVideo)
+                return verifiedSource(resolved, needsVideo)?.let { chosen ->
+                    if (needsVideo) TrailerPlaybackResolver.narrowHlsManifestSource(chosen) else chosen
+                }
             }
             // A restricted client answered (usually throttling during a burst of lookups): its URLs are cut off and
             // cannot be opened part way in. Asked once more after a pause, as the trailer resolver does.
@@ -260,7 +263,9 @@ object MusicResolver {
                     resolved = it
                 }
             }
-            verifiedSource(resolved, needsVideo)?.let { return it }
+            verifiedSource(resolved, needsVideo)?.let { chosen ->
+                return if (needsVideo) TrailerPlaybackResolver.narrowHlsManifestSource(chosen) else chosen
+            }
             if (attempt < OPEN_ATTEMPTS - 1) {
                 log.w { "every stream for $videoId was refused; retrying with a fresh session" }
                 try {

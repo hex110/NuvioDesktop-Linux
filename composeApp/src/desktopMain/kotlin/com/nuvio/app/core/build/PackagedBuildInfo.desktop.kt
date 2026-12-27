@@ -13,7 +13,22 @@ import java.util.Properties
  * which is the case the version name alone could never show.
  */
 internal object PackagedBuildInfo {
-    val current: PackagedBuild? by lazy { read() }
+    internal data class ReadResult(
+        val build: PackagedBuild?,
+        val mismatchReason: String? = null,
+    )
+
+    private val readResult: ReadResult by lazy { read() }
+
+    val current: PackagedBuild? get() = readResult.build
+
+    /**
+     * True when `app/build-info.properties` exists on disk but disagrees with the running
+     * executable (version name/code or native exe size), indicating a partial or mismatched swap.
+     */
+    val stampMismatch: Boolean get() = readResult.mismatchReason != null
+
+    val stampMismatchReason: String? get() = readResult.mismatchReason
 
     /**
      * A `gradlew run` launch: the code is loaded from the build's own output - its classes
@@ -28,17 +43,75 @@ internal object PackagedBuildInfo {
         source.isDirectory || source.parentFile?.let { it.name == "libs" && it.parentFile?.name == "build" } == true
     }
 
-    private fun read(): PackagedBuild? {
-        val file = locate() ?: return null
+    private fun read(): ReadResult {
+        val file = locate() ?: return ReadResult(build = null)
         val props = runCatching {
             Properties().apply { file.inputStream().use { load(it) } }
-        }.getOrNull() ?: return null
-        val id = props.getProperty("BUILD_ID")?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        return PackagedBuild(
-            id = id,
-            buildTime = props.getProperty("BUILD_TIME")?.trim()?.takeIf { it.isNotBlank() },
-            gitCommit = props.getProperty("GIT_COMMIT")?.trim()?.takeIf { it.isNotBlank() },
-            channel = props.getProperty("CHANNEL")?.trim()?.takeIf { it.isNotBlank() },
+        }.getOrNull() ?: return ReadResult(build = null)
+        val runningNativeExeSize = if (NativeImageSupport.inImage) {
+            System.getProperty("jpackage.app-path")
+                ?.takeIf(String::isNotBlank)
+                ?.let(::File)
+                ?.takeIf(File::isFile)
+                ?.length()
+        } else {
+            null
+        }
+        val result = parseBuildInfo(
+            props = props,
+            runningVersionName = AppVersionConfig.DESKTOP_VERSION_NAME,
+            runningVersionCode = AppVersionConfig.DESKTOP_VERSION_CODE,
+            runningNativeExeSize = runningNativeExeSize,
+        )
+        result.mismatchReason?.let { reason ->
+            System.err.println(
+                "Warn: (PackagedBuildInfo) ignoring ${file.absolutePath}: $reason " +
+                    "(possible partial update; refusing to label old binary as new build)",
+            )
+        }
+        return result
+    }
+
+    /**
+     * Parses [props] and verifies that its stamped version and (on native builds) executable size
+     * agree with the running binary. Visible for tests.
+     */
+    internal fun parseBuildInfo(
+        props: Properties,
+        runningVersionName: String,
+        runningVersionCode: Int,
+        runningNativeExeSize: Long? = null,
+    ): ReadResult {
+        val id = props.getProperty("BUILD_ID")?.trim()?.takeIf { it.isNotBlank() }
+            ?: return ReadResult(build = null)
+        val stampedVersion = props.getProperty("VERSION_NAME")?.trim()?.takeIf { it.isNotBlank() }
+        if (stampedVersion != null && stampedVersion != runningVersionName) {
+            return ReadResult(
+                build = null,
+                mismatchReason = "VERSION_NAME=$stampedVersion does not match running binary ($runningVersionName)",
+            )
+        }
+        val stampedCode = props.getProperty("VERSION_CODE")?.trim()?.toIntOrNull()
+        if (stampedCode != null && stampedCode != runningVersionCode) {
+            return ReadResult(
+                build = null,
+                mismatchReason = "VERSION_CODE=$stampedCode does not match running binary ($runningVersionCode)",
+            )
+        }
+        val stampedExeSize = props.getProperty("EXE_SIZE")?.trim()?.toLongOrNull()
+        if (runningNativeExeSize != null && stampedExeSize != null && stampedExeSize != runningNativeExeSize) {
+            return ReadResult(
+                build = null,
+                mismatchReason = "EXE_SIZE=$stampedExeSize does not match running Nuvio.exe ($runningNativeExeSize bytes)",
+            )
+        }
+        return ReadResult(
+            build = PackagedBuild(
+                id = id,
+                buildTime = props.getProperty("BUILD_TIME")?.trim()?.takeIf { it.isNotBlank() },
+                gitCommit = props.getProperty("GIT_COMMIT")?.trim()?.takeIf { it.isNotBlank() },
+                channel = props.getProperty("CHANNEL")?.trim()?.takeIf { it.isNotBlank() },
+            ),
         )
     }
 
