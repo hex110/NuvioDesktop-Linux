@@ -110,7 +110,9 @@ class YouTubeHlsVariantNarrowingTest {
         val original = TrailerPlaybackSource(videoUrl = masterUrl)
         val narrowed = ext.narrowHlsManifestSource(original)
 
-        assertEquals("https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/308/file/index.m3u8", narrowed.videoUrl)
+        // NUVIO-LINUX: only Windows prefers 1440p (itag 308); elsewhere 1080p (itag 270) is picked.
+        val itag = if (TrailerExtractionPlatform.preferredSeparateVideoHeights.first() == 1440) 308 else 270
+        assertEquals("https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/$itag/file/index.m3u8", narrowed.videoUrl)
         assertEquals("https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/234/lang/en/file/index.m3u8", narrowed.audioUrl)
         assertEquals(original, narrowed.fallback)
         assertEquals(StreamLoudnessBook.lufsFor(masterUrl), StreamLoudnessBook.lufsFor(narrowed.videoUrl))

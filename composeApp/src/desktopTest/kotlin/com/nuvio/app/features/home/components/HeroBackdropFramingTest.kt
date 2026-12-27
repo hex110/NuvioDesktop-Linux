@@ -8,6 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import org.junit.Assume.assumeTrue
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
@@ -58,6 +59,9 @@ class HeroBackdropFramingTest {
 
     @Test
     fun onnxSessionsRunWithoutCpuArenaReleaseWhenIdleAndReloadOnDemand() {
+        // NUVIO-LINUX: OnnxRuntimeNatives unpacks and loads the win-x64 DLLs only; elsewhere the
+        // framing falls back to the manual position.
+        assumeTrue("Windows-only: the ONNX Runtime natives", File.separatorChar == '\\')
         useTempOnnxNatives()
         val width = 320
         val height = 180
